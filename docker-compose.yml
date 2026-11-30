@@ -10,9 +10,10 @@
 # ===========================================================================
 services:
   # ---------- 编译引擎 ----------
-  # 本地已实测编译链自洽（2026-11-30 spike：fiber_demo 编译运行通过）
+  # 定制镜像 = tinywan 0.9.4-fixed + Swoole 6.3.0（构建：docker build -t typephp-skeleton/builder:0.1.0 docker/builder/）
+  # spike 实测编译链自洽（2026-11-30：AOT+Swoole 协程 /parallel 10 协程 501ms ALL PASS）
   builder-glibc:
-    image: tinywan/typephp-webman-builder:v0.9.4-fixed
+    image: typephp-skeleton/builder:0.1.0
     container_name: typephp-skeleton-builder-glibc
     platform: linux/amd64
     environment:

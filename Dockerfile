@@ -1,7 +1,7 @@
 # ===========================================================================
 # typephp-skeleton 运行镜像（多阶段构建，参考 docker-typephp-builder）
 #
-#   阶段 1 builder：tinywan glibc 编译引擎（自带 tpc + PHP 8.4 embed + PHPX）
+#   阶段 1 builder：定制编译引擎 typephp-skeleton/builder（= tinywan 0.9.4-fixed + Swoole 6.3.0）
 #     其 entrypoint.sh 会：
 #       1. 把 /workspace 同步到容器原生存储编译（规避 Windows 挂载 I/O 延迟）
 #       2. tpc project.yml 编译为原生二进制
@@ -23,7 +23,7 @@
 #     ⚠️ 不要用 zx-cms-typephp-builder:latest：其 tpc 与 PHPX 版本不配套，
 #        会出现 typephp_opcode_table_* 链接失败
 # ===========================================================================
-ARG BUILDER_IMAGE=tinywan/typephp-webman-builder:v0.9.4-fixed
+ARG BUILDER_IMAGE=typephp-skeleton/builder:0.1.0
 ARG RUNTIME_IMAGE=ubuntu:22.04
 
 # ---------- 阶段 1：TypePHP AOT 编译 + 便携包打包 ----------
