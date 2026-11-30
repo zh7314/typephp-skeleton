@@ -1,0 +1,104 @@
+# ===========================================================================
+# typephp-skeleton 全栈编排
+#   - builder-glibc：docker-typephp-builder 同构编译引擎（本机实测可用镜像），
+#     挂载本目录到 /workspace，`docker compose run --rm builder-glibc` 一键出 dist/ 便携包
+#   - app：docker compose build app 即多阶段构建（引擎内编译打包 + 极简 glibc 运行镜像）
+#   - swoole-demo：Swoole 协程基线验证（M0 spike，协程 HTTP + PDO hook）
+#   - mysql57 / mysql80：双代联调实例，统一 utf8mb4 + utf8mb4_general_ci
+#
+#   ⚠️ 镜像加速节点繁忙时换源拉取后重打标签（示例见 Dockerfile 头部注释）
+# ===========================================================================
+services:
+  # ---------- 编译引擎 ----------
+  # 本地已实测编译链自洽（2026-11-30 spike：fiber_demo 编译运行通过）
+  builder-glibc:
+    image: tinywan/typephp-webman-builder:v0.9.4-fixed
+    container_name: typephp-skeleton-builder-glibc
+    platform: linux/amd64
+    environment:
+      - TYPEPHP_OUTPUT_DIR=dist
+      - TYPEPHP_OUTPUT_NAME=typephp-skeleton
+      - TYPEPHP_FORCE=1
+    volumes:
+      - ./:/workspace
+
+  # Alpine Musl 全静态引擎：镜像未就位时先用下面命令经 daocloud 换源拉取
+  # docker pull docker.m.daocloud.io/tinywan/typephp-builder:alpine
+  # docker tag  docker.m.daocloud.io/tinywan/typephp-builder:alpine tinywan/typephp-builder:alpine
+  # builder-static:
+  #   image: tinywan/typephp-builder:alpine
+  #   container_name: typephp-skeleton-builder-alpine
+  #   platform: linux/amd64
+  #   environment:
+  #     - TYPEPHP_OUTPUT_DIR=dist
+  #     - TYPEPHP_OUTPUT_NAME=typephp-skeleton
+  #     - TYPEPHP_FORCE=1
+  #     - TYPEPHP_STATIC=1
+  #   volumes:
+  #     - ./:/workspace
+
+  # ---------- 运行服务 ----------
+  app:
+    build:
+      context: .
+      dockerfile: Dockerfile
+      args:
+        BUILDER_IMAGE: tinywan/typephp-webman-builder:v0.9.4-fixed
+        RUNTIME_IMAGE: ubuntu:22.04
+    image: typephp-skeleton/app:0.1.0
+    container_name: typephp-skeleton-app
+    ports:
+      - "8080:8080"
+    environment:
+      - TYPEPHP_SKELETON_DEFAULT_SERVER=mysql80
+      - TYPEPHP_SKELETON_DEBUG=1
+    depends_on:
+      - mysql80
+    restart: unless-stopped
+
+  # ---------- Swoole 协程 Demo（M0 spike 基线验证） ----------
+  skeleton-demo:
+    image: phpswoole/swoole:php8.4-alpine
+    container_name: typephp-skeleton-demo
+    command: php /app/server.php
+    ports:
+      - "9501:9501"
+    volumes:
+      - ./docker/swoole-demo:/app
+    depends_on:
+      - mysql80
+    restart: unless-stopped
+
+  mysql80:
+    image: mysql:8.0
+    container_name: typephp-skeleton-mysql80
+    environment:
+      MYSQL_ROOT_PASSWORD: root
+      TZ: Asia/Shanghai
+    command:
+      - --character-set-server=utf8mb4
+      - --collation-server=utf8mb4_general_ci
+      - --default-authentication-plugin=mysql_native_password
+    ports:
+      - "33068:3306"
+    volumes:
+      - mysql80-data:/var/lib/mysql
+
+  # mysql57（双代联调，需要时取消注释；app 的 depends_on 同步加回 mysql57）：
+  # mysql57:
+  #   image: mysql:5.7
+  #   container_name: typephp-skeleton-mysql57
+  #   environment:
+  #     MYSQL_ROOT_PASSWORD: root
+  #     TZ: Asia/Shanghai
+  #   command:
+  #     - --character-set-server=utf8mb4
+  #     - --collation-server=utf8mb4_general_ci
+  #   ports:
+  #     - "33067:3306"
+  #   volumes:
+  #     - mysql57-data:/var/lib/mysql
+
+volumes:
+  mysql80-data:
+  # mysql57-data:

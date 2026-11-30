@@ -1,0 +1,15 @@
+{
+  "name": "typephp-skeleton/kernel",
+  "type": "library",
+  "description": "TypePhpSkeleton HTTP kernel skeleton (Router/Request/Response/Kernel) for TypePHP",
+  "license": "GPL-3.0-or-later",
+  "require": {
+    "php": ">=8.4",
+    "ext-json": "*"
+  },
+  "autoload": {
+    "psr-4": {
+      "TypePhpSkeleton\\Kernel\\": "src/"
+    }
+  }
+}

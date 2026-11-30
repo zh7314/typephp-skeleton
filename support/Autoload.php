@@ -1,0 +1,42 @@
+<?php
+
+declare(strict_types=1);
+
+/**
+ * 极简 PSR-4 风格自动加载器（零 Composer 依赖）。
+ *
+ * 设计动机：TypePHP bin 模式会把 sources 里的类直接静态编译链接，
+ * 运行时不需要 autoload；本加载器只为开发期普通 PHP CLI 服务。
+ * 静态方法 + 无全局副作用，符合 TypePHP 兼容性边界。
+ */
+namespace Support;
+
+final class Autoload
+{
+    /** 命名空间前缀 => 目录（相对项目根） */
+    private const PREFIXES = [
+        'App\\' => 'app/',
+        'Support\\' => 'support/',
+        'Config\\' => 'config/',
+        'TypePhpSkeleton\\Kernel\\' => 'vendor/typephp-skeleton/kernel/src/',
+        'TypePhpSkeleton\\Database\\' => 'vendor/typephp-skeleton/database/src/',
+        'TypePhpSkeleton\\Contracts\\' => 'vendor/typephp-skeleton/contracts/src/',
+    ];
+
+    public static function boot(): void
+    {
+        spl_autoload_register(static function (string $class): void {
+            foreach (self::PREFIXES as $prefix => $dir) {
+                if (str_starts_with($class, $prefix)) {
+                    $path = dirname(__DIR__) . '/' . $dir
+                        . str_replace('\\', '/', substr($class, strlen($prefix)))
+                        . '.php';
+                    if (is_file($path)) {
+                        require $path;
+                    }
+                    return;
+                }
+            }
+        });
+    }
+}

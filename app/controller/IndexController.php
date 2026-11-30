@@ -1,0 +1,30 @@
+<?php
+
+declare(strict_types=1);
+
+namespace App\Controller;
+
+use TypePhpSkeleton\Kernel\Request;
+use TypePhpSkeleton\Kernel\Response;
+
+final class IndexController
+{
+    public function index(Request $request): Response
+    {
+        return Response::json([
+            'app' => \Config\App::NAME,
+            'version' => \Config\App::VERSION,
+            'message' => 'TypePhpSkeleton API 已就绪（TypePHP AOT 骨架）',
+        ]);
+    }
+
+    public function doctor(Request $request): Response
+    {
+        return Response::json([
+            'php' => PHP_VERSION,
+            'sapi' => php_sapi_name(),
+            'pdo_mysql' => extension_loaded('pdo_mysql'),
+            'swoole' => extension_loaded('swoole'),
+        ]);
+    }
+}

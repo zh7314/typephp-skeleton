@@ -1,0 +1,14 @@
+{
+  "name": "typephp-skeleton/contracts",
+  "type": "library",
+  "description": "TypePhpSkeleton shared interfaces and contracts",
+  "license": "GPL-3.0-or-later",
+  "require": {
+    "php": ">=8.4"
+  },
+  "autoload": {
+    "psr-4": {
+      "TypePhpSkeleton\\Contracts\\": "src/"
+    }
+  }
+}

@@ -1,0 +1,36 @@
+{
+  "name": "typephp-skeleton/app",
+  "type": "project",
+  "description": "TypePhpSkeleton - phpMyAdmin rebuild on TypePHP (AOT)",
+  "license": "GPL-3.0-or-later",
+  "require": {
+    "php": ">=8.4",
+    "ext-pdo_mysql": "*",
+    "ext-json": "*",
+    "typephp-skeleton/kernel": "*",
+    "typephp-skeleton/database": "*",
+    "typephp-skeleton/contracts": "*"
+  },
+  "repositories": [
+    {
+      "type": "path",
+      "url": "vendor/typephp-skeleton/*",
+      "options": {
+        "symlink": false
+      }
+    }
+  ],
+  "autoload": {
+    "psr-4": {
+      "App\\": "app/",
+      "Support\\": "support/",
+      "Config\\": "config/"
+    }
+  },
+  "config": {
+    "optimize-autoloader": true,
+    "sort-packages": true
+  },
+  "minimum-stability": "dev",
+  "prefer-stable": true
+}

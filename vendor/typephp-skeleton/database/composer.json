@@ -1,0 +1,15 @@
+{
+  "name": "typephp-skeleton/database",
+  "type": "library",
+  "description": "TypePhpSkeleton database layer: PDO connection + information_schema metadata service",
+  "license": "GPL-3.0-or-later",
+  "require": {
+    "php": ">=8.4",
+    "ext-pdo_mysql": "*"
+  },
+  "autoload": {
+    "psr-4": {
+      "TypePhpSkeleton\\Database\\": "src/"
+    }
+  }
+}
