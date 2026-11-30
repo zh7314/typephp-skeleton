@@ -43,11 +43,64 @@ final class Kernel
         echo $response->body;
     }
 
-    /** bin 期常驻服务入口（M0 spike 后填充：Swoole 协程或多进程骨架） */
+    /** bin 期常驻服务入口：Swoole 协程 HTTP 服务器（M0 spike 验证通过形态） */
     private static function serve(): void
     {
+        if (!extension_loaded('swoole')) {
+            echo "serve: 缺少 Swoole 扩展，无法启动常驻服务\n";
+            return;
+        }
+        \Swoole\Coroutine::set(['hook_flags' => \SWOOLE_HOOK_ALL]);
         self::printBanner();
-        echo "serve: 待 M0 spike 确定骨架形态（Swoole 协程 / 多进程）\n";
+        $listen = \Config\Server::LISTEN_HOST . ':' . \Config\Server::LISTEN_PORT;
+        echo "serve: listening on {$listen} (Swoole 协程 HTTP, PDO hook: SWOOLE_HOOK_ALL)\n";
+        \Co\run(static function (): void {
+            $server = new \Swoole\Coroutine\Http\Server(
+                \Config\Server::LISTEN_HOST,
+                \Config\Server::LISTEN_PORT,
+                false
+            );
+            $server->handle('/', static function (\Swoole\Http\Request $req, \Swoole\Http\Response $res): void {
+                self::handleRequest($req, $res);
+            });
+            $server->start();
+        });
+    }
+
+    /** Swoole 请求 → 框架 Request → Router 分派 → 框架 Response → Swoole 响应 */
+    private static function handleRequest(\Swoole\Http\Request $req, \Swoole\Http\Response $res): void
+    {
+        try {
+            $request = new Request(
+                method: (string) ($req->server['request_method'] ?? 'GET'),
+                path: (string) ($req->server['path_info'] ?? parse_url((string) ($req->server['request_uri'] ?? '/'), \PHP_URL_PATH)),
+                query: self::stringify($req->get ?? []),
+                post: self::stringify($req->post ?? []),
+            );
+            $response = Router::make()->dispatch($request);
+        } catch (\Throwable $e) {
+            $response = Response::error('internal error: ' . $e->getMessage(), 500);
+        }
+        $res->status($response->status);
+        foreach ($response->headers as $name => $value) {
+            $res->header($name, $value);
+        }
+        $res->end($response->body);
+    }
+
+    /**
+     * 查询/表单参数统一转 string map（协程回调内的强类型边界处理）。
+     *
+     * @param array<string, mixed> $raw
+     * @return array<string, string>
+     */
+    private static function stringify(array $raw): array
+    {
+        $out = [];
+        foreach ($raw as $key => $value) {
+            $out[(string) $key] = is_scalar($value) ? (string) $value : '';
+        }
+        return $out;
     }
 
     private static function doctor(): void

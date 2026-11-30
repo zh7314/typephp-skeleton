@@ -1,0 +1,165 @@
+# typephp-skeleton Docker 运行说明
+
+> 更新时间：2026-11-30　|　compose 文件：`docker-compose.yml`（项目根目录）
+
+## 1. 服务总览
+
+| 容器 | 端口 | 镜像 | 用途 |
+|---|---|---|---|
+| `typephp-skeleton-app` | 8080 | `typephp-skeleton/app:0.1.0` | 框架主服务：TypePHP AOT 原生二进制 + Swoole 协程 HTTP 常驻 |
+| `typephp-skeleton-mysql80` | 33068 → 3306 | `mysql:8.0` | 联调数据库实例（utf8mb4 + utf8mb4_general_ci） |
+| `typephp-skeleton-demo` | 9501 | `phpswoole/swoole:php8.4-alpine` | Swoole 协程基线验证（M0 spike：协程 HTTP + PDO hook） |
+
+另有一次性编译服务 `builder-glibc`（`typephp-skeleton/builder:0.1.0`），不随 `up` 启动，仅用于 `docker compose run --rm builder-glibc` 手动出 dist/ 便携包。
+
+## 2. 常用命令
+
+### 2.1 启动
+
+```bash
+# 启动全部服务（首次会自动 build app；mysql80 首次建卷时自动执行初始化 SQL）
+docker compose up -d mysql80 app skeleton-demo
+
+# 只启动某几个
+docker compose up -d mysql80
+docker compose up -d app
+
+# 改代码后重新编译 app（AOT 编译 + 打包 + 换运行镜像，再启动）
+docker compose build app && docker compose up -d app
+
+# 前台启动（看实时日志，Ctrl+C 退出）
+docker compose up mysql80 app skeleton-demo
+```
+
+### 2.2 关闭 / 重启
+
+```bash
+# 全部停止（容器保留，数据卷保留，下次 up 秒起）
+docker compose stop
+
+# 全部停止并删除容器（数据卷仍保留）
+docker compose down
+
+# ⚠️ 连数据卷一起删（mysql80 数据清空，下次 up 会重新执行初始化 SQL）
+docker compose down -v
+
+# 重启单个 / 全部
+docker compose restart app
+docker compose restart
+
+# 暂停 / 恢复（不杀进程，恢复更快）
+docker compose pause
+docker compose unpause
+```
+
+### 2.3 状态 / 日志 / 排查
+
+```bash
+docker compose ps                        # 容器状态
+docker logs -f typephp-skeleton-app      # 实时日志（app）
+docker logs --tail 50 typephp-skeleton-demo
+docker exec -it typephp-skeleton-app ./start.sh doctor   # 容器内自检
+docker exec -it typephp-skeleton-mysql80 mysql -uroot -proot typephp_test   # 进库
+```
+
+### 2.4 编译引擎（按需）
+
+```bash
+# 手动触发 AOT 编译出 dist/ 便携包（一次性容器，跑完即删）
+docker compose run --rm builder-glibc
+```
+
+### 2.5 数据库重置
+
+```bash
+# 重建 mysql80（清空数据 → 重新初始化 01_admin.sql）
+docker compose rm -sf mysql80
+docker volume rm typephp-test_mysql80-data
+docker compose up -d mysql80
+
+# 若卷还在但缺 admin 表，手动补种
+docker exec -i typephp-skeleton-mysql80 mysql -uroot -proot < docker/mysql80-init/01_admin.sql
+```
+
+## 3. 接口清单
+
+### 3.1 app（8080，AOT 二进制，sapi=embed）
+
+| 方法 | 路径 | 说明 |
+|---|---|---|
+| GET | `/` | 欢迎信息（app 名 / 版本） |
+| GET | `/doctor` | 运行时自检（php 版本 / pdo_mysql / swoole） |
+| GET | `/api/server/status` | MySQL 版本 + 全局状态（Questions / Threads_connected / Uptime） |
+| GET | `/api/server/databases` | information_schema 库列表 |
+| GET | `/api/test/random` | **测试 API**：返回 0~999999 随机数 |
+| GET | `/api/test/admin` | **测试 API**：admin 表随机取一条（`ORDER BY RAND() LIMIT 1`） |
+| GET | `/api/test/static` | **测试 API**：返回静态文件 `public/test/demo.html`（经 `Response::file()`） |
+
+示例：
+
+```bash
+curl http://localhost:8080/api/test/random
+curl http://localhost:8080/api/test/admin
+curl -i http://localhost:8080/api/test/static
+```
+
+### 3.2 demo（9501，普通 PHP Swoole 解释执行）
+
+| 方法 | 路径 | 说明 |
+|---|---|---|
+| GET | `/ping` | 协程 sleep 计时（应 ≈100ms） |
+| GET | `/db` | PDO 协程查询（VERSION + 库列表） |
+| GET | `/concurrent` | 10 协程并发 `SELECT SLEEP(0.5)`，总耗时 ≈500ms 即协程生效（串行则 ≈5s） |
+
+## 4. 数据库
+
+- 实例：mysql80，root/root；宿主机访问 `127.0.0.1:33068`，容器网络内 `mysql80:3306`
+- 初始化：`docker/mysql80-init/01_admin.sql` 挂载到 `/docker-entrypoint-initdb.d`（仅首次建卷时执行）
+- 种子表 `typephp_test.admin`：utf8mb4/utf8mb4_general_ci，4 条记录（admin/operator/auditor/readonly）
+- 框架侧连接配置：`config/Database.php`（SERVERS 1=MySQL8.0，2=MySQL5.7 预留）；`Connection::forServer()` DSN 不选库，SQL 里显式 `typephp_test.admin`
+- 若 mysql80 卷已存在且没有 admin 表：`docker exec -i typephp-skeleton-mysql80 mysql -uroot -proot < docker/mysql80-init/01_admin.sql`
+
+## 5. 架构说明
+
+```
+源码 (app/config/support/vendor) ──tpc AOT──▶ 原生二进制 typephp-skeleton.bin
+                                    │
+                                    ▼  entrypoint.sh 自动打包 dist/ 便携包
+                    bin + lib/(libphp/libphpx/依赖) + ext/(pdo_mysql等) + php.ini + start.sh
+                                    │
+                                    ▼  runtime 阶段仅拷贝 dist/（ubuntu:22.04，无 PHP 解释器）
+                              typephp-skeleton/app:0.1.0
+```
+
+- app 运行形态：`Kernel::serve()` → Swoole 协程 HTTP Server（`SWOOLE_HOOK_ALL`，PDO 阻塞调用自动协程化），路由表来自 `config/Route::map()` 静态映射
+- 运行容器内 `/app/typephp-skeleton.bin` 为 ELF 原生文件，`/doctor` 返回 `sapi=embed`（对比 demo 容器为普通 php CLI/Swoole）
+- **改代码后必须重新 build app**，二进制才会更新
+
+### 5.1 9501 与 8080：都是协程，形态不同（2026-11-30 实测）
+
+| | 9501（skeleton-demo） | 8080（skeleton-app） |
+|---|---|---|
+| 协程？ | ✅ 是（`Coroutine\Http\Server`） | ✅ 是（`Kernel::serve()` → `Co\run` + `Coroutine\Http\Server`） |
+| 运行形态 | 普通 PHP 8.4 CLI 解释执行（phpswoole 官方镜像） | TypePHP AOT 原生二进制（ELF，链接 libphpx/libphp，sapi=embed） |
+| 代码来源 | 独立 demo 脚本 `docker/swoole-demo/server.php`，不走框架路由 | 框架本体：serve → Router → 控制器（含 3 个测试 API） |
+| 是否编译 | ❌ 不编译（基线参照物） | ✅ tpc AOT 编译，源码固化进二进制 |
+
+定位一句话：**9501 是"协程模型长什么样"的参照 demo；8080 是把同一协程模型接进框架后的正式形态，且整体跑在 AOT 二进制上（二进制 + 协程兼得）**。
+
+实测证据：
+
+- 9501 `/concurrent`：10 协程各执行 `SELECT SLEEP(0.5)`，总耗时 516ms（串行应为 5000ms）→ 协程生效
+- 8080 并发验证：5 个并发 DB 请求（各执行 `SHOW GLOBAL STATUS`）217ms，串行 306ms——多个 PDO 查询在同一 worker 内协程让出，非互相阻塞
+
+
+## 6. 本次踩坑记录（已修复）
+
+| 问题 | 原因 | 修复 |
+|---|---|---|
+| `tinywan/typephp-webman-builder:v0.9.4-fixed` 拉不到 | 上游 Docker Hub 只有 `v0.9.4`，`-fixed` 是当年本地补标镜像 | `docker pull hub.rat.dev/tinywan/typephp-webman-builder:v0.9.4` 后 `docker tag` 补标为 `-fixed` |
+| builder/runtime 阶段 apt 503 | archive.ubuntu.com 被墙 | 两个 Dockerfile 均加 sed 换 `mirrors.aliyun.com`（ubuntu 22.04） |
+| entrypoint 报 `output must be a safe workspace-relative path` | Windows 检出导致 `project.yml` 为 CRLF，awk 取值带 `\r` 过不了正则 | `project.yml` 转 LF；新增 `.gitattributes`（project.yml/Dockerfile/*.sh 强制 LF） |
+| `Required library libphp.so* not found` | entrypoint 用 `find -type f` 找 libphp，Debian 包里 `libphp.so` 只是指向 `libphp8.4.so` 的符号链接 | builder Dockerfile 补 `cp -L /usr/lib/libphp.so /usr/lib/libphp.so.embed`（真实文件副本） |
+| compose build 未走修补后的 builder | compose 里 `BUILDER_IMAGE` 参数覆盖了 Dockerfile 默认值 | `docker-compose.yml` app 服务改为 `BUILDER_IMAGE: typephp-skeleton/builder:0.1.0` |
+
+> 镜像拉取备用链：`hub.rat.dev/<vendor>/<image>:<tag>` → 重打标签；daocloud 白名单校验不通过时不要浪费时间。

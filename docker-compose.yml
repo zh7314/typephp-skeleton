@@ -44,7 +44,7 @@ services:
       context: .
       dockerfile: Dockerfile
       args:
-        BUILDER_IMAGE: tinywan/typephp-webman-builder:v0.9.4-fixed
+        BUILDER_IMAGE: typephp-skeleton/builder:0.1.0
         RUNTIME_IMAGE: ubuntu:22.04
     image: typephp-skeleton/app:0.1.0
     container_name: typephp-skeleton-app
@@ -84,6 +84,7 @@ services:
       - "33068:3306"
     volumes:
       - mysql80-data:/var/lib/mysql
+      - ./docker/mysql80-init:/docker-entrypoint-initdb.d:ro
 
   # mysql57（双代联调，需要时取消注释；app 的 depends_on 同步加回 mysql57）：
   # mysql57:

@@ -20,7 +20,10 @@ LABEL org.opencontainers.image.title="typephp-skeleton builder (tinywan base + s
 LABEL org.opencontainers.image.description="TypePHP AOT builder with Swoole 6 coroutine kernel for typephp-skeleton"
 
 # ---------- 1. 扩展编译系统依赖（zlib 供 swoole；其余 tinywan 已内置） ----------
-RUN apt-get update && apt-get install -y --no-install-recommends zlib1g-dev \
+#   ⚠️ 先换国内 apt 源（archive.ubuntu.com 直连易 503）
+RUN sed -i 's|http://archive.ubuntu.com|http://mirrors.aliyun.com|g; s|http://security.ubuntu.com|http://mirrors.aliyun.com|g; s|http://cn.archive.ubuntu.com|http://mirrors.aliyun.com|g' \
+      /etc/apt/sources.list /etc/apt/sources.list.d/*.list /etc/apt/sources.list.d/*.sources 2>/dev/null || true \
+    && apt-get update && apt-get install -y --no-install-recommends zlib1g-dev \
     && rm -rf /var/lib/apt/lists/*
 
 # ---------- 2. 源码编译 Swoole 6（协程 HTTP 服务器 + PDO 协程 hook） ----------
@@ -47,6 +50,12 @@ RUN set -eux \
 # ---------- 3. Debian 规范注册扩展（cli + embed conf.d 一并生效） ----------
 RUN echo "extension=swoole.so" > /etc/php/8.4/mods-available/swoole.ini \
     && phpenmod -v 8.4 swoole
+
+# ---------- 3.5 兼容 entrypoint 打包检查 ----------
+#   entrypoint 用 find /opt /usr -name 'libphp.so*' -type f 找 libphp，
+#   而 Debian 包里 libphp.so 只是指向 libphp8.4.so 的符号链接（-type f 匹配不到），
+#   这里补一个真实文件副本（libphp.so* 通配且为普通文件）
+RUN cp -L /usr/lib/libphp.so /usr/lib/libphp.so.embed
 
 # ---------- 4. 自检：扩展必须可加载 ----------
 RUN php -m | grep -qi swoole \
