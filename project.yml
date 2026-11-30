@@ -13,7 +13,7 @@ output: bin/typephp-skeleton
 
 info:
   Author: TypePhpSkeleton Team
-  Description: phpMyAdmin rebuild in TypePHP (AOT native binary)
+  Description: TypePhpSkeleton framework (TypePHP + Swoole, AOT native binary)
 
 optimize: 2
 job: 8

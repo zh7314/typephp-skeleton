@@ -1,7 +1,7 @@
 {
   "name": "typephp-skeleton/app",
   "type": "project",
-  "description": "TypePhpSkeleton - phpMyAdmin rebuild on TypePHP (AOT)",
+  "description": "TypePhpSkeleton - TypePHP + Swoole AOT framework skeleton",
   "license": "GPL-3.0-or-later",
   "require": {
     "php": ">=8.4",
