@@ -135,7 +135,41 @@ curl -i http://localhost:8080/api/test/static
 - 运行容器内 `/app/typephp-skeleton.bin` 为 ELF 原生文件，`/doctor` 返回 `sapi=embed`（对比 demo 容器为普通 php CLI/Swoole）
 - **改代码后必须重新 build app**，二进制才会更新
 
-### 5.1 9501 与 8080：都是协程，形态不同（2026-11-30 实测）
+### 5.1 8080 与 9501 的部署链路（完全不同）
+
+**8080 `typephp-skeleton-app` —— 多阶段构建（编译型，代码固化进镜像）**
+
+```
+源码 COPY 进 builder 阶段（typephp-skeleton/builder:0.1.0，含 Swoole 6.3.0）
+  → entrypoint.sh：源码同步到容器原生存储（规避 Windows 挂载 I/O 延迟）
+  → tpc project.yml AOT 编译 → 打包 dist/ 便携包（bin + lib/ + ext/ + php.ini + start.sh）
+runtime 阶段（ubuntu:22.04）只 COPY --from=builder /workspace/dist/ /app/
+  → 无 PHP 解释器，ENTRYPOINT ./start.sh，CMD serve
+```
+
+- 镜像：`typephp-skeleton/app:0.1.0`，**改码必须重新 `docker compose build app`**
+- 启动命令：`start.sh` 设 `PHPRC`/`LD_LIBRARY_PATH` 后执行 `typephp-skeleton.bin serve` → `Kernel::serve()` 起协程 HTTP 监听 `0.0.0.0:8080`
+- 环境变量：`TYPEPHP_SKELETON_DEBUG=1`、`TYPEPHP_SKELETON_DEFAULT_SERVER=mysql80`
+- 容器内端口由 `config/Server.php` 的 `LISTEN_PORT` 常量决定，compose 映射 `8080:8080`
+
+**9501 `typephp-skeleton-demo` —— 官方镜像 + 卷挂源码（解释型）**
+
+```yaml
+image: phpswoole/swoole:php8.4-alpine      # 现成官方镜像，不 build
+command: php /app/server.php               # 直接跑 PHP 脚本
+volumes:
+  - ./docker/swoole-demo:/app              # 宿主机源码热挂载
+```
+
+- 改 `docker/swoole-demo/server.php` 后 `docker compose restart skeleton-demo` 即生效，无需编译
+- 脚本顶层 `Co\run()` 起协程 HTTP 监听 9501，PDO 走 `SWOOLE_HOOK_ALL` hook
+- 容器内端口由 `server.php` 里 `new Server('0.0.0.0', 9501, ...)` 决定，compose 映射 `9501:9501`
+
+**共同点**：同一 compose 项目，共享 `mysql80` 实例与 bridge 网络（服务名即 DNS，均连 `mysql80:3306`）；`depends_on` 保证 MySQL 先起。
+
+**一句话**：8080 是"源码 → AOT 二进制 → 打进极简运行镜像"，交付编译产物；9501 是"官方 Swoole 镜像 + 挂源码脚本"，交付协程基线参照。
+
+### 5.2 9501 与 8080：都是协程，形态不同（2026-11-30 实测）
 
 | | 9501（skeleton-demo） | 8080（skeleton-app） |
 |---|---|---|
