@@ -14,7 +14,7 @@ web/dist/
 public/assets/
 
 # 环境与日志
-.env
+# .env
 *.log
 runtime/
 

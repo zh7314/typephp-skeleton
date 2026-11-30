@@ -1,0 +1,25 @@
+# tpc 编译中间产物
+build/
+dist/
+bin/
+
+# Composer：第三方依赖由 composer install 生成，不入库；
+# vendor/typephp-skeleton/* 是第一方组件包，源码必须入库（见下方白名单例外）
+vendor/*
+!vendor/typephp-skeleton/
+
+# 前端
+web/node_modules/
+web/dist/
+public/assets/
+
+# 环境与日志
+# .env
+*.log
+runtime/
+
+# IDE / 系统
+.idea/
+.vscode/
+Thumbs.db
+.DS_Store
