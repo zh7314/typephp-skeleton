@@ -29,6 +29,27 @@ final class Router
     }
 
     /**
+     * 从已经建好的收集器构造（A9 起的正规路径：`Config\Route::routes($collector)`）。
+     *
+     * @param array<string, array<int, string>> $middleware 键为 `"METHOD /path"`（兼容旧写法；新写法直接在 `add()` 传 options）
+     */
+    public static function fromCollector(RouteCollector $collector, array $middleware = []): self
+    {
+        if ($middleware !== []) {
+            foreach ($collector->getRoutes() as $route) {
+                foreach ($route->methods as $method) {
+                    $key = $method . ' ' . $route->path;
+                    if (isset($middleware[$key])) {
+                        $collector->add([$method], $route->path, $route->handler, ['middleware' => $middleware[$key]]);
+                    }
+                }
+            }
+        }
+
+        return new self($collector, new Dispatcher($collector));
+    }
+
+    /**
      * @param array<string, array{class-string, string}> $routes 键为 `"METHOD /path"`
      * @param array<string, array<int, string>> $middleware 键为 `"METHOD /path"`，值为中间件类名
      */
@@ -51,9 +72,13 @@ final class Router
         return new self($collector, new Dispatcher($collector));
     }
 
+    /** 按 `Config\Route::routes()` 装配（声明式注册，A9 起） */
     public static function make(): self
     {
-        return self::fromRoutes(\Config\Route::map(), \Config\Route::middleware());
+        $collector = new RouteCollector();
+        \Config\Route::routes($collector);
+
+        return self::fromCollector($collector);
     }
 
     /** 分发并返回结构化结果（App 管道用这个，需要 405 的 Allow 列表与路由对象） */

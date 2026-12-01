@@ -4,8 +4,10 @@ declare(strict_types=1);
 
 namespace TypePhpSkeleton\Log;
 
+use TypePhpSkeleton\Config\Repository;
+
 /**
- * 按 `Config\Log` 组装 logger，并按 channel 缓存（常驻进程下只建一次句柄）。
+ * 按 `log.*` 配置组装 logger，并按 channel 缓存（常驻进程下只建一次句柄）。
  *
  * 用法：`LoggerFactory::make()->info('...')`；不同用途用 `LoggerFactory::make('sql')` 分文件。
  */
@@ -19,19 +21,20 @@ final class LoggerFactory
         if (isset(self::$instances[$channel])) {
             return self::$instances[$channel];
         }
+        $level = Level::severity((string) Repository::get('log.level', 'info'));
         $handler = new FileHandler(
-            \Config\Log::PATH,
+            (string) Repository::get('log.path', 'runtime/logs'),
             $channel,
             '.log',
-            Level::severity(\Config\Log::LEVEL),
+            $level,
             self::formatter(),
-            \Config\Log::FLUSH_BYTES,
+            (int) Repository::get('log.flush_bytes', 8192),
         );
         $handlers = [$handler];
-        if (\Config\Log::STDOUT) {
+        if ((bool) Repository::get('log.stdout', false)) {
             $handlers[] = new StreamHandler(
                 'stdout',
-                Level::severity(\Config\Log::LEVEL),
+                $level,
                 self::formatter(),
             );
         }
@@ -42,7 +45,7 @@ final class LoggerFactory
 
     private static function formatter(): FormatterInterface
     {
-        if (\Config\Log::FORMAT === 'json') {
+        if ((string) Repository::get('log.format', 'line') === 'json') {
             return new JsonFormatter();
         }
         return new LineFormatter();

@@ -41,7 +41,8 @@ typephp-skeleton/              # 仓库根（编译产物同名）
 ├── project.yml               # tpc 编译配置（bin 模式 / ext-deps / sources）
 ├── Dockerfile                # 多阶段：typephp-builder 引擎内编译 → 极简 alpine 运行镜像
 ├── docker-compose.yml        # builder-glibc + app + skeleton-demo + mysql80（builder-static / mysql57 为注释态）
-└── tests/run.php             # 骨架自检（php tests/run.php）
+├── support/SelfCheck.php     # 自检断言（run.php 与 PHPUnit 共用）
+└── tests/run.php             # 骨架自检入口（php tests/run.php）
 ```
 
 ## TypePHP 兼容性设计要点（骨架已内置）
@@ -97,7 +98,8 @@ docker run --rm tinywan/typephp-builder:alpine doctor
 | `GET/POST /api/test/echo` | 请求无损回显：method/path/query/post/headers/cookies/client_ip/rawBody 长度与 sha1/files 元信息，同时下发 `X-Echo-Server` 与 `Set-Cookie` | 无 | 见下方「请求往返验证」 |
 | `POST /api/test/upload` | 上传落盘：multipart 字段 `file` → `runtime/uploads/<name>`，回报 size 与 sha1 | 无 | `{"saved_to":"runtime/uploads/x.txt","size":38,"sha1":"09c09e…"}` |
 | `GET /api/test/log?msg=&level=` | 日志落盘（A6）：写一条到 `runtime/logs/app-*.log`，回报目录与缓冲阈值 | 无 | `{"logged":true,"level":"info","message":"probe","flush_bytes":8192}` |
-| `GET /api/test/config?key=app.debug` | 配置读取（A7）：经 `Repository` 取值，回报类型、环境变量名、已注册键数 | 无 | `{"key":"app.debug","found":true,"value":false,"type":"boolean","registered":28}` |
+| `GET /api/test/config?key=app.debug` | 配置读取（A7）：经 `Repository` 取值，回报类型、环境变量名、已注册键数 | 无 | `{"key":"app.debug","found":true,"value":false,"type":"boolean","registered":35}` |
+| `GET /api/server/database/{id}` | 路径参数示例（A9）：`{id:\d+}` → 形参 `int $id` → Repository 取 server profile（不含 password） | 无 | `{"id":2,"id_type":"integer","server":{...},"default":false}`；不存在 → 404 |
 
 ```bash
 curl http://localhost:8080/api/test/random   # 随机数
@@ -218,6 +220,20 @@ curl 退出码 0、`200`、body `{"requested_ms":1500,"slept_ms":1498}`；`docke
 
 `vendor/typephp-skeleton-core/route` 取代了原来的「`"METHOD /path" => handler` 哈希表」，`Kernel\Router` 变成薄封装，
 对外 API 不变（`Router::make()` / `dispatch()` / `all()`，新增 `routes()` 与 `collector()`）。
+
+**A9 起路由表改为声明式注册**（原来是 `Config\Route::map()` 返回数组）：
+
+```php
+// config/Route.php
+public static function routes(RouteCollector $routes): void
+{
+    $routes->get('/', [IndexController::class, 'index']);
+    $routes->add(['GET', 'POST'], '/api/test/echo', [TestController::class, 'echoRequest']); // 多方法一条搞定
+    $routes->get('/api/server/database/{id:\d+}', [StatusController::class, 'database']);   // 路径参数
+}
+```
+
+`Router::make()` 内部走 `Router::fromCollector()`；`fromRoutes([...])` 仍保留给测试与旧写法，两者等价。
 
 | 组件 | 职责 |
 |---|---|
@@ -410,6 +426,31 @@ LoggerFactory::make('sql')->debug('SELECT ...');   // 按 channel 分文件
 `runtime/logs/app-YYYY-MM-DD.log` 能看到该行；`register_shutdown_function` 在 AOT 下可用。
 被 `SIGKILL`（`docker kill`）时最多丢 8KB 尾部日志。
 
+## 迁移与自检（A9）
+
+A 阶段收口，把「历史写法」统一成「一套写法」，顺带把自检从临时脚本升级成一等公民。
+
+| 迁移项 | 之前 | 之后 |
+|---|---|---|
+| 路由表 | `Route::map(): array` + 字符串键 | `Route::routes(RouteCollector)` 声明式注册；多方法路由用 `add(['GET','POST'], ...)` |
+| 配置读取 | 各包直接 `\Config\X::CONST` | 统一 `Repository::get('x.y')`（含 `TYPEPHP_SKELETON_*` 覆盖） |
+| 自检 | 9 条临时 `check()` 写在 `tests/run.php` | 断言搬到 `support/SelfCheck.php`，`run.php` 只负责打印；`tests/SelfCheckTest.php` 用 dataProvider 逐条映射 |
+| 示例接口 | — | `GET /api/server/database/{id:\d+}` → 控制器形参 `int $id`，数据来自 Repository，`password` 字段不下发 |
+
+**为什么自检要「一份两用」**：`php tests/run.php` 不依赖 Composer（只用 `support/Autoload.php`），
+在没装 vendor 的机器或容器里能直接跑；但单测需要断言粒度。两套各写一份必然漂移，所以断言只写一份，
+run.php 打印、PHPUnit 断言，谁改了逻辑两边同时生效。
+
+**验收实测（AOT 镜像）**：14 条路由（含 `{id}` 示例）全部按预期返回——`/api/server/database/1`、`/2` → 200、
+`/9` → 404、`POST /api/test/echo` → 200；`RestartCount` 0；`server.worker_count` / `log.level` 这类
+环境变量覆盖在二进制里确实生效（`TYPEPHP_SKELETON_LOG_LEVEL=debug` 能让 debug 行落盘）。
+
+```powershell
+& curl.exe -s http://127.0.0.1:8080/api/server/database/2
+# → {"code":0,"data":{"id":2,"id_type":"integer","server":{"name":"Local MySQL 5.7",...},"default":false}}
+& curl.exe -s -o NUL -w "%{http_code}`n" http://127.0.0.1:8080/api/server/database/9   # 404
+```
+
 ## 数据库连接池（B1）
 
 `vendor/typephp-skeleton-core/database` 里不再有 `Connection` 这个「每 worker 缓存一条 PDO」的静态类，
@@ -532,13 +573,14 @@ static c=1000 → 13,000 rps。全部 0 失败、`RestartCount` 0，2000 条长�
 - [x] A6 log 层（Logger / FileHandler 按日切割 + 8KB 缓冲 / StreamHandler / CoroutineLock / Line+JSON 格式），退出前刷盘
 - [x] A7 config 层（Repository dot-key + Registry 静态表 + 环境变量覆盖 + 未知键告警 + 双向覆盖测试）
 - [x] A8 cors 层（CorsMiddleware + CorsPolicy：origin 白名单/子域通配/预检 204/凭据回显/Vary 合并），挂在路由前阶段
+- [x] A9 全仓迁移与回归（`Route::routes(collector)` 声明式注册、配置读取统一走 Repository、自检一份两用、`{id}` 示例接口）
 - [x] B1 连接池（`ConnectionFactory` / `ConnectionPool` / `DB`），修复 PDO 并发崩溃
 - [ ] M1 连接与导航 → M8 安全收尾（详见 `docs/TypephpSkeleton项目规划.md`）
 
 ## 验收基线
 
-1. `php tests/run.php` 全 PASS（路由/404/405+Allow/HEAD 回落/配置/URL 反查，共 9 项）
-2. `php vendor/bin/phpunit` 全绿（contracts + database + http + server + route + kernel + log + config + cors 共 174 用例；连不到 MySQL 时 database 集成用例自动 skip）
+1. `php tests/run.php` 全 PASS（12 项，断言逻辑在 `support/SelfCheck.php`，与 `tests/SelfCheckTest.php` 共用同一份）
+2. `php vendor/bin/phpunit` 全绿（contracts + database + http + server + route + kernel + log + config + cors 共 187 用例（含 SelfCheckTest）；连不到 MySQL 时 database 集成用例自动 skip）
 3. `php vendor/bin/php-cs-fixer fix --dry-run` 零差异
 4. `docker compose build app` 编译零报错、容器可启动
 5. `curl http://localhost:8080/` 返回 TypePhpSkeleton JSON

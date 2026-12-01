@@ -31,7 +31,7 @@ final class RequestLogMiddleware implements MiddlewareInterface
         $start = microtime(true);
         $response = $handler($request);
 
-        if (\Config\Log::HTTP_ACCESS_LOG) {
+        if ((bool) \TypePhpSkeleton\Config\Repository::get('log.http_access_log', false)) {
             $this->logger->info('{method} {path} -> {status} ({ms}ms)', [
                 'method' => $request->method,
                 'path' => $request->path,

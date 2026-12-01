@@ -4,10 +4,12 @@ declare(strict_types=1);
 
 namespace TypePhpSkeleton\Server;
 
+use TypePhpSkeleton\Config\Repository;
+
 /**
  * 监听配置（不可变值对象）。
  *
- * 全部来自 `Config\Server` 常量；server 包本身不读配置文件，便于单测直接构造。
+ * `fromConfig()` 经 config 包的 `Repository` 取 `server.*`（常量 + `TYPEPHP_SKELETON_SERVER_*` 覆盖后的终值）；
  */
 final class ListenConfig
 {
@@ -27,14 +29,14 @@ final class ListenConfig
     {
         $flag = getenv('TYPEPHP_DRAIN_FLAG');
         return new self(
-            host: \Config\Server::LISTEN_HOST,
-            port: (int) \Config\Server::LISTEN_PORT,
-            maxConn: (int) \Config\Server::MAX_CONN,
-            backlog: (int) \Config\Server::BACKLOG,
-            maxIdleTime: (int) \Config\Server::MAX_IDLE_TIME,
-            maxCoroutine: (int) \Config\Server::MAX_COROUTINE,
-            gracefulTimeout: (int) \Config\Server::GRACEFUL_TIMEOUT,
-            drainFlagFile: $flag !== false && $flag !== '' ? $flag : \Config\Server::DRAIN_FLAG_FILE,
+            host: (string) Repository::get('server.listen_host', '0.0.0.0'),
+            port: (int) Repository::get('server.listen_port', 8080),
+            maxConn: (int) Repository::get('server.max_conn', 8192),
+            backlog: (int) Repository::get('server.backlog', 2048),
+            maxIdleTime: (int) Repository::get('server.max_idle_time', 60),
+            maxCoroutine: (int) Repository::get('server.max_coroutine', 200000),
+            gracefulTimeout: (int) Repository::get('server.graceful_timeout', 10),
+            drainFlagFile: $flag !== false && $flag !== '' ? $flag : (string) Repository::get('server.drain_flag_file', 'runtime/drain.flag'),
         );
     }
 

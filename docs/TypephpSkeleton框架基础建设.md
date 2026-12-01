@@ -158,7 +158,7 @@ contracts（值对象 + 接口，不依赖任何包）
 | A6 | log | `Logger`（PSR-3 风格接口取自 contracts）、`StreamHandler`（stdout）、`FileHandler`（按日切割）、Line/JSON 格式化 | `log/src/*` | 常驻进程下文件句柄复用，协程内写入加协程锁 | 并发 100 协程写日志无交错断行 | A1 |
 | A7 | config | `Repository::get('app.debug')`：按首段找到 app 层 `Config\*` 类，读取常量；`TYPEPHP_SKELETON_*` 环境变量覆盖集中在此处 | `config/src/*` | 类名到配置键的映射是一张静态表，不做类名拼接 | 未知键返回显式默认值并记 warning | A1 |
 | A8 | cors | `CorsMiddleware` | `cors/src/*` | 配置驱动：origin 列表、credentials、methods、headers、max-age | 预检 204；非白名单 origin 无 Allow-Origin 头 | A1 |
-| A9 | 全仓 | 迁移与回归：`Config\Route::map()` 改为 `Config\Route::routes(RouteCollector $r)`；现有控制器签名加路由参数；`RequestLogMiddleware` 改 `process`；`tests/run.php` 改为 PHPUnit；新增一个带 `{id}` 参数的示例接口 | 迁移后的 app/、config/、tests/ | 迁移只改形不改业务 | `php tests/run.php` 等价物全绿；builder 编译零报错；镜像启动后全部接口 curl 通过 | A1–A8 |
+| A9 ✅ | 全仓 | 迁移与回归：`Config\Route::map()` 改为 `Config\Route::routes(RouteCollector $r)`；现有控制器签名加路由参数；`RequestLogMiddleware` 改 `process`；`tests/run.php` 改为 PHPUnit；新增一个带 `{id}` 参数的示例接口 | 迁移后的 app/、config/、tests/ | 迁移只改形不改业务 | `php tests/run.php` 等价物全绿；builder 编译零报错；镜像启动后全部接口 curl 通过 | A1–A8 |
 
 ### 阶段 B：数据层（约 1.5 周）
 
@@ -374,6 +374,7 @@ F1 登录 → F2 鉴权 → F3 日志 → F4 三域 → F5 分类树 → F6–F1
 | B1 连接池 | `ConnectionFactory`（profile 建连 + env 覆盖）、`ConnectionPool`（Channel 空闲队列、min/max、超时抛 `PoolTimeoutException`、非协程退化直连）、`DB`（`run`/`transaction`/`pool`）；**删除** `Connection`；`MetadataService` 改 `withServer()`；`TestController`、`StatusController` 改用 `DB::run` | database 7 用例（2 单测 + 4 集成 + 1 env 覆盖）；`/api/test/admin` c=100 达 20,584 rps、c=400 达 18,281 rps 零失败，容器 `RestartCount` 0 |
 | A4 route 层 | 新包 `route`：`RouteCompiler` / `Route` / `RouteCollector` / `Dispatcher` / `DispatchResult` / `UrlGenerator`；`Kernel\Router` 改为薄封装；`support/Autoload.php` 补 `TypePhpSkeleton\Route\` | route 39 用例 / 291 断言；全仓 97 用例绿；AOT 编译 41 文件；镜像后 `POST /doctor` → 405 + `Allow: GET, HEAD`、`HEAD /doctor` → 200；random c=100 88,528 rps（详见 §10.6） |
 | A5 kernel 管道 | `App` 管道 ①–⑩、`MiddlewareChain`/`NextHandler`（非闭包洋葱）、`MiddlewareResolver`、`ControllerInvoker`（参数注入）、`ResponseNormalizer`、`StaticFile`（304/穿越防护）、`ExceptionHandler`；新增 `config/Middleware.php` | kernel 15 用例 / 47 断言；全仓 112 用例绿；AOT 编译 51 文件；`/api/test/param/42` 注入成 `int 42`、静态 304 与穿越 404 实测通过（详见 §10.7） |
+| A9 迁移与回归 | `Config\Route::map()` → `routes(RouteCollector)`（`Router::fromCollector`）；8 个包的 `\Config\*` 读取统一切到 `Repository`；自检断言抽到 `support/SelfCheck.php`（run.php 与 PHPUnit 共用）；新增 `GET /api/server/database/{id:\d+}` 示例接口 | 全仓 187 用例 / 858 断言绿；`php tests/run.php` 12 项全 PASS；AOT 编译 71 文件；14 条路由回归全绿（详见 §10.11） |
 | A8 cors 层 | 新包 `cors`：`CorsPolicy`（origin 白名单/子域通配/凭据回显/预检头）+ `CorsMiddleware`；新增 `config/Cors.php` 与 kernel 的**路由前中间件阶段**（`RoutingCore` + `App::route()`） | cors 19 用例 / 51 断言；全仓 174 用例绿；AOT 编译 70 文件；预检 204、非白名单无 `Allow-Origin`、404 亦带头（详见 §10.10） |
 | A7 config 层 | 新包 `config`：`Repository`（dot-key 读取 + 进程级缓存）、`Registry`（28 个键的静态表）、`EnvOverride`（`TYPEPHP_SKELETON_*` 覆盖 + 类型转换）；`App::create()`/`Kernel::serve()` 改为经 Repository 取值 | config 16 用例 / 207 断言（含双向覆盖校验）；全仓 152 用例绿；AOT 编译 66 文件；`/api/test/config` 实测取值与环境变量覆盖（详见 §10.9） |
 | A6 log 层 | 新包 `log`：`Level`/`Record`/`LineFormatter`/`JsonFormatter`/`AbstractHandler`/`FileHandler`/`StreamHandler`/`CoroutineLock`/`Logger`/`LoggerFactory`；新增 `config/Log.php`；`RequestLogMiddleware` 改用 Logger | log 24 用例 / 52 断言（2 例并发用例无 Swoole 时 skip）；全仓 136 用例绿；AOT 编译 63 文件；`/api/test/log` 落盘、`docker stop` 后缓冲刷出（详见 §10.8） |
@@ -644,6 +645,42 @@ AOT 编译 70 文件；镜像后全部路由 200、预检 204、`RestartCount` 0
 3. 非白名单预检回 **204 而不是 403**：不给未授权站点任何策略指纹，浏览器侧效果一致（无 `Allow-Origin` 即失败）。
 4. `Vary` 用 token 合并而非直接覆盖：`StaticFile` 与压缩路径也会写 `Vary`，覆盖会让中间缓存串站。
 5. CORS 只补头不做访问控制：真正的鉴权仍归鉴权中间件，避免「以为 CORS 能挡请求」的误解。
+
+### 10.11 A9 全仓迁移与回归（已完成，A 阶段收口）
+
+| 迁移项 | 之前 | 之后 | 影响面 |
+|---|---|---|---|
+| 路由表 | `Config\Route::map(): array`（`"METHOD /path" => handler`） | `Config\Route::routes(RouteCollector)` 声明式；`Router::fromCollector()` 新增，`fromRoutes()` 保留给测试 | `config/Route.php`、`kernel/Router.php` |
+| 配置读取 | 各包直接 `\Config\X::CONST`（8 处包内 + 6 处 app） | 统一 `Repository::get('x.y', 默认值)` | `server/ListenConfig`、`log/LoggerFactory`、`database/{ConnectionFactory,ConnectionPool,DB}`、`app/{IndexController,TestController,StatusController,RequestLogMiddleware}` |
+| 自检 | `tests/run.php` 里 9 条临时 `check()` | 断言搬进 `support/SelfCheck.php`（12 项），`run.php` 只打印；`tests/SelfCheckTest.php` 用 `#[DataProvider]` 逐条映射 | `support/`、`tests/` |
+| 示例接口 | — | `GET /api/server/database/{id:\d+}` → 形参 `int $id` → Repository 取 profile（剔除 password） | `StatusController::database()` |
+
+**为什么保留 `tests/run.php` 而不是删掉**：它只依赖 `support/Autoload.php`，在没有 Composer/vendor 的
+机器或容器里仍能一条命令体检；但单测需要断言粒度。两套逻辑各写一份必然漂移，所以**断言只写一份**
+（`SelfCheck`），`run.php` 打印、PHPUnit 断言，改一处两边同时生效。
+
+**迁移期的两个判断**
+
+1. `Config\Middleware`（结构表）与 `Config\Route`（路由表）**不进 Repository**：它们返回的是「类名数组/注册动作」，
+   不是标量配置，套 `dot.key` 反而多一层间接。文档明确这条边界，避免后人以为漏迁。
+2. `Router::fromRoutes()` 保留：kernel 的 15 条既有测试与 `Route` 包单测都用它，删掉只是自伤；
+   但 `Router::make()` 已切到 `fromCollector()`，也就是说**生产路径只有一条**。
+
+**验收实测（AOT 镜像）**：14 条路由全绿（`/api/server/database/1`、`/2` → 200，`/9` → 404，
+`POST /api/test/echo` → 200）；`php tests/run.php` → `12 checks, 0 failed`；
+`phpunit` 187 用例 / 858 断言、6 跳过；AOT 编译 71 文件；风格 116 文件零差异；`RestartCount` 0。
+环境变量覆盖在二进制里确实生效：`TYPEPHP_SKELETON_LOG_LEVEL=debug` → `app.DEBUG: migrated-log-level` 落盘。
+
+**压测**：random c=100 两轮 **46,944 / 47,831 rps**，p99 3.8–3.9ms，与 A8 同区间（Repository 读是进程级缓存，
+热路径只有一次数组查表）。
+
+**偏离（相对原拆解）**
+
+1. 拆解写的「`RequestLogMiddleware` 改 `process`」在 A1/A6 已完成，本轮只把它内部的 `Config\Log` 换成 Repository，未重复改签名。
+2. 拆解写的「`tests/run.php` 改为 PHPUnit」执行成「**断言共用、入口保留**」：直接删脚本会丢掉「无 Composer 环境自检」这个能力。
+3. 「现有控制器签名加路由参数」不需要逐个改——A5 的 `ControllerInvoker` 已按形参名注入，本轮只补了一个真正用上它的接口。
+4. `Config\Middleware`/`Config\Route` 明确不迁 Repository（见上），属于**有意保留**而非遗漏。
+5. 迁移前先打了 git 提交 `e161893` 作回滚点，改动集中在「路由装配 + 配置读取点」，业务行为零变更（14 路由回归对照）。
 
 
 

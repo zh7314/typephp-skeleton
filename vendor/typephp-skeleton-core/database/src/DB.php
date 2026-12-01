@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace TypePhpSkeleton\Database;
 
 use PDO;
+use TypePhpSkeleton\Config\Repository;
 
 /**
  * 数据库门面：借还连接的唯一入口。
@@ -68,6 +69,6 @@ final class DB
 
     private static function resolveServer(int $serverId): int
     {
-        return $serverId > 0 ? $serverId : \Config\Database::DEFAULT_SERVER;
+        return $serverId > 0 ? $serverId : (int) Repository::get('database.default_server', 1);
     }
 }

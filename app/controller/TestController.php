@@ -36,7 +36,7 @@ final class TestController
             );
             $row = $stmt->fetch(\PDO::FETCH_ASSOC);
             return $row === false ? [] : $row;
-        }, \Config\Database::DEFAULT_SERVER);
+        }, (int) \TypePhpSkeleton\Config\Repository::get('database.default_server', 1));
 
         if ($row === []) {
             return Response::error('admin 表为空或不存在（检查 mysql80 初始化 SQL 是否已执行）', 404);
@@ -46,7 +46,7 @@ final class TestController
 
     public function staticFile(Request $request): Response
     {
-        $path = \Config\Server::PUBLIC_PATH . '/test/demo.html';
+        $path = (string) \TypePhpSkeleton\Config\Repository::get('server.public_path', 'public') . '/test/demo.html';
         return Response::file($path, 'text/html; charset=utf-8');
     }
 
@@ -126,7 +126,7 @@ final class TestController
 
         $name = basename($file->getClientFilename());
         $name = preg_replace('/[^A-Za-z0-9._-]/', '_', $name) ?? 'upload.bin';
-        $target = \Config\Server::RUNTIME_PATH . '/uploads/' . $name;
+        $target = (string) \TypePhpSkeleton\Config\Repository::get('server.runtime_path', 'runtime') . '/uploads/' . $name;
         $sha1 = (string) sha1_file($file->getTemporaryPath());
         $file->moveTo($target);
 
@@ -172,8 +172,8 @@ final class TestController
             'logged' => true,
             'level' => $level,
             'message' => $message,
-            'log_dir' => \Config\Log::PATH,
-            'flush_bytes' => \Config\Log::FLUSH_BYTES,
+            'log_dir' => (string) \TypePhpSkeleton\Config\Repository::get('log.path', 'runtime/logs'),
+            'flush_bytes' => (int) \TypePhpSkeleton\Config\Repository::get('log.flush_bytes', 8192),
         ]);
     }
 

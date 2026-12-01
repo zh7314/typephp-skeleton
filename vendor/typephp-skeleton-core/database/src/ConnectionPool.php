@@ -6,6 +6,7 @@ namespace TypePhpSkeleton\Database;
 
 use PDO;
 use Swoole\Coroutine\Channel;
+use TypePhpSkeleton\Config\Repository;
 
 /**
  * 协程连接池（B1）。
@@ -53,9 +54,9 @@ final class ConnectionPool
         }
         $pool = new self(
             $serverId,
-            max(0, \Config\Database::POOL_MIN),
-            max(1, \Config\Database::POOL_MAX),
-            (float) \Config\Database::TIMEOUT_SECONDS,
+            max(0, (int) Repository::get('database.pool_min', 4)),
+            max(1, (int) Repository::get('database.pool_max', 32)),
+            (float) Repository::get('database.timeout_seconds', 5),
         );
         self::$pools[$serverId] = $pool;
         return $pool;

@@ -7,43 +7,38 @@ namespace Config;
 use App\Controller\IndexController;
 use App\Controller\Server\StatusController;
 use App\Controller\TestController;
+use TypePhpSkeleton\Route\RouteCollector;
 
 /**
- * 路由表（webman config/route.php 的 TypePHP 对应物）。
+ * 路由表（webman `config/route.php` 的 TypePHP 对应物）。
  *
- * 格式："METHOD /path" => [ControllerClass, MethodName]
+ * A9 起改为**声明式注册**：`routes(RouteCollector $routes)`，不再返回
+ * `"METHOD /path" => handler` 的数组。好处：
+ * - 动态路由、可选段、路由级中间件都能在声明处一次写清；
+ * - 多方法路由（`GET+POST /api/test/echo`）写成一次 `add(['GET','POST'], ...)`；
+ * - 与 webman 的 `Route::get('/x', ...)` 写法对齐，迁移成本低。
  */
 final class Route
 {
-    /** @return array<string, array{class-string, string}> */
-    public static function map(): array
+    public static function routes(RouteCollector $routes): void
     {
-        return [
-            'GET /' => [IndexController::class, 'index'],
-            'GET /doctor' => [IndexController::class, 'doctor'],
-            'GET /api/server/status' => [StatusController::class, 'status'],
-            'GET /api/server/databases' => [StatusController::class, 'databases'],
-            'GET /api/test/random' => [TestController::class, 'random'],
-            'GET /api/test/admin' => [TestController::class, 'admin'],
-            'GET /api/test/static' => [TestController::class, 'staticFile'],
-            'GET /api/test/echo' => [TestController::class, 'echoRequest'],
-            'POST /api/test/echo' => [TestController::class, 'echoRequest'],
-            'POST /api/test/upload' => [TestController::class, 'upload'],
-            'GET /api/test/sleep' => [TestController::class, 'sleep'],
-            // A5 验收用：动态路由 + 路径参数注入（`{id:\d+}` 限定数字，`name` 为可选段）
-            'GET /api/test/param/{id:\d+}[/{name}]' => [TestController::class, 'param'],
-            'GET /api/test/log' => [TestController::class, 'log'],
-            'GET /api/test/config' => [TestController::class, 'config'],
-        ];
-    }
+        $routes->get('/', [IndexController::class, 'index']);
+        $routes->get('/doctor', [IndexController::class, 'doctor']);
 
-    /**
-     * 路由级中间件：键与 `map()` 完全一致，值为中间件类名数组（A5 起由 App 管道消费）。
-     *
-     * @return array<string, array<int, string>>
-     */
-    public static function middleware(): array
-    {
-        return [];
+        $routes->get('/api/server/status', [StatusController::class, 'status']);
+        $routes->get('/api/server/databases', [StatusController::class, 'databases']);
+        // A9 示例接口：路径参数 {id} → 控制器形参 int $id（数据来自 Repository 的 database.servers）
+        $routes->get('/api/server/database/{id:\d+}', [StatusController::class, 'database']);
+
+        $routes->get('/api/test/random', [TestController::class, 'random']);
+        $routes->get('/api/test/admin', [TestController::class, 'admin']);
+        $routes->get('/api/test/static', [TestController::class, 'staticFile']);
+        $routes->add(['GET', 'POST'], '/api/test/echo', [TestController::class, 'echoRequest']);
+        $routes->post('/api/test/upload', [TestController::class, 'upload']);
+        $routes->get('/api/test/sleep', [TestController::class, 'sleep']);
+        // A5 验收用：动态路由 + 路径参数注入（`{id:\d+}` 限定数字，`name` 为可选段）
+        $routes->get('/api/test/param/{id:\d+}[/{name}]', [TestController::class, 'param']);
+        $routes->get('/api/test/log', [TestController::class, 'log']);
+        $routes->get('/api/test/config', [TestController::class, 'config']);
     }
 }

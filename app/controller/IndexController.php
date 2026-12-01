@@ -12,8 +12,8 @@ final class IndexController
     public function index(Request $request): Response
     {
         return Response::json([
-            'app' => \Config\App::NAME,
-            'version' => \Config\App::VERSION,
+            'app' => (string) \TypePhpSkeleton\Config\Repository::get('app.name', 'TypePhpSkeleton'),
+            'version' => (string) \TypePhpSkeleton\Config\Repository::get('app.version', '0.0.0'),
             'message' => 'TypePhpSkeleton API 已就绪（TypePHP AOT 骨架）',
         ]);
     }
