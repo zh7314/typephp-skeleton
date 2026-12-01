@@ -1,6 +1,7 @@
 # TypephpSkeleton 框架基础建设文档
 
-> 版本：2.1（2026-12-01）。2.1 修订：新增前提 4 与任务 A0（PSR 编码规范），SP6 增加纯接口包编译验证，G1 门禁并入 PSR-12 风格检查。逐条结论见《开发与组件规范》第九节。
+> 版本：2.2（2026-12-01）。2.2 修订（任务拆解核对）：①3.1 中间件顺序按 webman 手册更正为「全局→应用→控制器→路由→方法」；②3.2 依赖图补 `schema` 包；③3.3 登记 `captcha → cache`，并明确 rate-limiter 的 Redis 实现归属本包；④`ConnectionInterface` 移入 contracts；⑤A0 补 PHPUnit 与其他包 version/branch-alias（否则 `^1.0` 约束装不上）；⑥新增 SP7（argon2id / 上传目录可写性）与 C0（Redis 服务前置）；⑦工期口径统一为串行 9 周、C 与 D 并行 8 周；⑧第九节红线同步《开发与组件规范》v2.3（`use varint_types`、switch 终止符、新增 T12–T14）。
+> 2.1 修订：新增前提 4 与任务 A0（PSR 编码规范），SP6 增加纯接口包编译验证，G1 门禁并入 PSR-12 风格检查。逐条结论见《开发与组件规范》第九节。
 > 定位：以 **TypePHP + Swoole** 为底座、参考 **webman 2.2.3** 的组件划分与官方手册接口形态，重写一套可被 AOT 编译成二进制的框架。基础能力（orm、路由、中间件、session 等）全部按 Composer 包标准开发，放在 `vendor/typephp-skeleton-core/<包名>/`，命名空间 `TypePhpSkeleton\<包名>`。
 > 本文是任务拆解的唯一依据；《CMS骨架任务拆解.md》《TypephpSkeleton项目规划.md》已被本文取代，仅留档。
 > 配套文档：`docs/开发与组件规范.md`（包规范）、`docs/Docker运行说明.md`（构建与运行）。
@@ -31,7 +32,7 @@
 | `extract()`、`get_defined_vars()` 不可用于局部变量 | 不能用"把数组解包成局部变量再 include 模板"的做法 | 模板渲染不进服务端，响应只输出 JSON |
 | `include/require` 只执行独立代码，不继承调用者上下文 | 运行时 include 配置或插件拿不到调用者的变量和 `$this` | 插件机制在编译期完成注册，不做运行时 include |
 | 按静态签名校验参数，不允许多传或少传 | 不能用 `$this->app['xx']->$method(...args)` 这种动态转发 | 接口方法签名固定，跨组件调用走 contracts 接口 |
-| 严格类型恒开 | webman 里返回 `mixed` 的方法（`Config::get`、`session()->get`）要给出确定类型 | 用泛型注解 `@return T|null` 加显式 `string $default` |
+| 严格类型恒开 | webman 里返回 `mixed` 的方法（`Config::get`、`session()->get`）要给出确定类型 | 用显式返回类型 + 默认值参数（`get(string $key, string $default = ''): string`、`getInt(string $key, int $default = 0): int`）；`@return` 泛型注解只作文档，不参与 AOT 类型推导 |
 | 需要覆盖的继承关系必须在同一次编译内；Trait 必须在编译期可见 | 组件包不能预编译成扩展或二进制单独分发 | 19 个包一律以源码随项目一起进入 `tpc` 编译；业务模型继承 `orm` 的 Model 也在同一次编译内 |
 | 性能热点可用 `std::vector/map` | 路由表、连接池、注册表等高频结构 | 路由静态索引、连接池空闲队列用强类型容器 |
 | 鼓励：原生标量、编译期代码生成属性（`#[Getter]` `#[Setter]` `#[Immutable]` 等）、通用方法 | 减少手写样板，拿到原生优化 | ORM 模型的访问器用 `#[Getter]`/`#[Setter]` 代替手写 getter/setter |
@@ -54,19 +55,19 @@
                                       ▼
                                  kernel 包（App 管道，组合根）
    ① 静态文件：命中 public/ 直接返回
-   ② 全局中间件（Config\Middleware 的 '' 键）
+   ② 全局中间件（Config\Middleware 的 '' 键，A5 提供 global() 只读访问器）
    ③ 路由匹配 ── 未命中 → fallback（可带中间件）→ 404
    ④               └─ 方法不符 → 405
-   ⑤ 路由中间件 ── ⑥ 控制器中间件 ── ⑦ 方法中间件
+   ⑤ 控制器中间件 ── ⑥ 路由中间件 ── ⑦ 方法中间件
    ⑧ 调用控制器：Request + 路由参数按声明顺序注入
    ⑨ 返回值归一化：Response 原样 / array → JSON / string → HTML
    ⑩ 异常处理器（按 debug 开关决定是否暴露详情）
                                       │
                                       ▼
-                    app 层：controller → service → orm → database 包 → MySQL
+                    app 层：Controller → Service → ORM → database 包 → MySQL
 ```
 
-中间件执行顺序与 webman 手册一致：全局 → 应用 → 控制器 → 路由 → 方法，同层按配置顺序，洋葱模型由 kernel 统一驱动。
+中间件执行顺序与 webman 手册一致：**全局 → 应用 → 控制器 → 路由 → 方法**，同层按配置顺序，洋葱模型由 kernel 统一驱动（依据 <https://www.workerman.net/doc/webman/middleware.html>「中间件执行顺序」）。注意控制器中间件在路由中间件之前，与 3.1 图 ⑤⑥ 一致。
 
 ### 3.2 包依赖图
 
@@ -78,19 +79,22 @@ contracts（值对象 + 接口，不依赖任何包）
    ├─ config    ─ 配置仓库
    ├─ cors      ─ 跨域中间件
    ├─ route     ─ 路由收集与分发
-   ├─ validation / event / captcha / rate-limiter
+   ├─ validation / event      ─ 仅 contracts
+   ├─ captcha     ─ cache（一次性校验状态）
+   ├─ rate-limiter ─ redis（计数存储）
    ├─ server    ─ http（监听器用 http 包收发）
    ├─ redis     ─ log
    ├─ cache     ─ redis
    ├─ session   ─ log（Redis 会话存储由 redis 包实现 contracts 接口）
    ├─ database  ─ log（连接池、事务）
-   └─ orm       ─ database
+   ├─ orm       ─ database
+   └─ schema    ─ database（元数据读取，供 make:model 与后台脚手架）
    ▲
    kernel（组合根，唯一可以依赖全部组件包的包）
    ▲
    console（命令入口，调用 kernel）
    ▲
-   app（业务层：controller / middleware / service / model / Config 类）
+   app（业务层：Controller / Middleware / Service / Model / Config 类）
 ```
 
 规则：组件包默认只依赖 `contracts`。表中列出的包间依赖是全部例外，新增例外必须先登记到 3.3 的依赖表。
@@ -99,7 +103,7 @@ contracts（值对象 + 接口，不依赖任何包）
 
 | 包 | 命名空间 | webman 对标 | 职责 | 允许依赖 | 阶段 |
 |---|---|---|---|---|---|
-| `contracts` | `TypePhpSkeleton\Contracts` | webman/middleware（接口） | Request/Response 值对象；Middleware、SessionHandler、Logger、Cache、EventDispatcher 接口 | 无 | A |
+| `contracts` | `TypePhpSkeleton\Contracts` | webman/middleware（接口） | Request/Response 值对象；Middleware、Connection、SessionHandler、Logger、Cache、EventDispatcher 接口 | 无 | A |
 | `http` | `TypePhpSkeleton\Http` | framework 的 Http\Request/Response | Swoole 适配、Header/Cookie 解析与构造、上传文件、MIME 表 | contracts | A |
 | `server` | `TypePhpSkeleton\Server` | workerman 本体 | HTTP/WS/TCP/SSE 监听器、Connection、连接注册表、Timer、优雅停机 | contracts, http | A, D |
 | `route` | `TypePhpSkeleton\Route` | webman/route | 路由收集、参数匹配、分组、命名、405/fallback、URL 生成 | contracts | A |
@@ -115,8 +119,8 @@ contracts（值对象 + 接口，不依赖任何包）
 | `session` | `TypePhpSkeleton\Session` | webman/session | Session 管理、Cookie 策略、File 存储实现 | contracts, log | C |
 | `validation` | `TypePhpSkeleton\Validation` | webman/validation | 校验器、内置规则、可调用规则类 | contracts | C |
 | `event` | `TypePhpSkeleton\Event` | webman/event | 事件分发，类型化事件对象 + 监听类 | contracts | C |
-| `rate-limiter` | `TypePhpSkeleton\RateLimiter` | webman/rate-limiter | 限流计数器接口、进程内实现、Redis 实现 | contracts, redis | C |
-| `captcha` | `TypePhpSkeleton\Captcha` | webman/captcha | SVG 图形/算术验证码（纯 PHP，不依赖 GD） | contracts | C |
+| `rate-limiter` | `TypePhpSkeleton\RateLimiter` | webman/rate-limiter | 限流计数器接口、进程内实现、Redis 实现（**实现在本包**，只调用 redis 包的客户端，不在 redis 包内反向实现） | contracts, redis | C |
+| `captcha` | `TypePhpSkeleton\Captcha` | webman/captcha | SVG 图形/算术验证码（纯 PHP，不依赖 GD）；一次性校验状态经 contracts 的 Cache 接口存取 | contracts, cache | C |
 | `console` | `TypePhpSkeleton\Console` | webman/console | serve / doctor / route:list / make:* 命令 | contracts, kernel | E |
 
 共 19 个包。其中 `server` 对标的是 workerman 而非 webman 组件：webman 的连接管理建立在 workerman 之上，本项目这部分由 Swoole 承担，需要整体重写。
@@ -129,7 +133,7 @@ contracts（值对象 + 接口，不依赖任何包）
 
 ### 阶段 0：技术验证（先于所有包开发，约 0.5 周）
 
-这些点我没有验证过，而它们会改变包的设计。每个 spike 写一个最小程序，在 builder 容器里编译并运行，产出"通过/不通过 + 结论"的记录。
+这些点我没有验证过，而它们会改变包的设计。每个 spike 写一个最小程序，在 builder 容器里编译并运行，产出"通过/不通过 + 结论"的记录。SP7 是运行环境能力验证，SP1–SP6 是编译/语言能力验证。
 
 | # | 验证点 | 如果通过 | 如果不通过 |
 |---|---|---|---|
@@ -139,17 +143,18 @@ contracts（值对象 + 接口，不依赖任何包）
 | SP4 | 多个协程同时使用同一个 PDO 是否安全 | 结论决定连接池最小容量的计算方式 | 必须每协程独占连接，池是硬性前置 |
 | SP5 | 基于 `Coroutine\Socket` 的 RESP 协议客户端连通 mysql80 同网络的 Redis | redis 包零扩展依赖 | 改用 ext redis，需同步 `ext-deps` 和 builder 镜像 |
 | SP6 | 两件事：`project.yml` 的 `embedded-files` 打包第三方 vendor 后能否运行；纯接口包（`psr/log`、`psr/event-dispatcher`，只有接口没有实现代码）直接进 `sources` 编译能否通过 | 前者：log、console 可考虑薄封装现成库；后者：log、event 包直接 `implements` 对应的 PSR 接口 | 前者：全部自研（本文默认此结论）；后者：只保持方法签名一致，不依赖 psr/* 包 |
+| SP7 | PHP 运行时能力：builder 镜像内 `defined('PASSWORD_ARGON2ID')` 与 `password_hash/password_verify` 往返；运行镜像 `/app/public` 目录可写性（上传落盘前提） | argon2id 可用 → F1 按 argon2id 设计；`public/uploads` 可写 → F9 只需挂 volume 做持久化 | argon2id 不可用 → builder Dockerfile 加 libargon2 并走 `--php-builder` 重建私有运行时；不想重建 → F1 降级 bcrypt（cost 12）并在文档标注 |
 
 ### 阶段 A：内核与 HTTP 主干（约 1.5 周）
 
 | # | 包 | 任务 | 交付物 | 关键约束 | 验收 | 依赖 |
 |---|---|---|---|---|---|---|
-| A0 | 全仓 | 编码风格基线（PSR-12）：根 `composer.json` 加 `friendsofphp/php-cs-fixer`（require-dev），配置规则集 `@PSR12` 加 `declare_strict_types`，对现有代码跑一遍修复并单独提交；根 `require` 里三个包的 `*` 改成明确约束 | `.php-cs-fixer.dist.php` + 修复后的现有代码 + `composer.json` | 风格修复单独成一次提交，不与功能改动混在一起；修复前后必须编译和回归结果一致 | `php-cs-fixer fix --dry-run` 零差异；`composer validate` 无警告；tpc 编译零报错；全部接口回归不变 | 无 |
+| A0 | 全仓 | 工程基线：①根 `composer.json` 的 require-dev 加 `friendsofphp/php-cs-fixer` 与 `phpunit/phpunit`（后者是 G2 门禁从 A1 起就要用的工具）；②配置规则集 `@PSR12` 加 `declare_strict_types`，对现有代码跑一遍修复并单独提交；③给三个第一方包 composer.json 补 `version`（或根里配 `branch-alias`），再把根 `require` 的 `*` 收敛成明确约束 | `.php-cs-fixer.dist.php` + `phpunit.xml` + 修复后的现有代码 + 三个包与根的 `composer.json` | 顺序不可颠倒：**先定版本号再收紧约束**——path repo 装出来的版本是 `dev-master`，直接写 `^1.0` 会装不上；风格修复单独成一次提交，不与功能改动混在一起；修复前后必须编译和回归结果一致 | `php-cs-fixer fix --dry-run` 零差异；`composer validate` 无警告；`composer install` 可正常解析新约束；tpc 编译零报错；全部接口回归不变 | 无 |
 | A1 | contracts | 修复依赖倒置：把 `Request`、`Response` 值对象从 kernel 下沉到 contracts；`MiddlewareInterface::handle` 改名为 `process`，签名 `(Request, callable $handler): Response`；新增 SessionHandler/Logger/Cache/EventDispatcher 接口 | `contracts/src/*` | 值对象全 readonly + 强类型；contracts 不得 import 任何第一方包；Logger、EventDispatcher 接口的方法签名与 PSR-3、PSR-14 保持一致 | 静态检查 contracts 的 use 语句只含 PHP 原生类 | 无 |
 | A2 | http | `SwooleRequestAdapter`（Swoole 请求 → Request：method、path、query、post、headers、cookies、files、rawBody、clientIp）、`SwooleResponseWriter`（status/header/cookie/压缩后写出）、`MimeTypes`、`UploadedFile` | `http/src/*` + 集成测试 | Swoole 类型只出现在本包和 server 包 | 任意请求头/Cookie/上传文件往返无损 | A1 |
 | A3 | server | 包骨架：`ServerManager`、`ListenConfig`、HTTP 监听器、SIGTERM 优雅停机（停 accept → 等在途协程排空 → 退出）；`Kernel::serve()` 改为装配 ServerManager | `server/src/*` + composer.json + 登记根 require | 回调对象由 kernel 注入，server 不认识路由和中间件 | 现有 7 个路由回归全绿；压测中 stop 不丢已接收的请求 | A2 |
 | A4 | route | `RouteCollector`（add/any/get/post/put/patch/delete/head/options/group/resource/fallback/getRoutes）、`Route`（不可变：方法集、路径、名字、处理器、中间件）、`Dispatcher`（命中 / 405 带允许方法 / 未命中）、`UrlGenerator::route(name, params)` | `route/src/*` + 单测 | 路径语法与 webman 一致：`{id}`、`{id:\d+}`、可选段 `[/{name}]`；静态路由走精确索引，动态路由按注册顺序；正则在注册期编译 | 单测覆盖参数提取、正则约束、可选段、405、分组前缀、同名路由、5000 条路由下分发耗时 | A1 |
-| A5 | kernel | `App` 管道（3.1 的 ①–⑩）、`MiddlewareChain`（洋葱）、`ControllerInvoker`（Request + 路由参数按序注入，按静态签名校验）、返回值归一化、`StaticFile`（public/ 直读 + 路径穿越防护 + 304）、`ExceptionHandler` | `kernel/src/*` + 集成测试 | 全局中间件表来自 `Config\Middleware::global()`；fallback 路由可挂中间件；404 默认不走中间件 | 全局 → 路由 → 方法中间件顺序断言；`../` 返回 404；控制器抛异常按 debug 开关输出 | A3, A4 |
+| A5 | kernel | `App` 管道（3.1 的 ①–⑩）、`MiddlewareChain`（洋葱）、`ControllerInvoker`（Request + 路由参数按序注入，按静态签名校验）、返回值归一化、`StaticFile`（public/ 直读 + 路径穿越防护 + 304）、`ExceptionHandler` | `kernel/src/*` + 集成测试 | 全局中间件表来自 `Config\Middleware::global()`；fallback 路由可挂中间件；404 默认不走中间件 | 全局 → 控制器 → 路由 → 方法 的中间件顺序断言；`../` 返回 404；控制器抛异常按 debug 开关输出 | A3, A4 |
 | A6 | log | `Logger`（PSR-3 风格接口取自 contracts）、`StreamHandler`（stdout）、`FileHandler`（按日切割）、Line/JSON 格式化 | `log/src/*` | 常驻进程下文件句柄复用，协程内写入加协程锁 | 并发 100 协程写日志无交错断行 | A1 |
 | A7 | config | `Repository::get('app.debug')`：按首段找到 app 层 `Config\*` 类，读取常量；`TYPEPHP_SKELETON_*` 环境变量覆盖集中在此处 | `config/src/*` | 类名到配置键的映射是一张静态表，不做类名拼接 | 未知键返回显式默认值并记 warning | A1 |
 | A8 | cors | `CorsMiddleware` | `cors/src/*` | 配置驱动：origin 列表、credentials、methods、headers、max-age | 预检 204；非白名单 origin 无 Allow-Origin 头 | A1 |
@@ -162,7 +167,7 @@ contracts（值对象 + 接口，不依赖任何包）
 | B1 | database | `Connection`（单条 PDO 连接）、`ConnectionPool`（min/max、协程 Channel 空闲队列、取用超时、断线重连）、`ConnectionFactory`（按 `Config\Database` profile 建连）、`Transaction`（commit/rollBack + 异常自动回滚） | `database/src/*` + 集成测试 | 现有 `Connection::$instances` 是每 worker 一个 PDO 缓存，协程并发下共用一条连接不安全，必须由池取代（以 SP4 结论为准）；DSN 固定 `charset=utf8mb4` | 200 协程并发查询无串包、无"Commands out of sync"；池耗尽时按超时抛异常而非死锁 | A5, A6, SP4 |
 | B2 | database | SQL 执行日志与慢查询：通过 contracts 的 Logger 接口输出，带耗时与绑定参数 | `database/src/QueryLogger.php` | 不在 database 包里直接依赖 log 包的具体类 | 慢查询阈值可配置，日志可见 | B1 |
 | B3 | orm | `QueryBuilder`：table/select/where/whereOr/whereIn/whereNotIn/whereNull/whereNotNull/between/join/groupBy/having/orderBy/limit/offset/insert/update/delete/increment/decrement/first/get/value/count/exists | `orm/src/Query/Builder.php` + 单测 | 值一律参数绑定，列名走白名单转义；每个方法显式返回类型，不使用 `__call` | 生成的 SQL 与绑定值逐条单测快照；注入用例被拒 | B1 |
-| B4 | orm | `Model` 基类：静态 `query()/find/findOrFail/first/all/paginate/create/updateById/deleteById`，`fromRow(array): static`、`toRow(): array`；`Paginator`（数组出参：page/pageSize/total/pages/items） | `orm/src/Model.php`、`orm/src/Paginator.php` + 单测 | 属性显式声明为 typed property，不做属性魔术方法；模型属性名与列名一致，不做 snake/camel 自动转换；`static::` 依赖 late static binding | 每表一个模型类，CRUD + 分页单测全绿；tpc 编译零报错 | B3 |
+| B4 | orm | `Model` 基类：静态 `query()/find/findOrFail/first/all/paginate/create/updateById/deleteById`，`fromRow(array): static`、`toRow(): array`；`Paginator`（数组出参：page/pageSize/total/pages/items） | `orm/src/Model.php`、`orm/src/Paginator.php` + 单测 | 属性显式声明为 typed property，不做属性魔术方法；模型属性名与列名一致，不做 snake/camel 自动转换；`static::` 依赖 late static binding——**Model 及其子类不得标 `#[Native]`**（官方：Native Class 无运行时 `zend_class_entry`，不支持 LSB 与 `new static()`） | 每表一个模型类，CRUD + 分页单测全绿；tpc 编译零报错 | B3 |
 | B5 | orm | 关联：belongsTo/hasOne/hasMany/belongsToMany，支持预加载 | `orm/src/Relations/*` | 关联方法在子类显式声明并返回 Relation 对象 | 预加载 SQL 条数断言（N+1 不出现） | B4 |
 | B6 | schema | 把现有 `database` 包里的 `MetadataService` 迁到 `schema` 包，收敛为库/表/列/索引/引擎的读取 | `schema/src/*` | 兼容 MySQL 5.7/8.0 的 information_schema 差异 | 对 mysql80 输出与现状一致 | B1 |
 | B7 | 全仓 | `docker/mysql80-init/02_cms.sql`（admin / admin_group / admin_permission / admin_log / request_log，utf8mb4_general_ci，不建外键），并写出对应模型 | init SQL + `app/Model/*` | SQL 不建外键 | 全新 compose up 后模型 CRUD 可用 | B4 |
@@ -171,19 +176,20 @@ contracts（值对象 + 接口，不依赖任何包）
 
 | # | 包 | 任务 | 交付物 | 关键约束 | 验收 | 依赖 |
 |---|---|---|---|---|---|---|
-| C1 | redis | RESP 客户端：连接、连接池、`command(string $name, array $args)` 通用入口 + 常用命令的显式方法 | `redis/src/*` + 集成测试 | 以 SP5 结论为准；不提供 `__call` 动态命令 | 与 mysql80 同 compose 网络内连 Redis 容器，常用命令往返 | SP5, A6 |
+| C0 | 全仓 | compose 新增 `redis` 服务（`redis:7-alpine`，关闭持久化），并打通集成测试容器网络；CI 矩阵同步 | `docker-compose.yml` + CI 配置 | Redis 是 C1–C3、C6 集成测试的硬前置，**不能拖到 E3**；E3 只保留 mysql57 双代矩阵 | `docker compose up -d redis` 后容器内 `tcp://redis:6379` 可连 | A6 |
+| C1 | redis | RESP 客户端：连接、连接池、`command(string $name, array $args)` 通用入口 + 常用命令的显式方法 | `redis/src/*` + 集成测试 | 以 SP5 结论为准；不提供 `__call` 动态命令；只提供协议客户端，不实现其他包的业务能力 | 与 mysql80 同 compose 网络内连 Redis 容器，常用命令往返 | SP5, A6, C0 |
 | C2 | cache | `Cache::store(name)`：get/set/has/delete/increment/decrement/forever；Array/File/Redis 三个存储 | `cache/src/*` | 存储实现 contracts 的 Cache 接口 | 三个存储行为一致性单测 | A1, C1 |
 | C3 | session | `Session`（get/set/put/pull/forget/flush/all/regenerate/save）、`SessionManager`（Cookie 名、HttpOnly、Secure、SameSite、TTL）、`FileSessionHandler` | `session/src/*` | 文件读写加协程锁；Redis 存储由 redis 包实现 contracts 的 SessionHandler 接口 | 并发请求下会话不串；Session 固定 ID 攻击场景 regenerate 生效 | A2, A5, A6 |
 | C4 | validation | `Validator::make($data, $rules, $messages)`；规则：required/nullable/int/string/bool/float/array/min/max/length/in/notIn/regex/email/url/ip/date/before/after/confirmed/different；`ValidationException` | `validation/src/*` + 单测 | 自定义规则用可调用规则类，不用捕获 `$this` 的闭包 | 规则逐条单测；422 响应结构断言 | A5 |
 | C5 | event | `EventDispatcher`：`listen(事件类, 监听类)`、`dispatch(事件对象)`、`stopListen`（`dispatch` 签名对齐 PSR-14） | `event/src/*` | 事件是类型化类对象；监听类实现 `handle(Event $event)` | 监听顺序与停止传播断言 | A1 |
-| C6 | rate-limiter | `RateLimiter::attempt/tooManyAttempts/hit/clear`；进程内计数实现；Redis 实现放在 redis 包 | `rate-limiter/src/*` | 窗口计数接口取自 contracts，存储可替换 | 阈值触发 429；窗口过期后自动恢复 | A5, C1 |
-| C7 | captcha | SVG 图形验证码、算术验证码、校验（一次性使用） | `captcha/src/*` | 纯 PHP 生成 SVG，不依赖 GD | 图片可出、校验可过、重放被拒 | C2 |
+| C6 | rate-limiter | `RateLimiter::attempt/tooManyAttempts/hit/clear`；进程内计数实现；Redis 实现**放在本包**（调用 redis 包客户端） | `rate-limiter/src/*` | 窗口计数接口取自 contracts，存储可替换；不在 redis 包内反向实现（避免 `redis → rate-limiter` 反向依赖） | 阈值触发 429；窗口过期后自动恢复 | A5, C1 |
+| C7 | captcha | SVG 图形验证码、算术验证码、校验（一次性使用，状态经 contracts 的 Cache 接口存取） | `captcha/src/*` | 纯 PHP 生成 SVG，不依赖 GD；不直接依赖 cache 包具体类 | 图片可出、校验可过、重放被拒 | C2, C0 |
 
 ### 阶段 D：通讯基建（约 1 周，C 可与 D 并行）
 
 | # | 包 | 任务 | 交付物 | 关键约束 | 验收 | 依赖 |
 |---|---|---|---|---|---|---|
-| D1 | server | `ConnectionInterface`、`ConnectionRegistry`：connectionId 分配、bindUid/bindGroup、sendToUid/sendToGroup/broadcast、断连自动摘除 | `server/src/Connection/*` + 单测 | 注册表操作在同一事件循环内，无需加锁 | 100 连接并发注册/广播无丢失；断连后 sendToUid 不报错 | A3, SP3 |
+| D1 | contracts + server | 在 contracts 定义 `ConnectionInterface`；server 实现 `ConnectionRegistry`：connectionId 分配、bindUid/bindGroup、sendToUid/sendToGroup/broadcast、断连自动摘除 | `contracts/src/ConnectionInterface.php`、`server/src/Connection/*` + 单测 | 接口按规范一律放 contracts；注册表操作在同一事件循环内，无需加锁 | 100 连接并发注册/广播无丢失；断连后 sendToUid 不报错 | A3, SP3 |
 | D2 | server | WebSocket：同端口 `/ws` upgrade、帧收发、ping/pong 心跳、onOpen/onMessage/onClose | `server/src/Listener/WebSocket*` + echo 示例 | HTTP 路由与 WS 升级在同一监听器内按路径分流 | 回声测试通过；心跳超时断开；HTTP 接口不受影响 | D1 |
 | D3 | server | 原生 TCP：accept 循环、`ProtocolInterface`、Line/LengthPrefix 两个内置协议 | `server/src/Listener/Tcp*`、`server/src/Protocol/*` + telnet 示例 | 解包缓冲区按连接独立 | 粘包、半包、超长包单测 | D1 |
 | D4 | server | `TimerService`：tick/after、任务注册表、异常隔离、随 ServerManager 启停 | `server/src/Timer/*` + 单测 | 单个任务抛异常不影响其他任务 | 3 个 tick 并发，1 个抛异常，其余存活 | A3 |
@@ -195,7 +201,7 @@ contracts（值对象 + 接口，不依赖任何包）
 |---|---|---|---|---|---|---|
 | E1 | console | 命令：serve / doctor / route:list / make:controller / make:model / make:middleware；argv 解析 | `console/src/*` | make:model 读取 schema 包生成带 typed property 的模型类；生成器只在开发期用，产物入库 | make:model 对 B7 的五张表生成可编译的模型 | B6, A5 |
 | E2 | 全仓 | CI 六道门禁（见第六节）+ 包依赖方向检查脚本 | `.github/workflows/ci.yml` + 脚本 | 依赖检查按 3.3 的表逐包核对 use 语句 | 违反依赖方向的 PR 被拦下 | 全部包 |
-| E3 | 全仓 | compose 启用 mysql57 + Redis，全部集成测试对两个 MySQL 版本各跑一遍 | compose 改动 + CI 矩阵 | 方言差异记在 `schema` 包内 | 双库全绿 | B1, C1 |
+| E3 | 全仓 | compose 启用 mysql57（Redis 已由 C0 提前接入），全部集成测试对两个 MySQL 版本各跑一遍 | compose 改动 + CI 矩阵 | 方言差异记在 `schema` 包内 | 双库全绿 | B1, C0 |
 | E4 | 全仓 | 验收包：种子数据、示例接口清单、`docs/` 更新 | init SQL + 文档 | — | 全新环境按文档一条命令跑起来 | 全部包 |
 
 ### 阶段 F：应用层（组件之上的 CMS 业务，约 2.5 周）
@@ -204,7 +210,7 @@ contracts（值对象 + 接口，不依赖任何包）
 
 | # | 任务 | 用到的包 | 验收 | 依赖 |
 |---|---|---|---|---|
-| F1 | 登录：argon2id 密码散列、token 与过期、登录限速、验证码 | orm, session, rate-limiter, captcha, validation | 正确/错误密码、过期 token、停用账号、限速四类用例 | 阶段 C |
+| F1 | 登录：密码散列、token 与过期、登录限速、验证码 | orm, session, rate-limiter, captcha, validation | 正确/错误密码、过期 token、停用账号、限速四类用例。**散列算法以 SP7 结论为准**：argon2id 可用则用 argon2id；不可用且不重建私有运行时，降级 bcrypt（cost 12）并在本文与 README 标注 | 阶段 C |
 | F2 | 鉴权中间件 `AdminCheckMiddleware`（token 校验 + 权限点判定），挂 Admin 域路由中间件 | kernel, orm | 无 token 401、无权限 403 | F1 |
 | F3 | 操作日志中间件 `AdminLogMiddleware` 落 admin_log；请求日志落 request_log | kernel, orm, log | Admin 域写操作全部留痕 | F2 |
 | F4 | 控制器三域：`app/Controller/{Admin,Open,Web}`；Service 层规范 | — | 现有接口回归全绿 | F2 |
@@ -212,7 +218,7 @@ contracts（值对象 + 接口，不依赖任何包）
 | F6 | 内容模块：news / product / banner / video | orm, validation | CRUD 全链路 | F5 |
 | F7 | 配置模块：config / seo / friendlink / lang / platform | orm, cache | CRUD 全链路 | F5 |
 | F8 | 交互模块：message / feedback / joboffers（前台提交 + 后台管理） | orm, validation, event | 提交 → 列表 → 状态流转 | F5 |
-| F9 | 文件上传：类型/大小白名单、`public/uploads/` 存储、文件记录表 | http, kernel(StaticFile), orm | 上传 → 外链可访问 → 删除 | F6 |
+| F9 | 文件上传：类型/大小白名单、`public/uploads/` 存储、文件记录表 | http, kernel(StaticFile), orm | 上传 → 外链可访问 → 删除。**必须同时改 compose**：给 app 服务挂 `./public/uploads:/app/public/uploads`（运行镜像只 `COPY dist/`，容器重建会丢文件）；如需多实例再评估对象存储 | F6 |
 | F10 | 下载中心（含计数）、监控接口（服务器状态 + request_log 分页） | orm, server | 接口数据与容器实际一致 | F6 |
 
 ---
@@ -240,7 +246,7 @@ contracts（值对象 + 接口，不依赖任何包）
 
 一个包只有同时满足以下各条才算完成：
 
-1. 目录齐全：`composer.json`、`src/`、`tests/`（PHPUnit，可独立运行）、`README.md`（职责、公开 API、边界）；`composer.json` 的 `autoload.psr-4` 按 PSR-4 映射到 `src/`，根 `require` 对该包不写 `*` 约束
+1. 目录齐全：`composer.json`、`src/`、`tests/`（PHPUnit，可独立运行）、`README.md`（职责、公开 API、边界）；`composer.json` 的 `autoload.psr-4` 按 PSR-4 映射到 `src/`，根 `require` 对该包不写 `*` 约束。**包的 `tests` 目录必须同时加进 `project.yml` 的 `ignore`**（tpc 的 ignore 只做前缀匹配、不支持 glob；漏了会编译 PHPUnit 测试并 fatal）
 2. 已登记进根 `composer.json` 的 `require` 与 path repository
 3. 公开 API 不出现 Swoole/PDO 原生类型（`http`、`server`、`database` 的适配层除外）
 4. 用到新 PHP 扩展时，`project.yml` 的 `ext-deps`、`docker/builder/Dockerfile`、`composer.json` 三处同步
@@ -272,12 +278,14 @@ contracts（值对象 + 接口，不依赖任何包）
 ```
 阶段 0（spike）
    │  SP1、SP3、SP4、SP5 的结论决定 A3/A4/B1/C1 的设计
+   │  SP7 的结论决定 F1 的散列算法与 F9 的落盘方式
    ▼
 A1 contracts → A2 http → A3 server骨架 → A4 route → A5 kernel → A6 log / A7 config / A8 cors → A9 迁移回归
+   （A0 工程基线先行）
    ▼
 B1 database池 → B2 → B3 QueryBuilder → B4 Model/Paginator → B5 关联 → B6 schema → B7 CMS 表与模型
    ▼                      ↖ 可并行
-C1 redis → C2 cache → C6 rate-limiter        D1 Registry → D2 WebSocket → D3 TCP → D4 Timer → D5 SSE
+C0 redis 服务 → C1 redis 客户端 → C2 cache → C6 rate-limiter     D1 Registry → D2 WebSocket → D3 TCP → D4 Timer → D5 SSE
 C3 session / C4 validation / C5 event / C7 captcha
    ▼
 E1 console / E2 CI / E3 双代联调 / E4 验收包
@@ -287,14 +295,14 @@ F1 登录 → F2 鉴权 → F3 日志 → F4 三域 → F5 分类树 → F6–F1
 
 | 阶段 | 内容 | 预估（AI 辅助） | 出口标准 |
 |---|---|---|---|
-| 0 | 技术验证 | 0.5 周 | 6 个 spike 各有通过/不通过记录 |
-| A | 内核与 HTTP 主干（9 个任务，8 个包） | 1.5 周 | 带路由参数的 HTTP 服务以二进制形态稳定运行，中间件管道顺序正确 |
+| 0 | 技术验证 | 0.5 周 | 7 个 spike 各有通过/不通过记录 |
+| A | 内核与 HTTP 主干（10 个任务，8 个包） | 1.5 周 | 带路由参数的 HTTP 服务以二进制形态稳定运行，中间件管道顺序正确 |
 | B | 数据层（7 个任务，3 个包） | 1.5 周 | 协程连接池 + ORM + 分页可用，并发查询无串包 |
-| C | 配套组件（7 个任务，7 个包） | 1.5 周 | session/缓存/校验/限流/验证码各自单测与集成测试全绿 |
+| C | 配套组件（8 个任务，7 个包） | 1.5 周 | session/缓存/校验/限流/验证码各自单测与集成测试全绿 |
 | D | 通讯基建（5 个任务） | 1 周 | HTTP/WS/TCP/SSE 四形态同进程运行 |
 | E | 工程化（4 个任务） | 0.5 周 | 六道门禁全部自动执行，双代回归通过 |
 | F | 应用层（10 个任务） | 2.5 周 | 登录到各业务模块的接口闭环 |
-| **合计** | 19 个包 | **约 8.5 周** | |
+| **合计** | 19 个包 | **约 9 周**（串行；C 与 D 并行可压到 8 周） | |
 
 与旧拆解（约 4 周）相比多出的时间来自：ORM 重写、redis/cache/session/validation/log 从无到有、以及阶段 0 的验证。
 
@@ -307,6 +315,7 @@ F1 登录 → F2 鉴权 → F3 日志 → F4 三域 → F5 分类树 → F6–F1
 | SP2 不通过 | 永久没有注解路由，写路由比 webman 繁琐 | 可接受；可写 `route:list` 命令辅助核对 |
 | SP3 不通过 | 阶段 D 需要改进程模型，工期至少 +1 周 | 阶段 0 最先验证；不通过则重新评估 D 阶段范围 |
 | PDO 在协程下共享连接的行为不稳定 | B1 设计变更 | SP4 先行；池设计保留"每协程独占"的保守选项 |
+| SP7 不通过（`PASSWORD_ARGON2ID` 不可用） | F1 需改算法或重建 builder 私有运行时 | 优先降级 bcrypt（cost 12）并文档标注；确有合规要求再改 builder Dockerfile + `--php-builder` |
 | ORM 重写范围膨胀（关联、预加载、子查询、聚合） | 阶段 B 延期 | 第一版只做 B3–B5 列出的方法，其余按业务需要逐个加 |
 | 19 个包的维护成本 | 每个包都要维护 composer.json、测试、README | 包内代码量过小（< 200 行且无独立扩展需求）时合并回相邻包，合并决定记录在本文 3.3 表 |
 | TypePHP 版本升级引入新的不兼容项 | 全部包受影响 | 升级前跑六道门禁；版本锁定在 builder 镜像内 |
@@ -315,14 +324,15 @@ F1 登录 → F2 鉴权 → F3 日志 → F4 三域 → F5 分类树 → F6–F1
 
 ## 九、红线
 
-### 9.1 官方规则（照 typephp-aot skill 第 3 节，每次写码前后自检）
+### 9.1 官方规则（照《开发与组件规范》第四节 T1–T14，每次写码前后自检；与官方 `INCOMPATIBLE_PHP_FEATURES.md` 逐条对齐）
 
 **程序结构**
 
-- [ ] 全局作用域只允许声明（namespace/use/常量/类型），可执行语句必须在函数或方法内
+- [ ] 全局作用域只允许声明（namespace/use/declare/常量/类型），可执行语句必须在函数或方法内
 - [ ] bin 模式：全局唯一 `main()`，签名仅 `()` 或 `(int $argc, array $argv)`，返回 `void`
 - [ ] 函数/方法内部禁止声明函数或具名类
 - [ ] 所有源文件 UTF-8 编码
+- [ ] 严格类型恒开：`declare(strict_types=1)` 可写但不生效，`strict_types=0` 直接拒绝编译
 
 **禁用特性（编译期直接报错或语义不同）**
 
@@ -336,15 +346,305 @@ F1 登录 → F2 鉴权 → F3 日志 → F4 三域 → F5 分类树 → F6–F1
 **行为差异（能编译，语义要注意，按官方方式写）**
 
 - [ ] `eval/require/include` 无调用者上下文；互操作只按"动态脚本返回 `static closure` + 显式传参"
-- [ ] Generator 是 `FiberGenerator`：不写 `instanceof Generator`、不用 `ReflectionGenerator`、不按引用 yield
-- [ ] native int 除零是 SIGFPE（需要 PHP 语义时用 `var int`）；有符号溢出不会升为 float
-- [ ] `func_get_args()` 按固定形参计数；控制器参数注入不依赖它
-- [ ] `switch` 非空 case 必须显式 `break/return`
-- [ ] 固定类型属性未初始化是类型零值，`??` 依赖 uninitialized 的表达式可能不同
-- [ ] 动态调用的引用参数必须显式 `std::ref()` / `toRef()`
+- [ ] Generator 是 `FiberGenerator`：不写 `instanceof Generator`、不用 `ReflectionGenerator`、不按引用 yield、不支持引用参数与 variadic；WASI 目标不支持 Fiber
+- [ ] native `int/float` 算术是 C++ 语义：除零/取模零 SIGFPE、有符号溢出不升 float、float 除零得 `inf`/`nan`；**需要 PHP 语义时在文件头写 `use varint_types;`**（不是 `var int` 类型声明），单个值用 `std::any()`
+- [ ] `func_get_args()` 按固定形参计数（补齐默认值也计入），`func_get_arg()` 只接受字面量索引；控制器参数注入按声明顺序，不依赖它
+- [ ] `switch` 非空 case 必须显式 `break/return/continue/exit/throw` 终止（`int/bool` native 路径仍可 fallthrough，项目统一显式终止）
+- [ ] 固定类型属性未初始化是类型零值，`??` 依赖 uninitialized 的表达式可能不同；native 类型变量 `unset()` 无 PHP 删除语义
+- [ ] 动态调用的引用参数必须显式 `std::ref()` / `toRef()`（只接受变量、数组元素、对象属性）
+- [ ] **参数按静态签名校验**：不能缺必填、非 variadic 不接受额外参数；不要用 `func_get_args()` 绕签名
+- [ ] **关键词方法保留**：`toAny/toRef/toObject/instanceOf/toStdList/toStdDict/toStream/toBigInt/toBigFloat/toDecimal` 普通类不可声明；`toInt/toFloat/toString/toBool/toArray` 可自行实现但必须 `public`、非 static、无参数、返回类型完全一致
+- [ ] **对象模型**：需要覆盖的继承关系必须同一次编译；禁止同名 `private` 属性隐藏父类私有属性；`std::vector/map/orderedMap` 的 PHP 类型是 `box` 且 foreach 期间禁止结构性变更
 
 ### 9.2 项目补充（在官方规则之外，由本项目自己定）
 
 1. 控制器、Service、ORM 不用 `__get/__set/__call/__callStatic`：它们不在禁用清单里，但属于动态回退，没有原生优化，且与静态签名校验冲突
 2. SQL 一律 utf8mb4 + utf8mb4_general_ci，不建外键，值全部参数绑定
 3. 每个任务合并前通过六道门禁（第六节）
+
+
+## 十、实施进展（滚动更新）
+
+### 10.1 已完成
+
+| 任务 | 交付 | 验收证据 |
+|---|---|---|
+| A0 工程基线 | 根 `composer.json` 加 `require-dev`（PHPUnit 11.5 / php-cs-fixer 3.x）、`version: 1.0.0` 与 `^1.0` 约束；`.php-cs-fixer.dist.php`（@PSR12 + `declare_strict_types`）；`phpunit.xml`（suites: app / contracts / database） | `composer dump-autoload -o --strict-psr` 零告警；`php-cs-fixer --dry-run` 零差异 |
+| A1 contracts 依赖倒置 | `Request`/`Response` 下沉 contracts；`MiddlewareInterface::process(Request, callable): Response`；新增 `SessionHandlerInterface`、`LoggerInterface`(PSR-3)、`CacheInterface`、`EventDispatcherInterface`、`EventListenerInterface` | contracts 19 用例（含反射锁方法集的 `ContractsTest`） |
+| B1 连接池 | `ConnectionFactory`（profile 建连 + env 覆盖）、`ConnectionPool`（Channel 空闲队列、min/max、超时抛 `PoolTimeoutException`、非协程退化直连）、`DB`（`run`/`transaction`/`pool`）；**删除** `Connection`；`MetadataService` 改 `withServer()`；`TestController`、`StatusController` 改用 `DB::run` | database 7 用例（2 单测 + 4 集成 + 1 env 覆盖）；`/api/test/admin` c=100 达 20,584 rps、c=400 达 18,281 rps 零失败，容器 `RestartCount` 0 |
+| A4 route 层 | 新包 `route`：`RouteCompiler` / `Route` / `RouteCollector` / `Dispatcher` / `DispatchResult` / `UrlGenerator`；`Kernel\Router` 改为薄封装；`support/Autoload.php` 补 `TypePhpSkeleton\Route\` | route 39 用例 / 291 断言；全仓 97 用例绿；AOT 编译 41 文件；镜像后 `POST /doctor` → 405 + `Allow: GET, HEAD`、`HEAD /doctor` → 200；random c=100 88,528 rps（详见 §10.6） |
+| A5 kernel 管道 | `App` 管道 ①–⑩、`MiddlewareChain`/`NextHandler`（非闭包洋葱）、`MiddlewareResolver`、`ControllerInvoker`（参数注入）、`ResponseNormalizer`、`StaticFile`（304/穿越防护）、`ExceptionHandler`；新增 `config/Middleware.php` | kernel 15 用例 / 47 断言；全仓 112 用例绿；AOT 编译 51 文件；`/api/test/param/42` 注入成 `int 42`、静态 304 与穿越 404 实测通过（详见 §10.7） |
+| A8 cors 层 | 新包 `cors`：`CorsPolicy`（origin 白名单/子域通配/凭据回显/预检头）+ `CorsMiddleware`；新增 `config/Cors.php` 与 kernel 的**路由前中间件阶段**（`RoutingCore` + `App::route()`） | cors 19 用例 / 51 断言；全仓 174 用例绿；AOT 编译 70 文件；预检 204、非白名单无 `Allow-Origin`、404 亦带头（详见 §10.10） |
+| A7 config 层 | 新包 `config`：`Repository`（dot-key 读取 + 进程级缓存）、`Registry`（28 个键的静态表）、`EnvOverride`（`TYPEPHP_SKELETON_*` 覆盖 + 类型转换）；`App::create()`/`Kernel::serve()` 改为经 Repository 取值 | config 16 用例 / 207 断言（含双向覆盖校验）；全仓 152 用例绿；AOT 编译 66 文件；`/api/test/config` 实测取值与环境变量覆盖（详见 §10.9） |
+| A6 log 层 | 新包 `log`：`Level`/`Record`/`LineFormatter`/`JsonFormatter`/`AbstractHandler`/`FileHandler`/`StreamHandler`/`CoroutineLock`/`Logger`/`LoggerFactory`；新增 `config/Log.php`；`RequestLogMiddleware` 改用 Logger | log 24 用例 / 52 断言（2 例并发用例无 Swoole 时 skip）；全仓 136 用例绿；AOT 编译 63 文件；`/api/test/log` 落盘、`docker stop` 后缓冲刷出（详见 §10.8） |
+
+### 10.2 相对拆解的偏离（已落地，需同步后续任务）
+
+1. **`Connection` 直接删除而非保留**：任务表原写「`Connection`（单条 PDO 连接）」，实际保留它会诱使业务代码继续共享连接，B1 后统一走 `DB::run()` 门面。
+2. **`Transaction` 不做独立类**：并入 `DB::transaction()`（commit/rollback + 异常自动回滚），避免出现「事务对象可跨协程持有」的错误用法。
+3. **新增 `TYPEPHP_DB_HOST` / `TYPEPHP_DB_PORT` 覆盖**：容器内用 compose DNS `mysql80`，宿主机跑 PHPUnit 时指向 `127.0.0.1:33068`；A7 的配置包收敛 env 时需一并收编。
+4. **`project.yml` 的 `ignore` 必须逐包显式列出 `tests`**（不支持 glob），新增包的 `tests/` 目录记得补一行，否则单测类会被当源码编译并报 `inherits from a non-existent class`。
+
+### 10.3 SP4 结论（可定稿）
+
+单连接共享在 Swoole 协程下不安全：并发 ≥2 时 AOT 进程被直接终止，不是抛异常，`try/catch` 无效。
+连接必须「每协程独占」，池上限不是越大越好——同机实测 `POOL_MAX` 16 / 32 / 64 对应 c=100 吞吐 20,584 / 19,036 / 18,304 rps，取 16。
+
+### 10.4 A2 http 层（已完成）
+
+| 交付 | 说明 |
+|---|---|
+| `http/src/SwooleRequestAdapter` | Swoole 请求 → `Contracts\Request`，覆盖 method/path/query/post/headers/cookies/files/rawBody/clientIp；嵌套参数压平为 `tags[0]` 键 |
+| `http/src/SwooleResponseWriter` | Response → Swoole 响应：状态、头、Content-Length、gzip 协商、Cookie |
+| `http/src/MimeTypes` | 扩展名 → MIME 静态表 + `withCharset()` + `isCompressible()` |
+| `http/src/UploadedFile` | 实现新增的 `Contracts\UploadedFileInterface`，`moveTo()` 自动建目录、优先 `rename()` |
+| 契约变更 | `contracts` 新增 `UploadedFileInterface`；`Request` 追加末尾可选的 `files` 与其访问器（向后兼容） |
+| 验证接口 | `GET/POST /api/test/echo`（请求无损回显）、`POST /api/test/upload`（落盘 + sha1） |
+
+验收实测（容器内 curl）：头全部小写回显、Cookie 解析正确、rawBody sha1 与本地一致、上传文件 sha1 一致、
+1750B JSON 在 `Accept-Encoding: gzip` 下压到 235B（`Content-Encoding: gzip` + `Vary`）；9 个既有路由全部 200/404 正常，`RestartCount` 0。
+
+**偏离与注意**
+
+1. `files` 落在 **contracts 的 `Request`** 而非 http 包，否则 kernel/控制器无法在不依赖 http 包的前提下读上传文件。
+2. `zlib` 已加入 `project.yml` 的 `ext-deps`（`gzencode` 需要），后续 E 阶段换构建环境时别丢。
+3. `Response::headers` 是 `array<string,string>`，一条响应只能带一个 `Set-Cookie`；多 Cookie 走 `SwooleResponseWriter::cookie()`（A5 引入 Session 时必须用它）。
+4. 上传落盘目录 `runtime/uploads` 需可写，A3 的 dist 便携包启动器要保证工作目录可写。
+
+### 10.5 A3 server 层（已完成）
+
+| 交付 | 说明 |
+|---|---|
+| `server/src/ListenConfig` | 不可变监听配置 + `fromConfig()` + `toServerSettings()` + `isValid()` |
+| `server/src/HttpServer` | 协程 HTTP 监听器：`Coroutine\Http\Server` 装配、在途计数、drain 执行 |
+| `server/src/InFlight` | 在途计数 + draining 标记 + `waitUntilIdle()`（sleep 可注入，便于单测） |
+| `server/src/DrainTrigger` | 排水标记文件轮询（50ms 协程循环） |
+| `server/src/ServerManager` | 生命周期门面，kernel 只调它 |
+| `contracts/src/HttpHandlerInterface` | server 只认这个契约，不认识路由/中间件 |
+| `kernel/src/RouterHandler` | 把 Router 包装成 HttpHandlerInterface |
+| `docker/entrypoint.sh` + `stop_grace_period: 15s` | SIGTERM → 标记文件 → 服务端 drain 的桥接 |
+
+验收实测：1.5s 慢请求进行到 400ms 时 `docker stop` → curl 拿到 `200` 与完整 body（`slept_ms=1498`）、
+`docker stop` 耗时 1.41s、容器 `exit 0`、日志 `draining (inflight=1)` → `drained (inflight=0)`。
+10 条路由回归全绿，压测 random c=100 95,591 rps、admin c=100 14,875 rps，`RestartCount` 0。
+
+**偏离（相对原拆解）**
+
+1. 停机信号**没有走** `Swoole\Process::signal`：AOT 下它返回 true 但回调永不执行，SIGTERM 直接杀进程（exit 255）。
+2. 官方推荐 bin 模式用的 `pcntl` 也不行：dist 里不含 `pcntl.so`（只静态编进 builder 的 PHP），运行期取不到函数。
+3. `Swoole\Timer::tick()` 在 AOT 里会让进程启动约 1 秒后静默 `exit 255`（crash loop），改协程 `while + Coroutine::sleep` 轮询。
+4. 因此新增 `docker/entrypoint.sh`（PID 1 用 shell 捕获 SIGTERM → `touch runtime/drain.flag`），并把
+   `Config\Server::DRAIN_FLAG_FILE` / `GRACEFUL_TIMEOUT` 纳入配置；`docker-compose.yml` 的 app 加 `stop_grace_period: 15s`。
+5. drain 顺序必须是「先去在途 → 再等排空 → 最后 `shutdown()`」；先 shutdown 会掐断在途请求。
+
+⚠️ 这些约束应在 A5/E 阶段重构时保留：**任何信号/Timer 需求先按上述结论验一遍再写码。**
+
+### 10.6 A4 route 层（已完成）
+
+| 交付 | 说明 |
+|---|---|
+| `route/src/RouteCompiler` | 模板 → 正则 + 变量表，**注册期编译一次**；支持 `{id}`、`{id:\d+}`、可选段 `[/{x}]` 与嵌套 |
+| `route/src/Route` | 不可变：方法集、路径、处理器、名字、中间件、编译产物；`allows()` / `allowedMethods()`（GET 自动补 HEAD） |
+| `route/src/RouteCollector` | `add/get/post/put/patch/delete/head/options/any/group/resource/fallback`；静态路由进精确索引，动态路由按注册顺序 |
+| `route/src/Dispatcher` | 静态索引 → 动态路由 → 405（带 `Allow`）→ fallback/404；`HEAD` 回落 `GET`；路径尾斜杠归一化 |
+| `route/src/DispatchResult` | 200/404/405 三态 + `params` + `allowed` |
+| `route/src/UrlGenerator` | 具名路由反查，可选段按需省略，缺必填参数抛 `MissingRouteParameterException` |
+| `kernel/src/Router` | 改为 `Route::map()` → `RouteCollector` → `Dispatcher` 的薄封装，对外 API 不变 |
+| `support/Autoload.php` | 补 `TypePhpSkeleton\Route\` 前缀（自检脚本不走 Composer） |
+
+**动态路由分桶（关键优化，实测撞出来的）**：初版按注册顺序线性 `preg_match` 扫全部动态路由，
+5000 条路由下最坏分发 **28.1 ms/次**（5001 次正则 ≈ 36 QPS），完全不可用。改为按**首个静态段分桶**
+（`/user/{id}` → 桶 `user`；`/{lang}/x` → 通配桶，两者按下标归并保序）后：
+
+| 场景（5000 条动态路由 + 静态路由） | 线性扫描 | 分桶后 | 
+|---|---|---|
+| 静态路由命中 | — | 0.40 µs（248 万 QPS） |
+| 动态命中（最后注册那条） | 28,109 µs | **1.03 µs**（97 万 QPS） |
+| 动态命中（桶内最后一条） | 28,109 µs | 0.93 µs |
+| 未命中 | — | 0.53 µs |
+
+分桶把最坏情况降了 **2.7 万倍**，且不改变「先注册先命中」的语义（通配桶与业务桶按注册下标归并）。
+
+**验收实测**：`phpunit` 97 用例 / 440 断言（route 新增 39 用例 / 291 断言）、`php tests/run.php` 9 项全 PASS、
+AOT 编译 41 文件通过、镜像重建后 11 条路由全 200、`POST /doctor` → `405 + Allow: GET, HEAD`、`HEAD /doctor` → 200、
+`GET /nope` → 404、`RestartCount` 0。压测 random c=100 **88,528 rps / P50 1.04ms**（路由从哈希表换成 Dispatcher 无回归）。
+
+**偏离（相对原拆解）**
+
+1. 新增 `DispatchResult` 值对象（原拆解只写「命中 / 405 / 未命中」，没有约定返回结构）。
+2. 动态路由**按首段分桶**，不是简单的「按注册顺序全表扫描」——原拆解的性能验收项（5000 条路由）逼出来的。
+3. `Route::handler` 声明为 `array` 而非 `callable`：TypePHP 对 `callable` 声明的 lowering 不完整，统一用数组保存。
+4. 路由参数注入控制器形参**没有**在 A4 做，留给 A5 的 `ControllerInvoker`；A4 只保证命中判定与 `params` 提取正确。
+5. `group()` 的回调依赖运行时闭包调用，A4 单测覆盖但没有 AOT 运行时用例——**A9 迁移 `Config\Route` 时必须在 AOT 下验一遍**。
+
+### 10.7 A5 kernel App 管道（已完成）
+
+| 交付 | 说明 |
+|---|---|
+| `kernel/src/App` | 组合根，按 3.1 的 ①–⑩ 串起：静态文件 → 全局中间件 → 路由 → 控制器/路由/方法中间件 → 调用 → 归一化 → 异常 |
+| `kernel/src/MiddlewareChain` + `NextHandler` | 洋葱模型；**不用递归闭包**，用可调用对象持有「剩余中间件 + 下标」，AOT 可静态编译 |
+| `kernel/src/MiddlewareResolver` | 类名 → 实例，进程内缓存（常驻服务下不重复 new） |
+| `kernel/src/ControllerInvoker` | `Request` + 路由参数按形参名注入并按类型转换；签名按 `类::方法` 缓存；只有 `(Request)` 时走快路径 |
+| `kernel/src/ResponseNormalizer` | `Response` 原样 / `array` → JSON / `string` → HTML |
+| `kernel/src/StaticFile` | `public/` 直出 + 路径穿越防护 + `ETag`/`If-Modified-Since` 304 + `HEAD` 空体 |
+| `kernel/src/ExceptionHandler` | debug 开关；`InvalidArgumentException`/`UnsupportedParameterException` → 400，其余 → 500 |
+| `config/Middleware` | 新增：`global()` / `controllers()` / `methods()`，全局默认只挂 `RequestLogMiddleware` |
+| `Router` | 新增 `resolve()`（返回 `DispatchResult`）与路由级中间件入参；`RouterHandler` 改为包 `App` |
+
+**管道顺序**（webman 一致）：全局 → 控制器 → 路由 → 方法，同层按数组顺序，洋葱先入后出。404 **不走**中间件；
+注册 fallback 才走 fallback 自己的中间件，且最终状态码仍被强制改写为 404。
+
+**验收实测**：`phpunit` 112 用例 / 487 断言（kernel 新增 15 用例 / 47 断言，含中间件顺序 8 条日志断言、
+短路、404 不过中间件、fallback 保持 404、参数注入类型转换、异常 debug 开关、静态 304/穿越/HEAD）；
+AOT 编译 51 文件；镜像后 `GET /api/test/param/42` → `{"id":42,"id_type":"integer","name":"anonymous"}`、
+`/param/43/bob` → `name=bob`、`/param/abc` → 404、`/test/demo.html` → 200 + `ETag`（带 `If-None-Match` 回 304）、
+`/../secret` → 404、`RestartCount` 0。
+
+**性能 A/B（同一环境连续测量，c=100，变体逐次重建镜像）**
+
+| 变体 | random rps（3 次） | 相对直连 |
+|---|---|---|
+| 直连 `Router::dispatch`（旧路径） | 80,716 / 73,851 / 54,708 | 基准 |
+| App 管道 + 全局中间件（初版） | 52,000 / 37,740 / 35,655 | −35% |
+| App 管道 + 快路径 + 静态快速排除（当前） | 63,038 / 58,290 / 44,724 | −22% |
+
+两处优化（都在链上，非业务）：
+1. `RequestLogMiddleware` 在 `DEBUG=true` 下每请求 `error_log` 到 stderr，实测把 random 从 88.5k 压到 **33.3k**，
+   因此 `Config\App::DEBUG` 默认改为 **false**（需要日志时手动改回），生产不该带 per-request stderr 写。
+2. `StaticFile` 先做「末段有无扩展名」快速排除，避免所有 API 请求都吃一次 `realpath` + `stat`；
+   `ControllerInvoker` 对 `(Request)` 签名走快路径、`MiddlewareChain` 单层时省掉 `NextHandler` 分配。
+
+**偏离（相对原拆解）**
+
+1. **无扩展名的静态文件不再直出**：快速排除是按「末段是否带 `.`」判断的，`public/foo` 这种会走路由（需要时显式注册）。
+   换来的是每个 API 请求省掉一次 `realpath` + `stat`。
+2. **kernel 新增对 http 包的依赖**（用 `MimeTypes` 做静态文件 `Content-Type`），依赖图里原本是同层兄弟；不构成环。
+3. `Config\App::DEBUG` 默认从 `true` 改为 `false`：per-request 日志在压测下 −62%，不能作为默认。
+4. 中间件**只支持类名字面量**（`['Class']`），不支持 webman 的 `['Class', $params]` 带参形式——参数化等 A7 容器。
+5. 控制器形参只支持 `Request` + 标量（int/float/bool/string/array）；其它类型抛 `UnsupportedParameterException` → 400，
+   依赖注入留给 A7。
+6. `App::handle` 里 304/405 直接返回、不经过中间件（404 也是），与「404 默认不走中间件」保持一致；如需审计 405 请注册 fallback。
+
+### 10.8 A6 log 层（已完成）
+
+| 交付 | 说明 |
+|---|---|
+| `log/src/Level` | PSR-3 八级 + 数值阈值（debug 100 … emergency 600） |
+| `log/src/Record` | 不可变记录，时间在**构造时**定格（`Y-m-d\TH:i:s.uP`） |
+| `log/src/LineFormatter` / `JsonFormatter` | 人读单行 / 采集器 JSON；换行统一压成 `\n` 字面量，保证「一行一条」 |
+| `log/src/AbstractHandler` | 阈值判断 + 字节缓冲（默认 8KB）+ 加锁钩子 |
+| `log/src/FileHandler` | 按日切割 `runtime/logs/<channel>-YYYY-MM-DD.log`，句柄复用；跨天自动换文件 |
+| `log/src/StreamHandler` | stdout/stderr（容器采集用），不缓冲 |
+| `log/src/CoroutineLock` | `Coroutine\Channel(1)` 信号量；非协程/无扩展时降级为 no-op（`Swoole\Lock` 会阻塞整个事件循环，不能用） |
+| `log/src/Logger` | PSR-3 方法集 + `{key}` 占位替换 + `Throwable` 描述（类: message @ file:line + 5 帧） |
+| `log/src/LoggerFactory` | 按 `Config\Log` 组装并按 channel 缓存；`flushAll()` / `closeAll()` |
+| `config/Log.php` | `PATH` / `LEVEL` / `FORMAT` / `FLUSH_BYTES=8192` / `STDOUT` / `HTTP_ACCESS_LOG` |
+| `App\Middleware\RequestLogMiddleware` | 改为走 `Logger`（channel `http`），不再 `error_log` |
+
+**为什么必须有缓冲**：A5 的教训是 `error_log()` 每请求一次 stderr 系统调用 → random c=100 从 88.5k 掉到 33.3k。
+A6 把写日志变成「拼字符串 + 追加到 8KB 缓冲」，实测（同一环境连续测量，c=100，random）：
+
+| 配置 | rps | 说明 |
+|---|---|---|
+| 无访问日志（`HTTP_ACCESS_LOG=false`，默认） | 56,264 / 32,828 | 与 A5 关闭日志后的区间一致（机器噪声大） |
+| 访问日志开启（缓冲 8KB） | 29,284 / 29,992 | **稳定 -45%~-50%**，p99 从 3.8ms 抬到 77ms（刷盘抖动） |
+| （对照）A5 直接 `error_log` | 33,300 | 系统调用逐条写 stderr |
+
+结论：**逐请求访问日志在 60k QPS 级别不划算**，默认关闭；生产应交给网关/nginx 访问日志，应用内只记错误。
+`FLUSH_BYTES=0`（每条落盘）只用于调试，别用于压测。
+
+**优雅退出刷盘（实测）**：`Kernel::serve()` 注册 `register_shutdown_function(LoggerFactory::flushAll())`。
+验证方式：请求 `/api/test/log?msg=shutdown-flush-probe`（只写缓冲、文件里还没有）→ `docker stop`
+→ 重新 `docker start` 后 `tail runtime/logs/app-YYYY-MM-DD.log` 能看到该行。AOT 下 `register_shutdown_function` 可用。
+
+**验收实测**：`phpunit` 136 用例 / 539 断言（log 新增 24 用例 / 52 断言，其中 2 例并发用例在无 Swoole 的 CLI 下 skip）；
+AOT 编译 63 文件；镜像后 7 条路由全 200、`/api/test/log` 落盘、`docker stop` 后缓冲刷出、`RestartCount` 0。
+
+**偏离（相对原拆解）**
+
+1. `FormatterInterface` 放在 log 包而非 contracts：格式化器只被 log 包消费，放进 contracts 会让契约层无谓变大。
+2. `Config\Log::HTTP_ACCESS_LOG` 默认 **false**：实测 -45%~-50%，不能作为默认。
+3. `HandlerInterface` 的 `close()` 负责刷缓冲；`Logger::flush()` 供停机路径调用，二者分工不要混。
+4. 协程并发用例（100 协程 × 20 行无交错）需要 Swoole 扩展，本机 PHP CLI 没有 → 自动 skip，需在 AOT 镜像内单独跑。
+5. 时间渲染用 `DateTimeImmutable` 按时区解析：`strtotime()+date()` 会按进程时区重算（容器 UTC 与 CST 差 8 小时），测试直接暴露了这个问题。
+6. 缓冲意味着**被 SIGKILL 时最多丢 8KB 尾部日志**；正常 `docker stop` 走 shutdown 刷盘不丢。
+
+### 10.9 A7 config 层（已完成）
+
+| 交付 | 说明 |
+|---|---|
+| `config/src/Repository` | `get($key, $default)` / `has` / `all` / `misses` / `envName` / `reset` / `setLogger`；首次读取把全部键算一遍后缓存（进程级快照） |
+| `config/src/Registry` | 28 个键的**静态表**：`'app.debug' => static fn(): bool => \Config\App::DEBUG`，外加 `classes()` 键段 → 配置类映射 |
+| `config/src/EnvOverride` | `TYPEPHP_SKELETON_<KEY>` 覆盖；按原值类型转换（bool/int/float/array-JSON/string） |
+| `Config\*`（4 个类） | 未改动，仍是唯一的配置真源；`App::create()`、`Kernel::serve()` 改经 Repository 取值 |
+
+**为什么是静态表**：`new ('Config\\' . ucfirst($seg))` 这种动态类名 AOT 编译器看不见、会漏编（与 A4/A5 同一类坑）。
+表里的箭头函数直接读常量，编译期折叠成字面量，运行时零反射零拼接，`get()` 退化成一次数组查表。
+
+**未知键策略**：返回调用方默认值 + 记 miss + **同进程只告警一次**（`$warned` 闸门）。
+理由：配置笔误不该让线上请求 500；而每请求告警会把日志刷爆（A6 的教训）。
+
+**防漂移（本阶段最有价值的一条测试）**：`RegistryCoverageTest` 双向校验
+「`Config\*` 常量 ⊆ 注册表」与「注册表的每个键 → 真实存在且取值相等的常量」。
+漏登记一个常量不再需要等到线上吃到默认值才发现。
+
+**AOT 实测**
+- CLI：`$env:TYPEPHP_SKELETON_APP_DEBUG=1` → `bool(true)`；清空后 → `bool(false)`。
+- 二进制：`docker run -e TYPEPHP_SKELETON_APP_DEBUG=1 -e TYPEPHP_SKELETON_SERVER_WORKER_COUNT=8 -e TYPEPHP_SKELETON_LOG_LEVEL=debug`
+  → `/api/test/config` 依次返回 `true` / `8` / `debug`，说明 `getenv()` 在 AOT 二进制里可用。
+- 未知键告警落盘：请求 `?key=app.typo` 后 `docker stop` → `runtime/logs/config-2026-12-01.log` 出现
+  `config.WARNING: config key not registered: app.typo {"key":"app.typo","known":28}`；再查 `server.nope` 不重复告警（闸门生效）。
+
+**验收实测**：`phpunit` 152 用例 / 746 断言（config 16 用例 / 207 断言）、6 跳过；
+AOT 编译 66 文件（63 + config 包 3 个）；镜像后 9 条路由全 200、`RestartCount` 0；风格 108 文件零差异。
+
+**偏离（相对原拆解）**
+
+1. 包命名空间取 `TypePhpSkeleton\Config`，与 app 层 `Config\*` 并存——已在 README 用一张两行表说清「谁是配置、谁是引擎」，避免混淆。
+2. `Registry::classes()` 只列 4 个有常量的配置类；`Config\Route`（路由表）与 `Config\Middleware`（中间件表）是方法返回值，不进 Registry，仍走原有调用方式（A9 也不会改）。
+3. 环境变量覆盖做在 `Registry` 取值之后、缓存之前，因此**热更新不支持**：改 env 必须重启（与 AOT 编译期配置的定位一致）。
+4. kernel 的 composer.json 补了 `config`/`log` 两个依赖：此前 kernel 直接用 `\Config\Log::` 与 `\TypePhpSkeleton\Log\` 却没声明，靠路径仓库「碰巧可见」，属于隐性依赖。
+5. 只接了 `server.public_path`/`app.debug`/`server.http_compression` 三处：其余仍读常量，留到 A9 迁移统一改，避免本阶段一次性动 8 个包的调用点。
+
+### 10.10 A8 cors 层（已完成）
+
+| 交付 | 说明 |
+|---|---|
+| `cors/src/CorsPolicy` | 纯计算策略：origin 白名单（精确 / `*.example.com` / `https://*.example.com`）、方法白名单、凭据模式下强制回显 origin、预检头组装；`fromConfig()` 走 Repository |
+| `cors/src/CorsMiddleware` | 全局形态中间件：无 `Origin` 直接放行；预检回 204 短路；实际请求补头并**按 token 合并 `Vary`** |
+| `config/Cors.php` | `ENABLED` / `ORIGINS` / `METHODS` / `HEADERS` / `EXPOSE_HEADERS` / `CREDENTIALS` / `MAX_AGE`（7 个常量进 Registry，双向覆盖测试自动校验） |
+| `kernel/src/RoutingCore` + `App::route()` | 新增**路由前中间件阶段**：`App::handle()` 里静态文件之后、路由匹配之前 |
+
+**撞出来的结构问题（本阶段主要收获）**：第一版把 CORS 挂 `Config\Middleware::global()`，实测预检返回
+**405 Method Not Allowed 且没有 `Allow-Origin`**。根因是 A5 定的行为——405/404 在 `App::handle()` 里
+`router->resolve()` 之后就 return 了，**根本不进全局中间件链**；而预检是 `OPTIONS`，路由表里没有 OPTIONS 方法，
+必然 405。这不是 CORS 写错了，是「中间件链的起点在路由之后」这个结构缺陷。
+
+修法：把路由阶段抽成 `App::route()`，加 `preRoutingMiddleware` 阶段（末环是 `RoutingCore`），
+`Config\Middleware::preRouting()` 挂 CORS。**没有路由前中间件时不建链**，常规请求零额外分配。
+A5 的「404/405 不走中间件」保持不变，只是多了一个「早于路由」的正式挂载点。
+
+**实测（AOT 二进制）**
+
+| 场景 | 结果 |
+|---|---|
+| `GET /api/test/random` + `Origin` | `200` + `Allow-Origin: *` + `Vary: Origin` + `Expose-Headers` |
+| `OPTIONS /api/test/echo` + `Origin` + `ACRM: POST` | `204` + `Allow-Methods` / `Allow-Headers` / `Max-Age` / `Vary` |
+| 无 `Origin` | `200`，**无任何 CORS 头**（零开销路径） |
+| `GET /api/no/such/route` + `Origin` | `404` **也带** `Allow-Origin`（证明挂在路由前） |
+| 白名单 `["https://a.example","https://*.example.com"]`（env 覆盖） | 精确 origin → 回显；子域 → 回显；`https://evil.example.org` → 无 `Allow-Origin`；其预检 → `204` 仅 `Vary` |
+
+**验收实测**：`phpunit` 174 用例 / 844 断言（cors 19 用例 / 51 断言，kernel 18 用例）、6 跳过；
+AOT 编译 70 文件；镜像后全部路由 200、预检 204、`RestartCount` 0；风格 114 文件零差异。
+
+**偏离（相对原拆解）**
+
+1. 新增「路由前中间件」阶段（拆解里 A8 只写了 `CorsMiddleware`）：不新增这一层，预检在 A5 的 404/405 早期返回下**不可能**拿到 204。
+2. `Config\Cors::ORIGINS` 默认 `['*']` 且 `CREDENTIALS = false`：开发期开箱可用；两者互斥，生产要同改（文档已写）。
+3. 非白名单预检回 **204 而不是 403**：不给未授权站点任何策略指纹，浏览器侧效果一致（无 `Allow-Origin` 即失败）。
+4. `Vary` 用 token 合并而非直接覆盖：`StaticFile` 与压缩路径也会写 `Vary`，覆盖会让中间缓存串站。
+5. CORS 只补头不做访问控制：真正的鉴权仍归鉴权中间件，避免「以为 CORS 能挡请求」的误解。
+
+
+
+

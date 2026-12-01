@@ -14,7 +14,7 @@ final class App
 {
     public const NAME = 'TypePhpSkeleton';
     public const VERSION = '0.1.0';
-    public const DEBUG = true;
+    public const DEBUG = false;
     public const TIMEZONE = 'Asia/Shanghai';
     public const ERROR_REPORTING = E_ALL;
 

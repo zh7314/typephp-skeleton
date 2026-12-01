@@ -4,8 +4,8 @@ declare(strict_types=1);
 
 namespace App\Controller;
 
-use TypePhpSkeleton\Kernel\Request;
-use TypePhpSkeleton\Kernel\Response;
+use TypePhpSkeleton\Contracts\Request;
+use TypePhpSkeleton\Contracts\Response;
 
 final class IndexController
 {

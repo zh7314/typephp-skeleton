@@ -1,10 +1,12 @@
 {
   "name": "typephp-skeleton-core/contracts",
+  "version": "1.0.0",
   "type": "library",
   "description": "TypePhpSkeleton shared interfaces and contracts",
   "license": "GPL-3.0-or-later",
   "require": {
-    "php": ">=8.4"
+    "php": ">=8.4",
+    "ext-json": "*"
   },
   "autoload": {
     "psr-4": {

@@ -34,8 +34,8 @@ final class Database
 
     public const DEFAULT_SERVER = 1;
 
-    /** 连接池参数 */
-    public const POOL_MIN = 2;
-    public const POOL_MAX = 16;
+    /** 连接池参数（压测前调大：min 常驻预热、max 决定并发 DB 操作上限） */
+    public const POOL_MIN = 4;
+    public const POOL_MAX = 32;
     public const TIMEOUT_SECONDS = 5;
 }

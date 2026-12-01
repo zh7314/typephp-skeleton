@@ -1,5 +1,6 @@
 {
   "name": "typephp-skeleton-core/database",
+  "version": "1.0.0",
   "type": "library",
   "description": "TypePhpSkeleton database layer: PDO connection + information_schema metadata service",
   "license": "GPL-3.0-or-later",

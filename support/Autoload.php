@@ -9,6 +9,7 @@ declare(strict_types=1);
  * 运行时不需要 autoload；本加载器只为开发期普通 PHP CLI 服务。
  * 静态方法 + 无全局副作用，符合 TypePHP 兼容性边界。
  */
+
 namespace Support;
 
 final class Autoload
@@ -19,8 +20,12 @@ final class Autoload
         'Support\\' => 'support/',
         'Config\\' => 'config/',
         'TypePhpSkeleton\\Kernel\\' => 'vendor/typephp-skeleton-core/kernel/src/',
+        'TypePhpSkeleton\\Route\\' => 'vendor/typephp-skeleton-core/route/src/',
         'TypePhpSkeleton\\Database\\' => 'vendor/typephp-skeleton-core/database/src/',
         'TypePhpSkeleton\\Contracts\\' => 'vendor/typephp-skeleton-core/contracts/src/',
+        'TypePhpSkeleton\\Log\\' => 'vendor/typephp-skeleton-core/log/src/',
+        'TypePhpSkeleton\\Config\\' => 'vendor/typephp-skeleton-core/config/src/',
+        'TypePhpSkeleton\\Cors\\' => 'vendor/typephp-skeleton-core/cors/src/',
     ];
 
     public static function boot(): void

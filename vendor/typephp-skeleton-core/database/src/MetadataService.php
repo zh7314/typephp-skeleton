@@ -16,9 +16,17 @@ final class MetadataService
     ) {
     }
 
-    public static function forServer(int $serverId): self
+    /**
+     * 借用连接执行一次元数据操作，结束后自动归还。
+     *
+     * @param callable(self): mixed $work
+     */
+    public static function withServer(int $serverId, callable $work): mixed
     {
-        return new self(Connection::forServer($serverId));
+        return DB::run(
+            static fn (\PDO $pdo): mixed => $work(new self($pdo)),
+            $serverId
+        );
     }
 
     /** @return array<int, array<string, mixed>> */

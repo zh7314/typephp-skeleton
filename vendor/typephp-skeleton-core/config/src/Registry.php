@@ -1,0 +1,86 @@
+<?php
+
+declare(strict_types=1);
+
+namespace TypePhpSkeleton\Config;
+
+/**
+ * 配置键注册表：`dot.key` → 取值闭包。
+ *
+ * 为什么是「一张静态表」而不是 `new ('Config\\' . ucfirst($seg))` 拼接：
+ * TypePHP AOT 只认编译期可静态解析的类名，动态字符串拼接出的类名编译器看不见，
+ * 会直接漏编。所以这里把映射写成字面量表，值用箭头函数直接读常量——
+ * 常量在编译期即被折叠成字面量，运行时零反射、零字符串拼接。
+ *
+ * 新增 `Config\*` 常量后必须在此登记，`RegistryCoverageTest` 会做双向校验
+ * （表里的键都指向真实常量、类里的常量都在表里），漏登记会直接红。
+ */
+final class Registry
+{
+    /**
+     * @return array<string, \Closure(): mixed>
+     */
+    public static function providers(): array
+    {
+        return [
+            // config/App.php
+            'app.name' => static fn (): string => \Config\App::NAME,
+            'app.version' => static fn (): string => \Config\App::VERSION,
+            'app.debug' => static fn (): bool => \Config\App::DEBUG,
+            'app.timezone' => static fn (): string => \Config\App::TIMEZONE,
+            'app.error_reporting' => static fn (): int => \Config\App::ERROR_REPORTING,
+
+            // config/Server.php
+            'server.listen_host' => static fn (): string => \Config\Server::LISTEN_HOST,
+            'server.listen_port' => static fn (): int => \Config\Server::LISTEN_PORT,
+            'server.worker_count' => static fn (): int => \Config\Server::WORKER_COUNT,
+            'server.public_path' => static fn (): string => \Config\Server::PUBLIC_PATH,
+            'server.runtime_path' => static fn (): string => \Config\Server::RUNTIME_PATH,
+            'server.http_compression' => static fn (): bool => \Config\Server::HTTP_COMPRESSION,
+            'server.max_coroutine' => static fn (): int => \Config\Server::MAX_COROUTINE,
+            'server.max_conn' => static fn (): int => \Config\Server::MAX_CONN,
+            'server.backlog' => static fn (): int => \Config\Server::BACKLOG,
+            'server.max_idle_time' => static fn (): int => \Config\Server::MAX_IDLE_TIME,
+            'server.graceful_timeout' => static fn (): int => \Config\Server::GRACEFUL_TIMEOUT,
+            'server.drain_flag_file' => static fn (): string => \Config\Server::DRAIN_FLAG_FILE,
+
+            // config/Database.php
+            'database.servers' => static fn (): array => \Config\Database::SERVERS,
+            'database.default_server' => static fn (): int => \Config\Database::DEFAULT_SERVER,
+            'database.pool_min' => static fn (): int => \Config\Database::POOL_MIN,
+            'database.pool_max' => static fn (): int => \Config\Database::POOL_MAX,
+            'database.timeout_seconds' => static fn (): int => \Config\Database::TIMEOUT_SECONDS,
+
+            // config/Log.php
+            'log.path' => static fn (): string => \Config\Log::PATH,
+            'log.level' => static fn (): string => \Config\Log::LEVEL,
+            'log.format' => static fn (): string => \Config\Log::FORMAT,
+            'log.flush_bytes' => static fn (): int => \Config\Log::FLUSH_BYTES,
+            'log.stdout' => static fn (): bool => \Config\Log::STDOUT,
+            'log.http_access_log' => static fn (): bool => \Config\Log::HTTP_ACCESS_LOG,
+
+            // config/Cors.php
+            'cors.enabled' => static fn (): bool => \Config\Cors::ENABLED,
+            'cors.origins' => static fn (): array => \Config\Cors::ORIGINS,
+            'cors.methods' => static fn (): array => \Config\Cors::METHODS,
+            'cors.headers' => static fn (): array => \Config\Cors::HEADERS,
+            'cors.expose_headers' => static fn (): array => \Config\Cors::EXPOSE_HEADERS,
+            'cors.credentials' => static fn (): bool => \Config\Cors::CREDENTIALS,
+            'cors.max_age' => static fn (): int => \Config\Cors::MAX_AGE,
+        ];
+    }
+
+    /**
+     * 键 → 所属配置类（`app.debug` → `Config\App`），供自检/诊断展示用。
+     */
+    public static function classes(): array
+    {
+        return [
+            'app' => \Config\App::class,
+            'server' => \Config\Server::class,
+            'database' => \Config\Database::class,
+            'log' => \Config\Log::class,
+            'cors' => \Config\Cors::class,
+        ];
+    }
+}

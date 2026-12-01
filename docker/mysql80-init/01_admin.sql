@@ -17,8 +17,22 @@ CREATE TABLE IF NOT EXISTS admin (
   DEFAULT CHARSET = utf8mb4
   COLLATE = utf8mb4_general_ci;
 
-INSERT IGNORE INTO admin (username, display_name, role) VALUES
-  ('admin',    '超级管理员', 'super'),
-  ('operator', '运维操作员', 'operator'),
-  ('auditor',  '审计员',     'auditor'),
-  ('readonly', '只读访客',   'viewer');
+-- 角色只使用四个既有取值（super / operator / auditor / viewer），不新增未定义枚举；
+-- INSERT IGNORE + username 唯一键保证本文件可重复执行。
+INSERT IGNORE INTO admin (username, display_name, role, created_at) VALUES
+  ('admin',        '超级管理员',     'super',    '2026-11-18 09:00:00'),
+  ('root_backup',  '备用超管',       'super',    '2026-11-24 16:20:00'),
+  ('operator',     '运维操作员',     'operator', '2026-11-18 09:05:00'),
+  ('dba_wang',     '王工（DBA）',    'operator', '2026-11-20 09:12:00'),
+  ('dba_chen',     '陈工（DBA）',    'operator', '2026-11-20 09:15:30'),
+  ('dba_sun',      '孙工（DBA）',    'operator', '2026-11-25 11:11:11'),
+  ('devops_zhang', '张三（运维）',   'operator', '2026-11-22 14:30:00'),
+  ('devops_liu',   '刘四（运维）',   'operator', '2026-11-22 14:33:12'),
+  ('auditor',      '审计员',         'auditor',  '2026-11-18 09:10:00'),
+  ('audit_li',     '李审计',         'auditor',  '2026-11-21 10:02:11'),
+  ('audit_zhao',   '赵审计',         'auditor',  '2026-11-21 10:05:44'),
+  ('audit_zhou',   '周审计',         'auditor',  '2026-11-26 09:30:00'),
+  ('readonly',     '只读访客',       'viewer',   '2026-11-18 09:15:00'),
+  ('guest_visitor','访客账号',       'viewer',   '2026-11-23 08:45:00'),
+  ('guest_demo',   '演示只读账号',   'viewer',   '2026-11-23 08:47:20'),
+  ('viewer_ops',   '外包只读',       'viewer',   '2026-11-27 15:05:05');

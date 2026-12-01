@@ -5,6 +5,8 @@ declare(strict_types=1);
 namespace TypePhpSkeleton\Kernel;
 
 use Support\Autoload;
+use TypePhpSkeleton\Contracts\Request;
+use TypePhpSkeleton\Contracts\Response;
 
 /**
  * HTTP 内核骨架（TypePhpSkeleton 的 Webman support\App 对应物）。
@@ -33,9 +35,9 @@ final class Kernel
     /** 开发期：php -S 路由回调入口 */
     public static function handleHttpRequest(): void
     {
-        $router = Router::make();
+        $app = App::create();
         $request = Request::fromGlobals();
-        $response = $router->dispatch($request);
+        $response = $app->handle($request);
         http_response_code($response->status);
         foreach ($response->headers as $name => $value) {
             header($name . ': ' . $value);
@@ -43,64 +45,29 @@ final class Kernel
         echo $response->body;
     }
 
-    /** bin 期常驻服务入口：Swoole 协程 HTTP 服务器（M0 spike 验证通过形态） */
+    /** bin 期常驻服务入口：装配 server 包（监听配置 + 监听器 + 优雅停机），kernel 只提供路由处理器 */
     private static function serve(): void
     {
         if (!extension_loaded('swoole')) {
             echo "serve: 缺少 Swoole 扩展，无法启动常驻服务\n";
             return;
         }
-        \Swoole\Coroutine::set(['hook_flags' => \SWOOLE_HOOK_ALL]);
         self::printBanner();
-        $listen = \Config\Server::LISTEN_HOST . ':' . \Config\Server::LISTEN_PORT;
-        echo "serve: listening on {$listen} (Swoole 协程 HTTP, PDO hook: SWOOLE_HOOK_ALL)\n";
-        \Co\run(static function (): void {
-            $server = new \Swoole\Coroutine\Http\Server(
-                \Config\Server::LISTEN_HOST,
-                \Config\Server::LISTEN_PORT,
-                false
-            );
-            $server->handle('/', static function (\Swoole\Http\Request $req, \Swoole\Http\Response $res): void {
-                self::handleRequest($req, $res);
-            });
-            $server->start();
+
+        // 日志缓冲兜底：进程退出（含 docker stop 的正常退出路径）时把剩余日志刷盘。
+        // 缓冲上限见 Config\Log::FLUSH_BYTES，被 SIGKILL 时最多丢这么多。
+        register_shutdown_function(static function (): void {
+            \TypePhpSkeleton\Log\LoggerFactory::flushAll();
         });
-    }
 
-    /** Swoole 请求 → 框架 Request → Router 分派 → 框架 Response → Swoole 响应 */
-    private static function handleRequest(\Swoole\Http\Request $req, \Swoole\Http\Response $res): void
-    {
-        try {
-            $request = new Request(
-                method: (string) ($req->server['request_method'] ?? 'GET'),
-                path: (string) ($req->server['path_info'] ?? parse_url((string) ($req->server['request_uri'] ?? '/'), \PHP_URL_PATH)),
-                query: self::stringify($req->get ?? []),
-                post: self::stringify($req->post ?? []),
-            );
-            $response = Router::make()->dispatch($request);
-        } catch (\Throwable $e) {
-            $response = Response::error('internal error: ' . $e->getMessage(), 500);
-        }
-        $res->status($response->status);
-        foreach ($response->headers as $name => $value) {
-            $res->header($name, $value);
-        }
-        $res->end($response->body);
-    }
+        // 配置层告警有地方去：未知配置键会在这里留一条 warning（同进程只告警一次）
+        \TypePhpSkeleton\Config\Repository::setLogger(\TypePhpSkeleton\Log\LoggerFactory::make('config'));
 
-    /**
-     * 查询/表单参数统一转 string map（协程回调内的强类型边界处理）。
-     *
-     * @param array<string, mixed> $raw
-     * @return array<string, string>
-     */
-    private static function stringify(array $raw): array
-    {
-        $out = [];
-        foreach ($raw as $key => $value) {
-            $out[(string) $key] = is_scalar($value) ? (string) $value : '';
-        }
-        return $out;
+        \TypePhpSkeleton\Server\ServerManager::run(
+            RouterHandler::make(),
+            \TypePhpSkeleton\Server\ListenConfig::fromConfig(),
+            (bool) \TypePhpSkeleton\Config\Repository::get('server.http_compression', true)
+        );
     }
 
     private static function doctor(): void

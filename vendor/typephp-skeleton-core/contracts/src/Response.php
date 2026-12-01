@@ -2,10 +2,12 @@
 
 declare(strict_types=1);
 
-namespace TypePhpSkeleton\Kernel;
+namespace TypePhpSkeleton\Contracts;
 
 /**
- * HTTP 响应值对象 + 常用构造器。
+ * HTTP 响应值对象（不可变）+ 常用构造器。
+ *
+ * 响应体在构造时就确定，避免中间件/控制器之间共享可变状态。
  */
 final class Response
 {
@@ -15,7 +17,6 @@ final class Response
     public function __construct(
         public readonly int $status = 200,
         public readonly string $body = '',
-        /** @var array<string, string> */
         public readonly array $headers = ['Content-Type' => 'application/json; charset=utf-8'],
     ) {
     }
@@ -41,6 +42,16 @@ final class Response
         return new self(status: $status, body: $body, headers: ['Content-Type' => 'text/html; charset=utf-8']);
     }
 
+    public static function text(string $body, int $status = 200): self
+    {
+        return new self(status: $status, body: $body, headers: ['Content-Type' => 'text/plain; charset=utf-8']);
+    }
+
+    public static function redirect(string $location, int $status = 302): self
+    {
+        return new self(status: $status, body: '', headers: ['Location' => $location]);
+    }
+
     /** 静态文件响应（相对运行根目录的路径；dist 便携包内即 ./public 下资源） */
     public static function file(string $path, string $contentType = 'application/octet-stream'): self
     {
@@ -56,5 +67,17 @@ final class Response
                 'Content-Length' => (string) strlen($content),
             ],
         );
+    }
+
+    public function withHeader(string $name, string $value): self
+    {
+        $headers = $this->headers;
+        $headers[$name] = $value;
+        return new self(status: $this->status, body: $this->body, headers: $headers);
+    }
+
+    public function withStatus(int $status): self
+    {
+        return new self(status: $status, body: $this->body, headers: $this->headers);
     }
 }

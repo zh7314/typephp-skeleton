@@ -4,9 +4,9 @@ declare(strict_types=1);
 
 namespace App\Controller;
 
-use TypePhpSkeleton\Database\Connection;
-use TypePhpSkeleton\Kernel\Request;
-use TypePhpSkeleton\Kernel\Response;
+use TypePhpSkeleton\Contracts\Request;
+use TypePhpSkeleton\Contracts\Response;
+use TypePhpSkeleton\Database\DB;
 
 /**
  * 测试 API 控制器（联调冒烟用）：
@@ -29,11 +29,16 @@ final class TestController
 
     public function admin(Request $request): Response
     {
-        $pdo = Connection::forServer(\Config\Database::DEFAULT_SERVER);
-        $row = $pdo->query(
-            'SELECT id, username, role, created_at FROM typephp_test.admin ORDER BY RAND() LIMIT 1'
-        )->fetch(\PDO::FETCH_ASSOC);
-        if ($row === false) {
+        /** @var array<string, mixed> $row */
+        $row = DB::run(static function (\PDO $pdo): array {
+            $stmt = $pdo->query(
+                'SELECT id, username, role, created_at FROM typephp_test.admin ORDER BY RAND() LIMIT 1'
+            );
+            $row = $stmt->fetch(\PDO::FETCH_ASSOC);
+            return $row === false ? [] : $row;
+        }, \Config\Database::DEFAULT_SERVER);
+
+        if ($row === []) {
             return Response::error('admin 表为空或不存在（检查 mysql80 初始化 SQL 是否已执行）', 404);
         }
         return Response::json(['admin' => $row]);
@@ -43,5 +48,153 @@ final class TestController
     {
         $path = \Config\Server::PUBLIC_PATH . '/test/demo.html';
         return Response::file($path, 'text/html; charset=utf-8');
+    }
+
+    /**
+     * GET /api/test/sleep?ms=800：慢请求，用于验证优雅停机（SIGTERM 后在途请求不被掐断）。
+     * 协程环境下 sleep 是挂起当前协程，不阻塞事件循环。
+     */
+    public function sleep(Request $request): Response
+    {
+        $ms = (int) $request->queryParam('ms', '200');
+        if ($ms < 0) {
+            $ms = 0;
+        }
+        if ($ms > 30000) {
+            $ms = 30000;
+        }
+        $start = microtime(true);
+        // ⚠️ TypePHP 的 native int 算术是 C++ 语义：`$ms / 1000` 会走整除得 0，
+        //    必须显式转 float，否则 sleep(0) 直接返回（踩过一次）。
+        $seconds = (float) $ms / 1000.0;
+        if (extension_loaded('swoole')) {
+            \Swoole\Coroutine::sleep($seconds);
+        } else {
+            usleep((int) round($seconds * 1000000.0));
+        }
+        return Response::json([
+            'requested_ms' => $ms,
+            'slept_ms' => (int) round((microtime(true) - $start) * 1000),
+        ]);
+    }
+
+    /**
+     * GET/POST /api/test/echo：把框架 Request 的每个字段原样回显，用于验证
+     * 「客户端 → Swoole → 适配器 → Request」无损（头、Cookie、query、post、rawBody、上传文件）。
+     */
+    public function echoRequest(Request $request): Response
+    {
+        $files = [];
+        foreach ($request->files() as $field => $file) {
+            $files[(string) $field] = [
+                'client_filename' => $file->getClientFilename(),
+                'client_media_type' => $file->getClientMediaType(),
+                'size' => $file->getSize(),
+                'error' => $file->getError(),
+                'valid' => $file->isValid(),
+                'sha1' => $file->isValid() ? (string) sha1_file($file->getTemporaryPath()) : '',
+            ];
+        }
+
+        return Response::json([
+            'method' => $request->method,
+            'path' => $request->path,
+            'query' => $request->query,
+            'post' => $request->post,
+            'headers' => $request->headers,
+            'cookies' => $request->cookies,
+            'client_ip' => $request->clientIp,
+            'body_length' => strlen($request->rawBody),
+            'body_sha1' => $request->rawBody === '' ? '' : (string) sha1($request->rawBody),
+            'files' => $files,
+        ])->withHeader('X-Echo-Server', 'typephp-skeleton')
+            ->withHeader('Set-Cookie', 'echo_cookie=ok; Path=/; HttpOnly');
+    }
+
+    /**
+     * POST /api/test/upload：multipart 表单字段 `file`，落盘到 runtime/uploads 并回报校验值。
+     */
+    public function upload(Request $request): Response
+    {
+        $file = $request->file('file');
+        if ($file === null) {
+            return Response::error('缺少表单字段 file（multipart/form-data）', 400);
+        }
+        if (!$file->isValid()) {
+            return Response::error('上传失败，error code: ' . $file->getError(), 400);
+        }
+
+        $name = basename($file->getClientFilename());
+        $name = preg_replace('/[^A-Za-z0-9._-]/', '_', $name) ?? 'upload.bin';
+        $target = \Config\Server::RUNTIME_PATH . '/uploads/' . $name;
+        $sha1 = (string) sha1_file($file->getTemporaryPath());
+        $file->moveTo($target);
+
+        return Response::json([
+            'saved_to' => $target,
+            'client_filename' => $file->getClientFilename(),
+            'media_type' => $file->getMediaType(),
+            'size' => $file->getSize(),
+            'sha1' => $sha1,
+        ]);
+    }
+
+    /**
+     * GET /api/test/param/{id:\d+}[/{name}]：A5 验收用——路由参数按形参名注入并按类型转换。
+     *
+     * `$id` 声明成 int，`/param/42` 进来必须是整数 42（不是字符串 "42"）；
+     * `$name` 是可选段，不传时用默认值 `'anonymous'`。
+     */
+    public function param(Request $request, int $id, string $name = 'anonymous'): Response
+    {
+        return Response::json([
+            'id' => $id,
+            'id_type' => gettype($id),
+            'name' => $name,
+            'path' => $request->path,
+        ]);
+    }
+
+    /**
+     * GET /api/test/log?msg=xxx&level=info：A6 验收用——写一条日志并回报当前缓冲状态。
+     *
+     * 用来验证「缓冲 + 进程退出刷盘」：调用后文件里可能还没有内容（未到 8KB），
+     * `docker stop` 之后必须能在 `runtime/logs/app-YYYY-MM-DD.log` 里看到这行。
+     */
+    public function log(Request $request): Response
+    {
+        $level = $request->queryParam('level', 'info');
+        $message = $request->queryParam('msg', 'hello from /api/test/log');
+        $logger = \TypePhpSkeleton\Log\LoggerFactory::make('app');
+        $logger->log($level, $message, ['path' => $request->path]);
+
+        return Response::json([
+            'logged' => true,
+            'level' => $level,
+            'message' => $message,
+            'log_dir' => \Config\Log::PATH,
+            'flush_bytes' => \Config\Log::FLUSH_BYTES,
+        ]);
+    }
+
+    /**
+     * GET /api/test/config?key=app.debug：A7 验收用——经 Repository 读一个配置键。
+     *
+     * 未知键不报错，返回 `found=false` + 调用方默认值，符合「配置错误不 500」的约定。
+     */
+    public function config(Request $request): Response
+    {
+        $key = (string) $request->queryParam('key', 'app.debug');
+        $found = \TypePhpSkeleton\Config\Repository::has($key);
+        $value = \TypePhpSkeleton\Config\Repository::get($key);
+
+        return Response::json([
+            'key' => $key,
+            'found' => $found,
+            'value' => $value,
+            'type' => gettype($value),
+            'env_name' => \TypePhpSkeleton\Config\Repository::envName($key),
+            'registered' => count(\TypePhpSkeleton\Config\Repository::all()),
+        ]);
     }
 }

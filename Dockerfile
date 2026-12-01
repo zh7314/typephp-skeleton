@@ -56,9 +56,11 @@ RUN sed -i 's|http://archive.ubuntu.com|http://mirrors.aliyun.com|g; s|http://se
     && echo "Asia/Shanghai" > /etc/timezone
 
 COPY --from=builder /workspace/dist/ /app/
+COPY docker/entrypoint.sh /app/entrypoint.sh
+RUN chmod +x /app/entrypoint.sh /app/start.sh
 
 WORKDIR /app
 EXPOSE 8080
-# start.sh：设 PHPRC/LD_LIBRARY_PATH 后执行二进制启动器
-ENTRYPOINT ["./start.sh"]
+# entrypoint.sh：捕获 SIGTERM → 落排水标记 → 服务端自行 drain（AOT 下信号回调不可用，见该脚本注释）
+ENTRYPOINT ["/app/entrypoint.sh"]
 CMD ["serve"]

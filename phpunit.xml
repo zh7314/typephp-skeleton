@@ -1,0 +1,58 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<phpunit xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+         xsi:noNamespaceSchemaLocation="vendor/phpunit/phpunit/phpunit.xsd"
+         bootstrap="vendor/autoload.php"
+         colors="true"
+         cacheDirectory=".phpunit.cache"
+         displayDetailsOnTestsThatTriggerWarnings="true"
+         failOnWarning="true">
+    <testsuites>
+        <!-- 仓库级测试（app 层） -->
+        <testsuite name="app">
+            <directory suffix="Test.php">tests</directory>
+        </testsuite>
+        <!-- 第一方组件包各自测试（独立可跑，见 6.1）。包内出现 tests/ 后在此追加同构条目。 -->
+        <testsuite name="contracts">
+            <directory suffix="Test.php">vendor/typephp-skeleton-core/contracts/tests</directory>
+        </testsuite>
+        <testsuite name="database">
+            <directory suffix="Test.php">vendor/typephp-skeleton-core/database/tests</directory>
+        </testsuite>
+        <testsuite name="http">
+            <directory suffix="Test.php">vendor/typephp-skeleton-core/http/tests</directory>
+        </testsuite>
+        <testsuite name="server">
+            <directory suffix="Test.php">vendor/typephp-skeleton-core/server/tests</directory>
+        </testsuite>
+        <testsuite name="route">
+            <directory suffix="Test.php">vendor/typephp-skeleton-core/route/tests</directory>
+        </testsuite>
+        <testsuite name="kernel">
+            <directory suffix="Test.php">vendor/typephp-skeleton-core/kernel/tests</directory>
+        </testsuite>
+        <testsuite name="log">
+            <directory suffix="Test.php">vendor/typephp-skeleton-core/log/tests</directory>
+        </testsuite>
+        <testsuite name="config">
+            <directory suffix="Test.php">vendor/typephp-skeleton-core/config/tests</directory>
+        </testsuite>
+        <testsuite name="cors">
+            <directory suffix="Test.php">vendor/typephp-skeleton-core/cors/tests</directory>
+        </testsuite>
+    </testsuites>
+    <source>
+        <include>
+            <directory suffix=".php">app</directory>
+            <directory suffix=".php">config</directory>
+            <directory suffix=".php">support</directory>
+            <directory suffix=".php">vendor/typephp-skeleton-core/contracts/src</directory>
+            <directory suffix=".php">vendor/typephp-skeleton-core/http/src</directory>
+            <directory suffix=".php">vendor/typephp-skeleton-core/server/src</directory>
+            <directory suffix=".php">vendor/typephp-skeleton-core/route/src</directory>
+            <directory suffix=".php">vendor/typephp-skeleton-core/kernel/src</directory>
+            <directory suffix=".php">vendor/typephp-skeleton-core/log/src</directory>
+            <directory suffix=".php">vendor/typephp-skeleton-core/config/src</directory>
+            <directory suffix=".php">vendor/typephp-skeleton-core/cors/src</directory>
+        </include>
+    </source>
+</phpunit>

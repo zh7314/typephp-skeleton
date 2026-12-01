@@ -1,0 +1,17 @@
+{
+  "name": "typephp-skeleton-core/http",
+  "version": "1.0.0",
+  "type": "library",
+  "description": "TypePhpSkeleton HTTP layer: Swoole request adapter / response writer, MIME types, uploaded files",
+  "license": "GPL-3.0-or-later",
+  "require": {
+    "php": ">=8.4",
+    "ext-json": "*",
+    "typephp-skeleton-core/contracts": "^1.0"
+  },
+  "autoload": {
+    "psr-4": {
+      "TypePhpSkeleton\\Http\\": "src/"
+    }
+  }
+}

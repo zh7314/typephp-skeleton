@@ -7,9 +7,19 @@
     "php": ">=8.4",
     "ext-pdo_mysql": "*",
     "ext-json": "*",
-    "typephp-skeleton-core/kernel": "*",
-    "typephp-skeleton-core/database": "*",
-    "typephp-skeleton-core/contracts": "*"
+    "typephp-skeleton-core/kernel": "^1.0",
+    "typephp-skeleton-core/config": "^1.0",
+    "typephp-skeleton-core/cors": "^1.0",
+    "typephp-skeleton-core/http": "^1.0",
+    "typephp-skeleton-core/route": "^1.0",
+    "typephp-skeleton-core/log": "^1.0",
+    "typephp-skeleton-core/server": "^1.0",
+    "typephp-skeleton-core/database": "^1.0",
+    "typephp-skeleton-core/contracts": "^1.0"
+  },
+  "require-dev": {
+    "friendsofphp/php-cs-fixer": "^3.64",
+    "phpunit/phpunit": "^11.5"
   },
   "repositories": [
     {
@@ -26,6 +36,21 @@
       "Support\\": "support/",
       "Config\\": "config/"
     }
+  },
+  "autoload-dev": {
+    "psr-4": {
+      "Tests\\": "tests/",
+        "TypePhpSkeleton\\Kernel\\Tests\\": "vendor/typephp-skeleton-core/kernel/tests/",
+        "TypePhpSkeleton\\Log\\Tests\\": "vendor/typephp-skeleton-core/log/tests/",
+        "TypePhpSkeleton\\Config\\Tests\\": "vendor/typephp-skeleton-core/config/tests/",
+        "TypePhpSkeleton\\Cors\\Tests\\": "vendor/typephp-skeleton-core/cors/tests/"
+    }
+  },
+  "scripts": {
+    "test": "phpunit",
+    "cs": "php-cs-fixer fix",
+    "cs:check": "php-cs-fixer fix --dry-run --diff",
+    "selfcheck": "php tests/run.php"
   },
   "config": {
     "optimize-autoloader": true,

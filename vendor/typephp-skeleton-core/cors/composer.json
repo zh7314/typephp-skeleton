@@ -1,0 +1,17 @@
+{
+  "name": "typephp-skeleton-core/cors",
+  "version": "1.0.0",
+  "type": "library",
+  "description": "TypePhpSkeleton CORS middleware: origin whitelist (exact + subdomain wildcard), preflight 204, credentials-safe header emission",
+  "license": "GPL-3.0-or-later",
+  "require": {
+    "php": ">=8.4",
+    "typephp-skeleton-core/contracts": "^1.0",
+    "typephp-skeleton-core/config": "^1.0"
+  },
+  "autoload": {
+    "psr-4": {
+      "TypePhpSkeleton\\Cors\\": "src/"
+    }
+  }
+}

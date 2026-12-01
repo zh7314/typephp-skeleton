@@ -1,0 +1,15 @@
+{
+  "name": "typephp-skeleton-core/route",
+  "version": "1.0.0",
+  "type": "library",
+  "description": "TypePhpSkeleton router: route collector, compiled patterns, dispatcher, URL generator",
+  "license": "GPL-3.0-or-later",
+  "require": {
+    "php": ">=8.4"
+  },
+  "autoload": {
+    "psr-4": {
+      "TypePhpSkeleton\\Route\\": "src/"
+    }
+  }
+}

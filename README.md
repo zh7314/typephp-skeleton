@@ -5,6 +5,8 @@
 
 - 项目总体规划见上级目录 `../TypeAdmin项目规划.md`
 - **开发与组件规范（vendor/typephp-skeleton-core Composer 包标准 / TypePHP 编码铁律）：`docs/开发与组件规范.md`**
+- **测试与压测手册（单测/冒烟/压测/优雅停机/门禁）：`docs/测试与压测手册.md`**
+- 任务拆解与实施进展：`docs/TypephpSkeleton框架基础建设.md`
 - TypePHP 兼容性边界：`../typephp/docs/zh-cn/INCOMPATIBLE_PHP_FEATURES.md`
 
 ---
@@ -25,9 +27,10 @@ typephp-skeleton/              # 仓库根（编译产物同名）
 │   ├── Server.php            #   故改为「类常量 + 静态方法」
 │   └── Route.php             #   路由表："GET /path" => [Class, method]
 ├── vendor/typephp-skeleton-core/                      # ⚠️ vendor→vendor/typephp-skeleton-core：第一方组件库（原 vendor 位置）
-│   ├── kernel/               #   HTTP 内核：Kernel/Router/Request/Response
-│   ├── database/             #   PDO 连接 + information_schema 元数据服务
-│   └── contracts/            #   接口契约（MiddlewareInterface 等）
+│   ├── kernel/               #   HTTP 内核：Kernel/Router（Request/Response 已下沉 contracts）
+│   ├── http/                 #   Swoole 请求适配 / 响应写出 / MimeTypes / UploadedFile
+│   ├── database/             #   连接池 + PDO 门面 + information_schema 元数据服务
+│   └── contracts/            #   接口契约（MiddlewareInterface / UploadedFileInterface 等）
 │   （每个 vendor/typephp-skeleton-core/* 自带 composer.json，可独立发布成 Composer 包；根 composer.json
 │     以 path repository 引用，随时可拆包发版，发布后换回正常 vendor 依赖）
 ├── support/                  # 引导层（webman support 对应物）
@@ -81,17 +84,463 @@ docker compose up app        # http://localhost:8080
 docker run --rm tinywan/typephp-builder:alpine doctor
 ```
 
+## 测试接口（联调冒烟）
+
+三个接口由 `app/Controller/TestController.php` 提供，用于验证「AOT 二进制 → 路由 → 控制器 → 响应」整条链路。
+容器形态（`docker compose up app`，端口 8080）与开发形态（`php -S 127.0.0.1:8080 start.php`）路径一致。
+
+| 接口 | 用途 | 依赖 | 实测响应 |
+|---|---|---|---|
+| `GET /api/test/random` | 纯计算链路：路由命中 → 控制器 → JSON 响应，不碰 IO | 无 | `{"code":0,"data":{"random":804950,"min":0,"max":999999}}` |
+| `GET /api/test/admin` | 数据链路：PDO → mysql80 → 随机取一条 `typephp_test.admin` | mysql80 + 种子 SQL | `{"code":0,"data":{"admin":{"id":8,"username":"dba_sun","role":"operator","created_at":"2026-11-25 11:11:11"}}}` |
+| `GET /api/test/static` | 静态文件链路：从 `public/` 直读文件并带 `Content-Type` 返回 | `public/test/demo.html` | `200` + HTML 页面（非 JSON） |
+| `GET/POST /api/test/echo` | 请求无损回显：method/path/query/post/headers/cookies/client_ip/rawBody 长度与 sha1/files 元信息，同时下发 `X-Echo-Server` 与 `Set-Cookie` | 无 | 见下方「请求往返验证」 |
+| `POST /api/test/upload` | 上传落盘：multipart 字段 `file` → `runtime/uploads/<name>`，回报 size 与 sha1 | 无 | `{"saved_to":"runtime/uploads/x.txt","size":38,"sha1":"09c09e…"}` |
+| `GET /api/test/log?msg=&level=` | 日志落盘（A6）：写一条到 `runtime/logs/app-*.log`，回报目录与缓冲阈值 | 无 | `{"logged":true,"level":"info","message":"probe","flush_bytes":8192}` |
+| `GET /api/test/config?key=app.debug` | 配置读取（A7）：经 `Repository` 取值，回报类型、环境变量名、已注册键数 | 无 | `{"key":"app.debug","found":true,"value":false,"type":"boolean","registered":28}` |
+
+```bash
+curl http://localhost:8080/api/test/random   # 随机数
+curl http://localhost:8080/api/test/admin    # admin 表随机一条
+curl http://localhost:8080/api/test/static   # 静态文件 demo.html
+```
+
+`/api/test/random` 与 `/api/test/static` 无外部依赖，是每次编译/部署后的最小冒烟组合；
+`/api/test/admin` 额外验证协程下的 PDO 与字符集（返回中文不乱码即说明 `utf8mb4` 链路正常）。
+种子 `docker/mysql80-init/01_admin.sql` 内置 16 个账号：super ×2、operator ×6、auditor ×4、viewer ×4，
+`INSERT IGNORE` + username 唯一键保证可重复执行。
+
+**排障：`/api/test/admin` 返回 500 且 body 含 `Unknown database 'typephp_test'`**
+说明 mysql80 的初始化 SQL 没执行。`docker/mysql80-init/` 已挂到 `/docker-entrypoint-initdb.d`，但该目录
+**只在数据卷为空时执行**；若 `mysql80-data` 卷早于 SQL 文件创建，需手动补一次：
+
+```bash
+Get-Content ./docker/mysql80-init/01_admin.sql -Raw | docker exec -i typephp-skeleton-mysql80 sh -lc 'mysql -uroot -p"$MYSQL_ROOT_PASSWORD"'
+# 或彻底重来（会清空数据）：docker compose down -v && docker compose up -d mysql80
+```
+
+## HTTP 层（A2）
+
+`vendor/typephp-skeleton-core/http` 是 **Swoole 类型唯一允许出现的两个边界之一**（另一个是 server 包），其余代码只认 contracts 的 `Request`/`Response`。
+
+| 类 | 职责 |
+|---|---|
+| `SwooleRequestAdapter` | `\Swoole\Http\Request` → `Contracts\Request`：method / path / query / post / headers（键统一小写）/ cookies / files / rawBody / clientIp |
+| `SwooleResponseWriter` | `Contracts\Response` → `\Swoole\Http\Response`：状态码、响应头、长度交给 Swoole 自动补、gzip 协商、Cookie 下发 |
+| `MimeTypes` | 扩展名 → MIME 静态表；`withCharset()` 只给文本类加 `charset=utf-8`；`isCompressible()` 是压缩白名单 |
+| `UploadedFile` | `Contracts\UploadedFileInterface` 实现，`moveTo()` 自动建目录、优先 `rename()`（Swoole 的临时文件 `is_uploaded_file()` 恒 false） |
+
+`contracts` 侧同步新增 `UploadedFileInterface`，`Request` 增加 `files` 属性与 `file()/hasFiles()/files()` 访问器（构造参数追加在末尾，旧调用不受影响）。嵌套参数压平成 `tags[0]`、`filter[role]` 这类字符串键，不丢信息。
+
+### 请求往返验证（容器内实测）
+
+```bash
+# 头 + Cookie + 嵌套 query
+curl -g "http://127.0.0.1:8080/api/test/echo?q=a&tags[]=x&tags[]=y" \
+     -H "X-Trace-Id: abc123" -H "X-Custom: custom-value" -b "sid=S123; theme=dark"
+#  → headers 全部小写回显（x-trace-id / x-custom）、cookies={"sid":"S123","theme":"dark"}、
+#    query={"q":"a","tags[0]":"x","tags[1]":"y"}、client_ip=172.18.0.1
+
+# rawBody：POST JSON，服务端 sha1 与本地一致
+curl -X POST "http://127.0.0.1:8080/api/test/echo" -H "Content-Type: application/json" -d '{"a":1,"b":"中文"}'
+#  → body_length=20，body_sha1=9c01803d09c9f4baea2fbb485a58a2aca4f6790b（与本地 sha1 相同）
+
+# 上传：multipart 落盘，sha1 与本地一致
+curl -F "file=@probe.txt" "http://127.0.0.1:8080/api/test/upload"
+#  → saved_to=runtime/uploads/probe.txt，size/sha1 均与源文件一致
+
+# gzip：1750B JSON → 235B，Content-Encoding: gzip + Vary: Accept-Encoding
+curl --compressed -D - -o /dev/null "http://127.0.0.1:8080/api/test/echo?pad=$(python -c 'print("x"*1500)')"
+```
+
+gzip 由 `Config\Server::HTTP_COMPRESSION` 开关控制，命中条件：状态 200–299、体积 ≥ 1024B、客户端接受 gzip、
+类型在 `MimeTypes::isCompressible()` 白名单内、且未自带 `Content-Encoding`。`zlib` 已加入 `project.yml` 的 `ext-deps`。
+
+**不要自己写 `Content-Length`**（已踩过）：`Swoole\Http\Response::end($body)` 会按实际长度自动补这个头；
+一旦响应同时带 `Content-Encoding`/客户端带 `Accept-Encoding`，再手动设置它会被 Swoole 忽略并给**每个请求**
+打一条 `WARNING Context::build_header() (ERRNO 7105)`，压测时日志直接刷屏。现在 `SwooleResponseWriter::write()`
+遍历 headers 时跳过 `content-length`（用 `continue`，不用 `unset()`），压缩后长度也自动正确。
+
+**已知限制**：`Response::headers` 是 `array<string,string>`，一条响应只能带一个 `Set-Cookie`；多条 Cookie 请用
+`SwooleResponseWriter::cookie($res, ...)`（Swoole 的 `cookie()` 会正确拼接多条 `Set-Cookie`）。
+
+上传落盘目录 `runtime/uploads/` 需要可写；容器内 `runtime` 由镜像 `WORKDIR` 创建，`dist/` 便携包运行时需保证同目录可写。
+
+## 服务生命周期（A3）
+
+`vendor/typephp-skeleton-core/server` 接管监听与停机，kernel 退化为「装配 + 路由」。
+
+| 类 | 职责 |
+|---|---|
+| `ListenConfig` | 不可变监听配置（host/port/maxConn/backlog/maxIdleTime/maxCoroutine/gracefulTimeout/drainFlagFile），`fromConfig()` 读 `Config\Server`，`toServerSettings()` 直接喂 `Server::set()`，`isValid()` 做配置自检 |
+| `HttpServer` | 协程 HTTP 监听器：造 `Coroutine\Http\Server`、挂请求回调、维护在途计数、执行 drain |
+| `InFlight` | 在途请求计数 + draining 标记 + `waitUntilIdle(timeout, sleep)` |
+| `DrainTrigger` | 轮询排水标记文件，出现即触发 drain |
+| `ServerManager` | 生命周期门面：配置自检 → 建监听器 → 起事件循环 |
+
+server 不认识路由和中间件，只认 `Contracts\HttpHandlerInterface::handle(Request): Response`；
+kernel 的 `RouterHandler` 实现它。新增接口一律加在 contracts，server 侧不用改。
+
+### 优雅停机链路（AOT 特有，与常规 Swoole 不同）
+
+```
+docker stop → SIGTERM → entrypoint.sh（PID 1，shell 能可靠捕获）
+           → touch runtime/drain.flag
+           → 服务端 50ms 协程轮询发现标记 → 新请求返回 503 + Connection: close
+           → 等在途请求排空（上限 Config\Server::GRACEFUL_TIMEOUT = 10s）
+           → $server->shutdown() → 事件循环退出 → 进程 exit 0
+```
+
+`docker-compose.yml` 里 app 服务配了 `stop_grace_period: 15s`（必须大于 graceful_timeout）。
+
+实测（1.5s 慢请求，跑到 400ms 时 `docker stop`）：
+
+```
+[entrypoint] signal received -> drain (flag: ./runtime/drain.flag)
+shutdown: draining (inflight=1)
+shutdown: drained (inflight=0)
+```
+curl 退出码 0、`200`、body `{"requested_ms":1500,"slept_ms":1498}`；`docker stop` 耗时 1.41s；容器 `exit 0`。
+改造前同一测试是 curl exit 52（空响应）、`exit 255`、请求被掐断。
+
+### 三个必须记住的 AOT 坑（都是实测撞出来的）
+
+| 坑 | 现象 | 结论 |
+|---|---|---|
+| `Swoole\Process::signal(SIGTERM, cb)` | 返回 `true`，但回调**永不执行**；SIGTERM 直接把进程杀掉（`exit 255`，日志无 drain 记录） | AOT 二进制里不能用 Swoole 信号 API |
+| `Swoole\Timer::tick()` | 进程启动后约 1 秒**静默退出 255**，没有任何错误输出，容器陷入 crash loop | 用协程 `while + Coroutine::sleep` 轮询替代 |
+| `pcntl_signal()` | 官方 `COMPILATION_MODES.md` 推荐 bin 模式用它，但 dist 里**没有 `pcntl.so`**（只静态编进 builder 的 PHP） | dist 运行期不可用，只能走 entrypoint 标记文件 |
+
+还有一个算术坑：`$ms / 1000` 在 native int 语义下是**整除**（300/1000 = 0），`Co::sleep` 直接返回 0ms。
+必须写 `(float) $ms / 1000.0`。
+
+## 路由层（A4）
+
+`vendor/typephp-skeleton-core/route` 取代了原来的「`"METHOD /path" => handler` 哈希表」，`Kernel\Router` 变成薄封装，
+对外 API 不变（`Router::make()` / `dispatch()` / `all()`，新增 `routes()` 与 `collector()`）。
+
+| 组件 | 职责 |
+|---|---|
+| `RouteCompiler` | 模板 → 正则 + 变量表，注册期编译一次；`{id}`、`{id:\d+}`、可选段 `[/{x}]`（可嵌套） |
+| `Route` | 不可变路由：方法集、路径、处理器、名字、中间件、编译产物 |
+| `RouteCollector` | `add/get/post/put/patch/delete/head/options/any/group/resource/fallback` |
+| `Dispatcher` | 静态索引 → 动态路由 → 405（带 `Allow`）→ fallback/404；`HEAD` 回落 `GET` |
+| `UrlGenerator` | 具名路由反查：`route('user.show', ['id' => 7])`，可选段缺参自动省略 |
+
+```powershell
+# 405 带 Allow 头（以前一律 404）
+& curl.exe -s -D - -o NUL -X POST http://127.0.0.1:8080/doctor | Select-String 'HTTP/|Allow'
+#  → HTTP/1.1 405 Method Not Allowed
+#  → Allow: GET, HEAD
+```
+
+**性能坑（已修，务必别退回去）**：初版动态路由是「按注册顺序线性 `preg_match` 扫全表」，
+5000 条路由下最坏一次分发 **28.1 ms**（≈36 QPS）。现在按**首个静态段分桶**（`/user/{id}` → 桶 `user`，
+首段是变量的进通配桶、按下标归并保序），同一场景降到 **1.03 µs**，静态路由 0.40 µs。压测 random c=100 88,528 rps 无回归。
+
+细节与 5 条偏离见 [`docs/TypephpSkeleton框架基础建设.md` §10.6](docs/TypephpSkeleton框架基础建设.md)。
+
+## App 管道（A5）
+
+`Kernel\App` 是组合根，`RouterHandler` 现在包的是它。请求按固定十步走：
+
+```
+① 静态文件（public/ 命中直出，带 ETag/304/穿越防护）
+② 路由前中间件（config/Middleware.php::preRouting()，A8 起：CORS 预检在这里短路）
+③ 路由匹配 → 未命中 fallback/404；方法不符 405（带 Allow）
+④ 全局中间件（config/Middleware.php::global()）
+⑤ 控制器中间件 → ⑥ 路由中间件 → ⑦ 方法中间件（洋葱，先入后出）
+⑧ ControllerInvoker：Request + 路由参数按形参名注入并按类型转换
+⑨ 返回值归一化：Response 原样 / array → JSON / string → HTML
+⑩ 异常统一走 ExceptionHandler（按 Config\App::DEBUG 决定是否暴露细节）
+```
+
+**为什么会有 ② 这个「路由前」阶段**：405/404 是在 ③ 直接返回的，不经过 ④ 之后任何中间件。
+CORS 预检是 `OPTIONS`，而路由表里没有 OPTIONS 方法 → 必然 405；若 CORS 挂在全局中间件上，
+预检永远拿不到 204（实测就是这样，见「跨域（A8）」）。所以给了个「早于路由」的正式挂载点，
+它的末环是 `Kernel\RoutingCore`（指向 `App::route()`）。没有这类中间件时不建链，常规请求零额外分配。
+
+```powershell
+# 参数注入（{id:\d+} + 可选段）
+& curl.exe -s http://127.0.0.1:8080/api/test/param/42
+#  → {"code":0,"data":{"id":42,"id_type":"integer","name":"anonymous",...}}
+& curl.exe -s http://127.0.0.1:8080/api/test/param/43/bob      # name=bob
+& curl.exe -s -o NUL -w "%{http_code}`n" http://127.0.0.1:8080/api/test/param/abc   # 404（正则约束不匹配）
+
+# 静态文件直出 + 304
+& curl.exe -s -D - -o NUL http://127.0.0.1:8080/test/demo.html | Select-String 'ETag'
+& curl.exe -s -o NUL -w "%{http_code}`n" -H 'If-None-Match: W/"615-1796091527"' http://127.0.0.1:8080/test/demo.html   # 304
+```
+
+**性能代价（A/B 实测，c=100 的 random）**：直连 `Router::dispatch` 峰值 80.7k rps；初版 App 管道 + 全局中间件降到
+37.7k（−35%，其中一半是 `RequestLogMiddleware` 每请求 `error_log` 到 stderr，`DEBUG=true` 时更惨到 33.3k）；
+补两处优化后回升到 **58–63k（−22%）**：
+
+1. `StaticFile` 先判「末段有没有扩展名」，让 `/api/*` 这种请求省掉一次 `realpath` + `stat`（代价：无扩展名的静态文件要显式注册路由）；
+2. `ControllerInvoker` 对 `(Request)` 签名走快路径，`MiddlewareChain` 单层时不再分配 `NextHandler`。
+
+所以 **`Config\App::DEBUG` 默认改成了 `false`**——需要请求日志时手动改回 `true`。
+
+## 跨域（A8）
+
+`vendor/typephp-skeleton-core/cors`，挂在 `Config\Middleware::preRouting()`（路由之前），配置在 `config/Cors.php`。
+
+| 规则 | 行为 |
+|---|---|
+| 无 `Origin` 头（同源/curl/健康检查） | 直接放行，**不产生任何 CORS 头**，零开销 |
+| 预检（`OPTIONS` + `Access-Control-Request-Method`） | 回 **204**，不进路由 |
+| 白名单命中 | `Allow-Origin` 回显 origin（或 `*`，见下）；`Vary: Origin` 必带 |
+| 白名单未命中 | 实际请求照常 200 但**不下发** `Allow-Origin`；预检 204 只带 `Vary`（浏览器拦，服务端不暴露策略） |
+| `CREDENTIALS = true` | `Allow-Origin` **强制回显**具体 origin（`*` 与凭据互斥），并补 `Allow-Credentials: true` |
+| `Vary` 已存在 | 按 token 去重合并，不覆盖（否则缓存会串站） |
+
+**origin 白名单写法**（`Config\Cors::ORIGINS`）：
+
+| 写法 | 含义 |
+|---|---|
+| `*` | 任意站点（不带凭据时回 `*`） |
+| `https://admin.example.com` | 精确匹配（大小写不敏感） |
+| `*.example.com` | 任意子域，协议不限；**`evil-example.com` 不命中**，裸域也不命中 |
+| `https://*.example.com` | 指定协议的子域 |
+
+**实测**（默认 `['*']`）：
+
+```powershell
+# 实际请求 → Allow-Origin: *
+& curl.exe -s -D - -o NUL -H "Origin: https://anything.example" http://127.0.0.1:8080/api/test/random | Select-String 'Access-Control|Vary'
+# 预检 → 204 + Allow-Methods / Allow-Headers / Max-Age
+& curl.exe -s -D - -o NUL -X OPTIONS -H "Origin: https://anything.example" -H "Access-Control-Request-Method: POST" http://127.0.0.1:8080/api/test/echo | Select-String 'HTTP/|Access-Control'
+# 404 也带 CORS 头（因为挂在路由前阶段）
+& curl.exe -s -D - -o NUL -H "Origin: https://anything.example" http://127.0.0.1:8080/api/no/such/route | Select-String 'HTTP/|Access-Control'
+```
+
+白名单模式用环境变量验（不用改代码）：
+
+```powershell
+docker run -d --name corsprobe --network typephp-skeleton_default -p 8081:8080 `
+  -e 'TYPEPHP_SKELETON_CORS_ORIGINS=["https://a.example","https://*.example.com"]' typephp-skeleton/app:0.1.0
+# https://a.example      → Allow-Origin: https://a.example
+# https://x.example.com  → Allow-Origin: https://x.example.com
+# https://evil.example.org      → 无 Allow-Origin
+# https://evil.example.org 预检 → 204 + 仅 Vary
+```
+
+**注意**：`Cors` 中间件只补头、不拦请求。真正的访问控制仍靠鉴权中间件——
+CORS 是浏览器的规则，不是服务端的权限。
+
+## 配置（A7）
+
+两层命名，别混淆：
+
+| 名字 | 是什么 |
+|---|---|
+| `Config\App` / `Config\Server` / `Config\Database` / `Config\Log` | 应用配置类，全是 `public const`（bin 模式不能 `return [...]`） |
+| `TypePhpSkeleton\Config\Repository` | 读取引擎：`dot.key` → 常量值 → 环境变量覆盖 → 缓存 |
+
+```php
+use TypePhpSkeleton\Config\Repository;
+
+Repository::get('server.listen_port');          // 8080
+Repository::get('app.debug', false);            // 未知键返回默认值，不抛异常
+Repository::envName('app.debug');               // TYPEPHP_SKELETON_APP_DEBUG
+Repository::misses();                           // 本进程查过的未知键（排查用）
+```
+
+**为什么是一张静态表（`Registry`）而不是 `new ('Config\\' . ucfirst($seg))`**：TypePHP 只认编译期可静态解析的类名，
+动态拼出来的类名编译器看不见、会漏编。所以映射写成字面量表 + 箭头函数直接读常量，常量在编译期折叠成字面量，
+运行时零反射零拼接。
+
+**环境变量覆盖**（`TYPEPHP_SKELETON_<KEY>`，键里的 `.`/`-` 变 `_` 再大写）：
+
+| 环境变量 | 效果 |
+|---|---|
+| `TYPEPHP_SKELETON_APP_DEBUG=1` | `bool` 认 `1/true/on/yes/y` 与 `0/false/off/no/n`；其他写法保留原值，不瞎猜 |
+| `TYPEPHP_SKELETON_SERVER_WORKER_COUNT=8` | 数字挡位按原值类型转换，非数字保留原值 |
+| `TYPEPHP_SKELETON_DATABASE_SERVERS='{"1":{...}}'` | 数组按 JSON 解析，失败保留原值 |
+
+**未知键的处理**：返回调用方默认值 + 记一次 miss + **同进程只向 `config` channel 告警一次**
+（配置笔误不该让线上请求 500，也不该刷爆日志）。实测：
+
+```powershell
+& curl.exe -s "http://127.0.0.1:8080/api/test/config?key=app.typo"
+#  → {"key":"app.typo","found":false,"value":null,"registered":28}
+# runtime/logs/config-2026-12-01.log（停机刷盘后）：
+#  [2026-12-01 14:55:24] config.WARNING: config key not registered: app.typo {"key":"app.typo","known":28}
+```
+
+**防漂移**：`RegistryCoverageTest` 做双向校验——`Config\*` 的每个常量都必须在 `Registry` 登记，`Registry` 的每个键
+都必须指向真实常量、且值相等。漏登记一个常量会直接红，不用等线上吃到默认值。
+
+**AOT 实测**：`getenv()` 在编译后的二进制里可用（`docker run -e TYPEPHP_SKELETON_APP_DEBUG=1` → 接口返回 `true`、
+`server.worker_count=8`、`log.level=debug`）。缓存是**进程级快照**：改了环境变量必须重启进程。
+
+## 日志（A6）
+
+`vendor/typephp-skeleton-core/log`，PSR-3 风格接口（取自 contracts），落盘布局 `runtime/logs/<channel>-YYYY-MM-DD.log`。
+
+```php
+use TypePhpSkeleton\Log\LoggerFactory;
+
+LoggerFactory::make()->info('{method} {path} -> {status} ({ms}ms)', [
+    'method' => 'GET', 'path' => '/api/test/random', 'status' => 200, 'ms' => 1.2,
+]);
+LoggerFactory::make('sql')->debug('SELECT ...');   // 按 channel 分文件
+```
+
+| 组件 | 要点 |
+|---|---|
+| `FileHandler` | 按日切割、句柄复用、**8KB 字节缓冲**（`Config\Log::FLUSH_BYTES`） |
+| `StreamHandler` | stdout/stderr，不缓冲（容器采集） |
+| `CoroutineLock` | `Coroutine\Channel(1)` 信号量；非协程/无扩展时 no-op |
+| `LineFormatter` / `JsonFormatter` | 人读单行 / 结构化 JSON；换行压成 `\n` 字面量，保证一行一条 |
+| `LoggerFactory` | 按 channel 缓存实例；`flushAll()` 挂在 `Kernel::serve()` 的 `register_shutdown_function` 上 |
+
+**压测口径（c=100，random，同一环境连续测量）**
+
+| 配置 | rps |
+|---|---|
+| 访问日志关闭（默认，`Config\Log::HTTP_ACCESS_LOG=false`） | 56,264 / 32,828 |
+| 访问日志开启（8KB 缓冲） | 29,284 / 29,992（p99 3.8ms → 77ms） |
+| 对照：A5 直接 `error_log` 逐条 stderr | 33,300 |
+
+**结论**：60k QPS 级别不适合逐请求写访问日志，默认关掉，交给网关记；应用内只记 error 以上。
+`FLUSH_BYTES=0` 只用于调试。
+
+**退出刷盘已验证**：`GET /api/test/log?msg=probe` 只写缓冲（文件里还没有）→ `docker stop` → 重启后
+`runtime/logs/app-YYYY-MM-DD.log` 能看到该行；`register_shutdown_function` 在 AOT 下可用。
+被 `SIGKILL`（`docker kill`）时最多丢 8KB 尾部日志。
+
+## 数据库连接池（B1）
+
+`vendor/typephp-skeleton-core/database` 里不再有 `Connection` 这个「每 worker 缓存一条 PDO」的静态类，
+取而代之的是三件套：
+
+| 类 | 职责 |
+|---|---|
+| `ConnectionFactory` | 按 `Config\Database::SERVERS` 的 profile 建一条 PDO（DSN 固定 `charset=utf8mb4`，`ERRMODE_EXCEPTION`、`EMULATE_PREPARES=false`）；支持 `TYPEPHP_DB_HOST` / `TYPEPHP_DB_PORT` 环境变量覆盖，便于宿主机跑集成测试 |
+| `ConnectionPool` | 协程 `Channel` 做空闲队列，`POOL_MIN`/`POOL_MAX` 控制上下限；取用超时抛 `PoolTimeoutException`；非协程环境（`php -S`、命令行脚本）自动退化为直连 |
+| `DB` | 门面：`DB::run(fn(PDO $pdo) => ..., $serverId)`、`DB::transaction(fn(PDO $pdo) => ..., $serverId)`、`DB::pool()` |
+
+业务代码只允许通过 `DB::run()` / `DB::transaction()` 拿连接，**不要自己 new PDO、也不要跨协程复用同一条 PDO**：
+
+```php
+$row = DB::run(
+    static fn (\PDO $pdo): array => $pdo->query('SELECT 1')->fetchAll(\PDO::FETCH_ASSOC),
+    \Config\Database::DEFAULT_SERVER
+);
+```
+
+### 为什么池是可用性前置而非性能优化（SP4 结论）
+
+改造前 `Connection::$instances` 每个 worker 只缓存一条 PDO，`/api/test/admin` 在 **并发 ≥2** 时直接崩进程：
+容器 `RestartCount` 从 0 涨到 16、日志栈帧停在 `PDO->query()`，`try/catch` 兜不住（AOT 下 MySQL 协议状态被打乱后进程终止）。
+同样走 PDO 的 `/api/server/status` 也能复现，说明是 DB 通路通病而不是某个控制器写错。
+
+### 压测基线（`docker/bench/bench.php`，keep-alive，10 秒，单进程事件循环）
+
+> 三工具（ab / bench.php / go-stress-testing）的完整用法、参数、全部结果与压测期的坑，
+> 见 **[`docs/压测工具与结果.md`](docs/压测工具与结果.md)**。本节只放结论数字。
+
+```bash
+docker run --rm --network typephp-skeleton_default -v "<项目根>/docker/bench:/bench:ro" \
+  phpswoole/swoole:php8.4-alpine php /bench/bench.php http://app:8080/api/test/admin 100 10
+```
+
+| 接口 / 并发 | 改造前 | 改造后（POOL_MAX=16） |
+|---|---|---|
+| `/api/test/admin` c=1 | 3,694 rps / p50 0.24ms | — |
+| `/api/test/admin` c=2 | **崩溃**（p50 1009ms，18,942+ 连接失败） | 无此问题 |
+| `/api/test/admin` c=10 | 崩溃 | 约 2.0 万 rps / p50 0.5ms / 0 失败 |
+| `/api/test/admin` c=100 | 崩溃 | 约 1.9–2.1 万 rps / p50 4.7–5.1ms / p99 ≈ 9ms / 0 失败 |
+| `/api/test/admin` c=400 | 崩溃 | 约 1.7–1.8 万 rps / p50 ≈ 22ms / 0 失败 |
+
+压测后 `docker inspect -f "{{.RestartCount}}" typephp-skeleton-app` 仍为 `0`；`Threads_connected` 稳定在 16，
+说明连接数确实被 `POOL_MAX` 卡住而不是随并发膨胀。
+
+池上限调优实测（同一台机器、只改 `POOL_MAX` 重编译）：c=100 时 16→20,584、32→19,036、64→18,304 rps，
+连接越多反而越慢（单核事件循环 + MySQL 侧争用），因此**保持 16**。
+
+另外两个参照接口：`/api/test/random` 单核约 105k rps（纯计算，每请求约 10µs）；
+`/api/test/static` 仅 17.6k rps / 1.62 核，因为每请求都做 `is_file()` + `file_get_contents()`，
+是后续要加 stat/ETag 缓存的位置。
+
+### 三接口重测（A2 http 层合入后，重新编译的 dist 产物）
+
+编译：`docker compose run --rm builder-glibc` → 29 文件 → `docker compose build app` → `up -d --force-recreate app`。
+压测走容器内网直连 `http://app:8080`（keep-alive，10 秒）；经宿主机发布端口 `172.18.0.1:8080` 复测同一档位差异 <1%，docker-proxy 开销可忽略。
+
+| 接口 | c=10 rps / p50 | c=100 rps / p50 / p99 | c=400 rps / p50 |
+|---|---|---|---|
+| `/api/test/random` | 76,641 / 0.10ms | 84,054 / 1.10ms / 2.52ms | 74,454 / 5.20ms |
+| `/api/test/admin` | 19,130 / 0.46ms | 18,989 / 4.98ms / 10.50ms | 17,602 / 22.30ms |
+| `/api/test/static` | 15,184 / 0.60ms | 16,728 / 5.84ms / 8.44ms | 15,049 / 26.38ms |
+
+9 次压测全部 `non_200=0 failed=0`，`RestartCount` 保持 0。c=100 时的核占用：random 1.00 核、admin 1.00 核、static 1.87 核
+（单进程单事件循环，random/admin 已顶到单核天花板）。
+
+**观察**：`/api/test/random` 从 A2 前的 ~105k 降到 ~84–87k rps（单核 -18%）。原因是适配器现在每次都映射
+headers/cookies/rawBody（`rawContent()` 会读一遍请求体），而旧实现只取 method/path/query/post。
+GET 无 body 时跳过 `rawContent()` 是可预期的回收点，留待 A5 重构 App 管道时一起做。
+
+### ab 压测（ApacheBench 2.3，Windows 本地客户端）
+
+```powershell
+# D:\phpstudy_pro\Extensions\Apache2.4.43\bin\ab.exe
+& ab -k -n 20000 -c 50 http://127.0.0.1:8080/api/test/random
+```
+
+| 接口 | 并发 | rps | P50 | P99 | 最长 | Exceptions | 非 2xx |
+|---|---|---|---|---|---|---|---|
+| `/api/test/random` | 50 / 200 / 500 | 18,739 / 15,426 / 15,232 | 2 / 11 / 28 ms | 5 / 26 / 106 ms | 15 / 55 / 160 ms | 0 | 0 |
+| `/api/test/admin` | 50 / 200 / 500 | 9,177 / 8,904 / 8,505 | 5 / 22 / 55 ms | 8 / 29 / 103 ms | 19 / 57 / 152 ms | 0 | 0 |
+| `/api/test/static` | 50 / 200 / 500 | 10,204 / 9,734 / 9,040 | 5 / 20 / 52 ms | 8 / 27 / 115 ms | 17 / 68 / 166 ms | 0 | 0 |
+
+两点读法：
+
+- **ab 的 `Failed requests` 不是真失败**：random/admin 的计数全部来自 `(Length: N)`，因为响应体长度每次不同
+  （随机数、随机 id/时间戳），ab 判为长度不符；`Exceptions` 恒为 0、无 `Non-2xx`。static 是定长响应，`Failed requests: 0`。
+- **ab 是单线程客户端，这组数字测的是本地链路而不是服务端上限**：同一接口用 Swoole 协程压测器是 84k rps，
+  ab 只到 18.7k。对比服务端能力请看上一节。
+
+> 上两张表是 A2 合入当轮的采集。2026-12-01 修掉 `Content-Length` 重复设置后重测的同口径三工具数据
+> （含 go-stress-testing）见 [`docs/压测工具与结果.md`](docs/压测工具与结果.md)：random c=100 为 64.3k、c=10 为 69.9k，
+> 与上表相差约 ±20%，属单机 Docker Desktop 的宿主资源争抢噪声，不影响结论。
+
+### 协程与连接限额（压测前调大）
+
+`Config\Server`：`MAX_COROUTINE=200000`、`MAX_CONN=8192`、`BACKLOG=2048`、`MAX_IDLE_TIME=60`；
+`Config\Database`：`POOL_MIN=4`、`POOL_MAX=32`。`Kernel::serve()` 把前四项经 `Coroutine::set()` / `Server::set()` 下发。
+
+高并发复核（协程压测器，客户端需 `php -d memory_limit=1G`，否则客户端自己 OOM）：
+random c=1000 → 63,904 rps / P50 15.4ms、c=2000 → 61,172 rps / P50 32.0ms；admin c=1000 → 14,798 rps；
+static c=1000 → 13,000 rps。全部 0 失败、`RestartCount` 0，2000 条长连接稳定，说明 `max_conn=8192` 生效
+（默认 1024 那一档会开始丢连接）。
+
+池上限从 16 提到 32 的代价：c=100 吞吐 20.5k → 19.0k（-7%），换来并发 DB 操作上限翻倍。
+
 ## 路线图（对应总体规划）
 
 - [x] 骨架：目录 / vendor/typephp-skeleton-core 组件化 / 配置类 / 路由 / Docker 双构建路径
 - [x] M0 spike 前半（容器基线）：Swoole 6 协程 HTTP + PDO（SWOOLE_HOOK_ALL）在 Docker 容器内验证通过，
   10 协程并发 SELECT SLEEP(0.5) 实测 502ms（串行基线 5000ms）→ `Kernel::serve()` 确定采用协程常驻骨架
 - [ ] M0 spike 后半：`tpc --php-builder='extensions: [swoole]; zts: on'` 编译验证协程穿越 AOT native 栈帧
+- [x] A0 工程基线（PHPUnit 11.5 + php-cs-fixer @PSR12 + 包 version 约束）、A1 contracts 依赖倒置
+- [x] A2 http 层（Swoole 请求适配 / 响应写出 / MimeTypes / UploadedFile），请求头·Cookie·上传·rawBody 往返无损
+- [x] A3 server 层（ListenConfig / HttpServer / InFlight / DrainTrigger / ServerManager），SIGTERM 优雅停机在途请求不丢
+- [x] A4 route 层（RouteCompiler / Route / RouteCollector / Dispatcher / UrlGenerator），动态路由 + 405 带 Allow + 具名反查
+- [x] A5 kernel 管道（App / MiddlewareChain / ControllerInvoker / StaticFile / ExceptionHandler），参数注入 + 中间件洋葱 + 静态 304
+- [x] A6 log 层（Logger / FileHandler 按日切割 + 8KB 缓冲 / StreamHandler / CoroutineLock / Line+JSON 格式），退出前刷盘
+- [x] A7 config 层（Repository dot-key + Registry 静态表 + 环境变量覆盖 + 未知键告警 + 双向覆盖测试）
+- [x] A8 cors 层（CorsMiddleware + CorsPolicy：origin 白名单/子域通配/预检 204/凭据回显/Vary 合并），挂在路由前阶段
+- [x] B1 连接池（`ConnectionFactory` / `ConnectionPool` / `DB`），修复 PDO 并发崩溃
 - [ ] M1 连接与导航 → M8 安全收尾（详见 `docs/TypephpSkeleton项目规划.md`）
 
 ## 验收基线
 
-1. `php tests/run.php` 全 PASS（路由/404/配置）
-2. `docker compose build app` 编译零报错、容器可启动
-3. `curl http://localhost:8080/` 返回 TypePhpSkeleton JSON
-4. `curl http://localhost:8080/api/server/databases` 能列出 mysql80 实例的库列表
+1. `php tests/run.php` 全 PASS（路由/404/405+Allow/HEAD 回落/配置/URL 反查，共 9 项）
+2. `php vendor/bin/phpunit` 全绿（contracts + database + http + server + route + kernel + log + config + cors 共 174 用例；连不到 MySQL 时 database 集成用例自动 skip）
+3. `php vendor/bin/php-cs-fixer fix --dry-run` 零差异
+4. `docker compose build app` 编译零报错、容器可启动
+5. `curl http://localhost:8080/` 返回 TypePhpSkeleton JSON
+6. `curl http://localhost:8080/api/server/databases` 能列出 mysql80 实例的库列表
+7. `/api/test/admin` 在并发 100 下压测零失败，容器 `RestartCount` 保持 0

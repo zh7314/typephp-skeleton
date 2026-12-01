@@ -56,6 +56,8 @@ services:
     depends_on:
       - mysql80
     restart: unless-stopped
+    # 优雅停机：entrypoint 捕获 SIGTERM → 落排水标记 → 服务端排空在途请求（上限 GRACEFUL_TIMEOUT=10s）
+    stop_grace_period: 15s
 
   # ---------- Swoole 协程 Demo（M0 spike 基线验证） ----------
   skeleton-demo:

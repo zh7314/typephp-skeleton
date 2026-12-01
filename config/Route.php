@@ -26,6 +26,24 @@ final class Route
             'GET /api/test/random' => [TestController::class, 'random'],
             'GET /api/test/admin' => [TestController::class, 'admin'],
             'GET /api/test/static' => [TestController::class, 'staticFile'],
+            'GET /api/test/echo' => [TestController::class, 'echoRequest'],
+            'POST /api/test/echo' => [TestController::class, 'echoRequest'],
+            'POST /api/test/upload' => [TestController::class, 'upload'],
+            'GET /api/test/sleep' => [TestController::class, 'sleep'],
+            // A5 验收用：动态路由 + 路径参数注入（`{id:\d+}` 限定数字，`name` 为可选段）
+            'GET /api/test/param/{id:\d+}[/{name}]' => [TestController::class, 'param'],
+            'GET /api/test/log' => [TestController::class, 'log'],
+            'GET /api/test/config' => [TestController::class, 'config'],
         ];
+    }
+
+    /**
+     * 路由级中间件：键与 `map()` 完全一致，值为中间件类名数组（A5 起由 App 管道消费）。
+     *
+     * @return array<string, array<int, string>>
+     */
+    public static function middleware(): array
+    {
+        return [];
     }
 }

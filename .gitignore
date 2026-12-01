@@ -23,3 +23,6 @@ runtime/
 .vscode/
 Thumbs.db
 .DS_Store
+
+.doubao
+.phpunit.cache
