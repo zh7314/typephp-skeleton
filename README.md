@@ -99,8 +99,10 @@ docker run --rm tinywan/typephp-builder:alpine doctor
 | `POST /api/test/upload` | 上传落盘：multipart 字段 `file` → `runtime/uploads/<name>`，回报 size 与 sha1 | 无 | `{"saved_to":"runtime/uploads/x.txt","size":38,"sha1":"09c09e…"}` |
 | `GET /api/test/log?msg=&level=` | 日志落盘（A6）：写一条到 `runtime/logs/app-*.log`，回报目录与缓冲阈值 | 无 | `{"logged":true,"level":"info","message":"probe","flush_bytes":8192}` |
 | `GET /api/test/config?key=app.debug` | 配置读取（A7）：经 `Repository` 取值，回报类型、环境变量名、已注册键数 | 无 | `{"key":"app.debug","found":true,"value":false,"type":"boolean","registered":38}` |
-| `GET /api/test/slow-sql?ms=150` | 慢查询验证（B2）：跑 `SELECT SLEEP(:seconds)`，超过 `database.slow_query_ms` 即写 `sql` channel | mysql80 | `{"requested_ms":150,"elapsed_ms":160.33,"slow_threshold_ms":100}` + `sql.WARNING: slow sql ...` |：`{id:\d+}` → 形参 `int $id` → Repository 取 server profile（不含 password） | 无 | `{"id":2,"id_type":"integer","server":{...},"default":false}`；不存在 → 404 |
+| `GET /api/test/slow-sql?ms=150` | 慢查询验证（B2）：跑 `SELECT SLEEP(:seconds)`，超过 `database.slow_query_ms` 即写 `sql` channel | mysql80 | `{"requested_ms":150,"elapsed_ms":160.33,"slow_threshold_ms":100}` + `sql.WARNING: slow sql ...` |
+| `GET /api/server/database/{id:\d+}` | 路径参数 → 形参 `int $id` → Repository 取 server profile（不含 password） | 无 | `{"id":2,"id_type":"integer","server":{...},"default":false}`；不存在 → 404 |
 | `GET /api/test/model?pageSize=3` | 模型分页（B4）：`App\Model\Admin::paginate()`，走 LSB → Builder → 连接池 → MySQL | mysql80 | `{"orm":"Model::paginate","table":"typephp_test.admin","page":{"page":1,"pageSize":3,"total":16,"pages":6,"items":[...]}}` |
+| `GET /api/test/aot` | AOT 兼容探针（12 项必要 + 4 项快照）：同一段代码编进二进制后执行，专抓「Zend 通过 / AOT 走样」 | 无 | `{"summary":{"ok":true,"required":12,"required_failed":0,...}}` |
 
 ```bash
 curl http://localhost:8080/api/test/random   # 随机数
@@ -719,6 +721,36 @@ $users[1]->relation('group');                               // 读预加载结�
 
 **关联结果不进列集合**：模型内部用私有 `array $relations` 缓存，`toRow()` 与 `fill()` 都会把它排除——
 否则它会被当成一个叫 `relations` 的列，`create()` 时直接插库。
+
+## AOT 兼容探针（B5.5）
+
+`GET /api/test/aot` 把一段**普通 PHP**（`support/AotCompat.php`）编进 `.bin` 后执行，专门抓
+「Zend 上通过、二进制里走样」的语言级差异——A3 的 `Timer::tick` 静默退出、`$ms / 1000` 整除得 0
+都属于这一类，普通单测**看不见**。
+
+```powershell
+& curl.exe -s http://127.0.0.1:8080/api/test/aot
+# → {"code":0,"data":{"summary":{"ok":true,"total":16,"required":12,"required_failed":0,"failed":0},...}}
+# 判据：ok=true 且 required_failed=0
+```
+
+| 编号 | 级别 | 检查 | 对应真实路径 |
+|---|---|---|---|
+| 1–3 | 必要 | `Builder::where` 两参/三参/非法运算符抛 `InvalidArgumentException` | B3 构造器（`func_num_args` 在 AOT 下按形参计数） |
+| 4 | 必要 | `Paginator` 上取整 16/15=2、15/15=1、0=0 | B4 分页（native int 是 C++ 整除） |
+| 5 | 必要 | JSON 中文不转义且可解回 | 所有接口响应 |
+| 6 | 必要 | `mb_substr` 截断 500 字符后仍能 `json_encode` | B2 `QueryLogger::normalize()` |
+| 7 | 必要 | `preg` 标识符白名单 + SQL 压行 | B3 `Identifier`、B2 日志 |
+| 8 | 必要 | `(float) $ms / 1000.0` = 0.05 | A3 `DrainTrigger`、B2 慢查询计时 |
+| 9 | 必要 | `try/catch/finally` 中 `finally` 必跑 | `DB::timed()` 计时口径 |
+| 10 | 必要 | 闭包 `use` 捕获 + `array_map` | A5 中间件链、响应归一化 |
+| 11 | 必要 | 构造器内校验抛异常不被吞 | B4 `Paginator` 入参校验 |
+| 12 | 必要 | `Registry` 38 个键完整进二进制 | A7 配置仓库 |
+| 13–16 | 非必要 | `func_num_args` 计数、`16/15` 与 `ceil`、`getenv`、`ReflectionMethod` 快照 | 只记录，不作门禁 |
+
+分级与逐条理由见 `docs/AOT兼容性检查清单.md`；**原件（同一份 `AotCompat::run()`）在 PHPUnit 里也跑一遍**，
+所以「探针写错」和「二进制走样」是两种不同的红。
+
 ## 路线图（对应总体规划）
 
 - [x] 骨架：目录 / vendor/typephp-skeleton-core 组件化 / 配置类 / 路由 / Docker 双构建路径
@@ -739,14 +771,16 @@ $users[1]->relation('group');                               // 读预加载结�
 - [x] B3 查询构造器（`Builder` + `Identifier`：参数绑定、标识符白名单、结构化 JOIN、无 `__call`）
 - [x] B2 SQL 日志与慢查询（`QueryLogger` + `DB::select/execute`，阈值与全量开关走 Repository，敏感绑定打码）
 - [x] B1 连接池（`ConnectionFactory` / `ConnectionPool` / `DB`），修复 PDO 并发崩溃
+- [x] B5.5 AOT 兼容加固（12 项必要探针 + 修掉 `func_num_args` / 整除上取整 / 属性符号冲突三个静默坑）
 - [ ] M1 连接与导航 → M8 安全收尾（详见 `docs/TypephpSkeleton项目规划.md`）
 
 ## 验收基线
 
-1. `php tests/run.php` 全 PASS（12 项，断言逻辑在 `support/SelfCheck.php`，与 `tests/SelfCheckTest.php` 共用同一份）
-2. `php vendor/bin/phpunit` 全绿（contracts + database + orm + http + server + route + kernel + log + config + cors 共 255 用例（含 SelfCheckTest）；连不到 MySQL 时 database 集成用例自动 skip）
+1. `php tests/run.php` 全 PASS（13 项，断言逻辑在 `support/SelfCheck.php`，与 `tests/SelfCheckTest.php` 共用同一份）
+2. `php vendor/bin/phpunit` 全绿（contracts + database + orm + http + server + route + kernel + log + config + cors 共 260 用例（含 SelfCheckTest / AotCompatTest）；连不到 MySQL 时 database 集成用例自动 skip）
 3. `php vendor/bin/php-cs-fixer fix --dry-run` 零差异
 4. `docker compose build app` 编译零报错、容器可启动
 5. `curl http://localhost:8080/` 返回 TypePhpSkeleton JSON
 6. `curl http://localhost:8080/api/server/databases` 能列出 mysql80 实例的库列表
 7. `/api/test/admin` 在并发 100 下压测零失败，容器 `RestartCount` 保持 0
+8. `curl http://localhost:8080/api/test/aot` 的 `summary.required_failed` 为 0（必要项全绿，快照类允许与 Zend 不同）

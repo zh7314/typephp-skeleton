@@ -43,5 +43,7 @@ final class Route
         $routes->get('/api/test/slow-sql', [TestController::class, 'slowSql']);
         // B4 验收用：模型 → 查询构造器 → 连接池 的端到端链路（含 late static binding）
         $routes->get('/api/test/model', [TestController::class, 'modelList']);
+        // AOT 兼容探针：同一段代码在 .bin 里跑，专门抓「Zend 通过 / AOT 走样」的语言级差异
+        $routes->get('/api/test/aot', [TestController::class, 'aotCompat']);
     }
 }

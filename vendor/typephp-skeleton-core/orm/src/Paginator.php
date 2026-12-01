@@ -41,8 +41,10 @@ final class Paginator
         $this->page = $page;
         $this->pageSize = $pageSize;
         $this->total = $total;
-        // 总数为 0 时 pages 为 0 而不是 1：调用方据此判断「一条都没有」，比「有一个空页」更直白
-        $this->pages = $total === 0 ? 0 : (int) ceil($total / $pageSize);
+        // 总数为 0 时 pages 为 0 而不是 1：调用方据此判断「一条都没有」，比「有一个空页」更直白。
+        // ⚠️ 不要写 `ceil($total / $pageSize)`：TypePHP native int 的 `/` 是 C++ 整除，
+        // 16 / 15 得 1，ceil 再算也是 1，非整除时页数会少 1。intdiv 上取整在两种运行时下一致。
+        $this->pages = $total === 0 ? 0 : intdiv($total + $pageSize - 1, $pageSize);
         $this->items = $items;
     }
 

@@ -86,14 +86,21 @@ final class Builder
         return $this;
     }
 
-    public function where(string $column, mixed $operator, mixed $value = null): self
+    /**
+     * 两种写法：`where('id', 7)` 与 `where('id', '>', 7)`。
+     *
+     * ⚠️ 这里**不能用 `func_num_args()` 判断传了几个参数**：TypePHP 的 AOT 实现
+     * 按「固定形参数量（含默认值）」计数，`where('id', 7)` 会得到 3 而不是 2，
+     * 于是把 `7` 当成运算符、直接抛异常。改用变参数组——变参里只装实际传进来的值。
+     */
+    public function where(string $column, mixed ...$rest): self
     {
-        return $this->addWhere('AND', $column, $operator, $value, func_num_args());
+        return $this->addWhere('AND', $column, $rest);
     }
 
-    public function orWhere(string $column, mixed $operator, mixed $value = null): self
+    public function orWhere(string $column, mixed ...$rest): self
     {
-        return $this->addWhere('OR', $column, $operator, $value, func_num_args());
+        return $this->addWhere('OR', $column, $rest);
     }
 
     /**
@@ -153,12 +160,17 @@ final class Builder
         return $this;
     }
 
-    public function having(string $column, mixed $operator, mixed $value = null): self
+    public function having(string $column, mixed ...$rest): self
     {
-        $argCount = func_num_args();
-        if ($argCount === 2) {
-            $value = $operator;
+        $argCount = count($rest);
+        if ($argCount === 1) {
+            $value = $rest[0];
             $operator = '=';
+        } elseif ($argCount === 2) {
+            $operator = $rest[0];
+            $value = $rest[1];
+        } else {
+            throw new InvalidArgumentException('having 参数个数必须是 2 或 3');
         }
         if (!is_string($operator)) {
             throw new InvalidArgumentException('having 的运算符必须是字符串');
@@ -448,11 +460,20 @@ final class Builder
 
     // ---------------------------------------------------------------- 内部
 
-    private function addWhere(string $boolean, string $column, mixed $operator, mixed $value, int $argCount): self
+    /**
+     * @param list<mixed> $rest 变参：`[value]` 或 `[operator, value]`
+     */
+    private function addWhere(string $boolean, string $column, array $rest): self
     {
-        if ($argCount === 2) {
-            $value = $operator;
+        $argCount = count($rest);
+        if ($argCount === 1) {
+            $value = $rest[0];
             $operator = '=';
+        } elseif ($argCount === 2) {
+            $operator = $rest[0];
+            $value = $rest[1];
+        } else {
+            throw new InvalidArgumentException('where 参数个数必须是 2（列, 值）或 3（列, 运算符, 值）');
         }
         if (!is_string($operator)) {
             throw new InvalidArgumentException('where 的运算符必须是字符串');

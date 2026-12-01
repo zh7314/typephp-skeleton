@@ -241,4 +241,23 @@ final class TestController
             'page' => $paginator->toArray(),
         ]);
     }
+
+    /**
+     * GET /api/test/aot：AOT 兼容探针。
+     *
+     * 探针本身是一段普通 PHP（`Support\AotCompat`），同一份代码在 Zend（PHPUnit）
+     * 和 .bin 里各跑一遍：Zend 侧断言「语义正确」，二进制侧断言「语义没变」。
+     * 只要 `required_failed > 0`，`ok` 就是 false —— 这一条失败比 100 条普通单测失败更值钱。
+     */
+    public function aotCompat(Request $request): Response
+    {
+        $cases = \Support\AotCompat::run();
+        $summary = \Support\AotCompat::summarize($cases);
+
+        return Response::json([
+            'probe' => 'aot-compat',
+            'summary' => $summary,
+            'checks' => $cases,
+        ]);
+    }
 }

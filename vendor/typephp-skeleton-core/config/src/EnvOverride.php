@@ -34,7 +34,7 @@ final class EnvOverride
         $raw = trim($env);
 
         if (is_bool($current)) {
-            $bool = self::toBool($raw);
+            $bool = self::parseBool($raw);
             return $bool ?? $current;
         }
         if (is_int($current)) {
@@ -51,7 +51,11 @@ final class EnvOverride
         return $env;
     }
 
-    private static function toBool(string $value): ?bool
+    /**
+     * 不叫 `toBool()`：`toBool` 是 TypePHP 的保留关键词方法，普通类只允许声明
+     * 「public、非 static、无参、返回 bool」的同名方法，其余签名一律编译报错。
+     */
+    private static function parseBool(string $value): ?bool
     {
         $normalized = strtolower($value);
         if (in_array($normalized, ['1', 'true', 'on', 'yes', 'y'], true)) {
