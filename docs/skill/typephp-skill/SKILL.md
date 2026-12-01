@@ -23,7 +23,7 @@ description: TypePHP（Swoole 官方 PHP AOT 编译器）开发规范与工具�
 | 三种产物 | `-m bin`（可执行，需全局 `main()`）/ `-m ext`（PHP 扩展）/ `-m lib`（共享库+`.stub.php`） |
 | SAPI | bin 模式可选 `embed`（默认）/ `cli` / `fpm`；cli/fpm 必须启用 `php-builder` 私有运行时 |
 | 严格类型恒开 | 等价 `declare(strict_types=1)` 恒生效；`strict_types=0` 直接拒绝编译 |
-| 原生类型 | `int/float/bool` 直映 C++ `int64_t/double/bool`；需 PHP 溢出/除零语义时用 `var int`/`var float` |
+| 原生类型 | `int/float/bool` 直映 C++ `int64_t/double/bool`；推断出的 int/float/bool 局部变量自 0.8 起默认原生存储（`use native_types` 已移除，写了直接报错）；需 PHP 整数扩展/除零语义时用文件级 `use varint_types;`，单个值要动态语义用 `std::any()` |
 | 动态回退 | 编译期无法静态确定的调用走 Zend 运行时回退（可用但无 native 优化） |
 | 支持版本 | PHP 8.4 / 8.5 ZTS；宿主与目标 PHP 大小版本、ZTS/NTS、Debug 必须一致 |
 
@@ -46,9 +46,9 @@ description: TypePHP（Swoole 官方 PHP AOT 编译器）开发规范与工具�
 ### 3.3 行为差异（能编译但语义要注意）
 - [ ] `eval/require/include` 无调用者上下文（无 `$this`/局部变量捕获），传值只能靠返回值+显式传参
 - [ ] Generator 是 `FiberGenerator`：禁 `instanceof Generator`、`ReflectionGenerator`、按引用 yield
-- [ ] native int 除零 = SIGFPE（PHP 语义用 `var int`）；有符号溢出不升 float
-- [ ] `func_get_args()` 按固定形参计数（默认值补齐也计入）
-- [ ] `switch` 非空 case 必须显式 `break/return`（部分路径保留 C++ fallthrough）
+- [ ] native int 除零/取模零 = SIGFPE，有符号溢出不升 float（要 PHP 语义：文件级 `use varint_types;`）
+- [ ] `func_get_args()` 按固定形参计数（补齐的默认值也计入），`func_get_arg()` 只接受字面量整数索引
+- [ ] `switch` 非空 case 必须显式 `break/return/continue/exit/throw` 终止（`int/bool` native switch 仍可保留 C++ fallthrough，故项目统一显式终止）
 - [ ] 固定类型属性未初始化是类型零值，`??` 依赖 uninitialized 的表达式可能不同
 - [ ] 动态调用的引用参数必须显式 `std::ref()` / `toRef()`
 
@@ -71,7 +71,7 @@ php tests/run.php
 # 3. AOT 编译预检（只生成 C++ 不链接，秒级验证可编译性）
 tpc project.yml --dry
 #   或 Docker 化：
-docker compose -f typephp-skeleton-core/docker-compose.yml run --rm builder-static
+docker compose -f typephp-skeleton/docker-compose.yml run --rm builder-glibc
 
 # 4. 完整编译
 tpc project.yml -O2 -o typephp-skeleton
@@ -88,9 +88,9 @@ tpc project.yml -O2 -o typephp-skeleton
 composer require --dev swoole/typephp
 vendor/bin/tpc.php project.yml
 
-# Docker builder 引擎（typephp-skeleton 已内置两种）
-docker compose run --rm builder-static   # Alpine Musl 全静态单文件 ~6MB（推荐）
-docker compose run --rm builder-glibc    # Ubuntu glibc 动态便携包
+# Docker builder 引擎（typephp-skeleton 当前只启用 glibc 一条链）
+docker compose run --rm builder-glibc    # Ubuntu glibc 动态便携包（dist/：bin+lib+ext+php.ini+启动器）
+# builder-static（Alpine Musl 全静态单文件）在 docker-compose.yml 中注释未启用，启用前不出产物
 # 环境自检
 docker run --rm tinywan/typephp-builder:alpine doctor
 ```
@@ -181,5 +181,5 @@ ignore: [build, dist, tests, web]
 `php run-tests.php -q -j8 --compiler ./tpc tests/compiler`
 
 ### 8.4 项目内配套文档
-- `typephp-skeleton-core/docs/开发与组件规范.md` —— 分层/Composer 包/配置路由/质量门禁（本 skill 的工程落地规范）
-- `typephp-skeleton-core/README.md` —— 常用命令与路线图
+- `typephp-skeleton/docs/开发与组件规范.md` —— 分层/Composer 包/配置路由/质量门禁（本 skill 的工程落地规范）
+- `typephp-skeleton/README.md` —— 常用命令与路线图

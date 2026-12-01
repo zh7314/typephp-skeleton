@@ -165,7 +165,7 @@ contracts（值对象 + 接口，不依赖任何包）
 | B4 | orm | `Model` 基类：静态 `query()/find/findOrFail/first/all/paginate/create/updateById/deleteById`，`fromRow(array): static`、`toRow(): array`；`Paginator`（数组出参：page/pageSize/total/pages/items） | `orm/src/Model.php`、`orm/src/Paginator.php` + 单测 | 属性显式声明为 typed property，不做属性魔术方法；模型属性名与列名一致，不做 snake/camel 自动转换；`static::` 依赖 late static binding | 每表一个模型类，CRUD + 分页单测全绿；tpc 编译零报错 | B3 |
 | B5 | orm | 关联：belongsTo/hasOne/hasMany/belongsToMany，支持预加载 | `orm/src/Relations/*` | 关联方法在子类显式声明并返回 Relation 对象 | 预加载 SQL 条数断言（N+1 不出现） | B4 |
 | B6 | schema | 把现有 `database` 包里的 `MetadataService` 迁到 `schema` 包，收敛为库/表/列/索引/引擎的读取 | `schema/src/*` | 兼容 MySQL 5.7/8.0 的 information_schema 差异 | 对 mysql80 输出与现状一致 | B1 |
-| B7 | 全仓 | `docker/mysql80-init/02_cms.sql`（admin / admin_group / admin_permission / admin_log / request_log，utf8mb4_general_ci，不建外键），并写出对应模型 | init SQL + `app/model/*` | SQL 不建外键 | 全新 compose up 后模型 CRUD 可用 | B4 |
+| B7 | 全仓 | `docker/mysql80-init/02_cms.sql`（admin / admin_group / admin_permission / admin_log / request_log，utf8mb4_general_ci，不建外键），并写出对应模型 | init SQL + `app/Model/*` | SQL 不建外键 | 全新 compose up 后模型 CRUD 可用 | B4 |
 
 ### 阶段 C：配套组件（约 1.5 周）
 
@@ -207,7 +207,7 @@ contracts（值对象 + 接口，不依赖任何包）
 | F1 | 登录：argon2id 密码散列、token 与过期、登录限速、验证码 | orm, session, rate-limiter, captcha, validation | 正确/错误密码、过期 token、停用账号、限速四类用例 | 阶段 C |
 | F2 | 鉴权中间件 `AdminCheckMiddleware`（token 校验 + 权限点判定），挂 Admin 域路由中间件 | kernel, orm | 无 token 401、无权限 403 | F1 |
 | F3 | 操作日志中间件 `AdminLogMiddleware` 落 admin_log；请求日志落 request_log | kernel, orm, log | Admin 域写操作全部留痕 | F2 |
-| F4 | 控制器三域：`app/controller/{Admin,Open,Web}`；Service 层规范 | — | 现有接口回归全绿 | F2 |
+| F4 | 控制器三域：`app/Controller/{Admin,Open,Web}`；Service 层规范 | — | 现有接口回归全绿 | F2 |
 | F5 | 分类树基座（层级、排序、防环） | orm | 单测 | F4 |
 | F6 | 内容模块：news / product / banner / video | orm, validation | CRUD 全链路 | F5 |
 | F7 | 配置模块：config / seo / friendlink / lang / platform | orm, cache | CRUD 全链路 | F5 |
@@ -228,7 +228,7 @@ contracts（值对象 + 接口，不依赖任何包）
 | `contracts/src/MiddlewareInterface.php` | 留在 contracts | 删掉对 kernel 的 use，方法改名 `process` |
 | `database/src/Connection.php` | `database` | 改造为池化的一个组成部件 |
 | `database/src/MetadataService.php` | `schema` | B6 |
-| `app/middleware/RequestLogMiddleware.php` | `app/middleware`（保留） | 改用 `log` 包，`handle` 改 `process` |
+| `app/Middleware/RequestLogMiddleware.php` | `app/Middleware`（保留） | 改用 `log` 包，`handle` 改 `process` |
 | `config/Route.php` | `config/Route.php`（改形） | `map()` 改 `routes(RouteCollector $r): void` |
 | `tests/run.php` | `tests/`（改形） | 顶层脚本改为 PHPUnit |
 

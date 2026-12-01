@@ -12,13 +12,13 @@
 ## 目录结构（webman 风格 + vendor→vendor/typephp-skeleton-core 改造）
 
 ```
-typephp-skeleton-core/
-├── app/                      # 业务层（webman 同构）
-│   ├── controller/           #   控制器：Server / Database / Table / Sql 域
-│   ├── middleware/           #   中间件
-│   ├── service/              #   业务服务
-│   ├── model/                #   数据模型
-│   └── util/                 #   工具
+typephp-skeleton/              # 仓库根（编译产物同名）
+├── app/                      # 业务层（webman 同构；目录用 StudlyCaps 以匹配 App\ 命名空间）
+│   ├── Controller/           #   控制器：Server / Database / Table / Sql 域
+│   ├── Middleware/           #   中间件
+│   ├── Service/              #   业务服务
+│   ├── Model/                #   数据模型
+│   └── Util/                 #   工具
 ├── config/                   # 配置层 —— ⚠️ 与 webman 的关键差异
 │   ├── App.php               #   webman 的 config/*.php return 数组无法被
 │   ├── Database.php          #   TypePHP 编译（全局作用域只允许声明），
@@ -37,7 +37,7 @@ typephp-skeleton-core/
 ├── start.php                 # 开发期入口（php -S 127.0.0.1:8080 start.php）
 ├── project.yml               # tpc 编译配置（bin 模式 / ext-deps / sources）
 ├── Dockerfile                # 多阶段：typephp-builder 引擎内编译 → 极简 alpine 运行镜像
-├── docker-compose.yml        # builder-static/glibc + app + mysql57 + mysql80
+├── docker-compose.yml        # builder-glibc + app + skeleton-demo + mysql80（builder-static / mysql57 为注释态）
 └── tests/run.php             # 骨架自检（php tests/run.php）
 ```
 
@@ -59,8 +59,8 @@ php tests/run.php
 # 开发期跑 HTTP（PHP 内置服务器）
 php -S 127.0.0.1:8080 start.php
 
-# 起双代 MySQL 联调实例
-docker compose up -d mysql80 mysql57
+# 起 MySQL 8.0 联调实例（mysql57 服务为注释态，需要时在 docker-compose.yml 取消注释）
+docker compose up -d mysql80
 
 # Swoole 协程 Demo（M0 spike 基线：协程 HTTP + PDO hook + 并发验证）
 docker compose up -d swoole-demo
@@ -70,7 +70,8 @@ curl http://localhost:9501/db          # PDO 协程查询 mysql80（SWOOLE_HOOK_
 curl http://localhost:9501/concurrent  # 10 协程并发 SELECT SLEEP(0.5)，应 ~500ms
 
 # AOT 编译（方式一：builder 引擎容器，产物落 dist/）
-docker compose run --rm builder-static
+docker compose run --rm builder-glibc
+#   注：builder-static（Alpine Musl 全静态）在 docker-compose.yml 中为注释态，启用后才可用
 
 # AOT 编译 + 运行镜像（方式二：多阶段构建，直接出可运行容器）
 docker compose build app
