@@ -220,4 +220,25 @@ final class TestController
             'rows' => $rows,
         ]);
     }
+
+    /**
+     * GET /api/test/model：ORM 端到端验收入口。
+     *
+     * 走 `Model::paginate()` 而不是直接发 SQL，这样一次请求同时压到
+     * 「late static binding（new static / static::）→ Builder → 连接池 → MySQL」整条链。
+     * AOT 下如果 `new static()` 失效，这里会直接 500，不会静默。
+     */
+    public function modelList(Request $request): Response
+    {
+        $page = max(1, (int) $request->queryParam('page', '1'));
+        $pageSize = min(50, max(1, (int) $request->queryParam('pageSize', '3')));
+
+        $paginator = \App\Model\Admin::paginate($page, $pageSize);
+
+        return Response::json([
+            'orm' => 'Model::paginate',
+            'table' => \App\Model\Admin::qualifiedTable(),
+            'page' => $paginator->toArray(),
+        ]);
+    }
 }

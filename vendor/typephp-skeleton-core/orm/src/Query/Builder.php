@@ -6,6 +6,7 @@ namespace TypePhpSkeleton\Orm\Query;
 
 use InvalidArgumentException;
 use TypePhpSkeleton\Database\DB;
+use TypePhpSkeleton\Orm\Paginator;
 
 /**
  * 参数绑定查询构造器。
@@ -364,6 +365,34 @@ final class Builder
         $rows = DB::select($compiled->sql, $compiled->bindings, $this->serverId);
 
         return (int) ($rows[0]['aggregate'] ?? 0);
+    }
+
+    /**
+     * 分页：先 count，再取当前页。
+     *
+     * 两次查询之间数据可能变化，`total` 与本页内容理论上可能不一致——这是分页的固有取舍，
+     * 不做事务包住的理由是要付出的锁代价远大于「页码边缘波动一行」的影响。
+     */
+    public function paginate(int $page = 1, int $pageSize = 15): Paginator
+    {
+        if ($page < 1) {
+            throw new InvalidArgumentException('page 从 1 开始');
+        }
+        if ($pageSize < 1) {
+            throw new InvalidArgumentException('pageSize 必须为正整数');
+        }
+
+        $total = $this->count();
+
+        $previousLimit = $this->limit;
+        $previousOffset = $this->offset;
+        $this->limit = $pageSize;
+        $this->offset = ($page - 1) * $pageSize;
+        $items = $this->get();
+        $this->limit = $previousLimit;
+        $this->offset = $previousOffset;
+
+        return new Paginator($page, $pageSize, $total, $items);
     }
 
     public function exists(): bool

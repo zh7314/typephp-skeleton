@@ -47,6 +47,7 @@ final class Registry
             // config/Database.php
             'database.servers' => static fn (): array => \Config\Database::SERVERS,
             'database.default_server' => static fn (): int => \Config\Database::DEFAULT_SERVER,
+    'database.default_database' => static fn (): string => \Config\Database::DEFAULT_DATABASE,
             'database.pool_min' => static fn (): int => \Config\Database::POOL_MIN,
             'database.pool_max' => static fn (): int => \Config\Database::POOL_MAX,
             'database.timeout_seconds' => static fn (): int => \Config\Database::TIMEOUT_SECONDS,

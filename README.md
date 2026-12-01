@@ -98,8 +98,9 @@ docker run --rm tinywan/typephp-builder:alpine doctor
 | `GET/POST /api/test/echo` | 请求无损回显：method/path/query/post/headers/cookies/client_ip/rawBody 长度与 sha1/files 元信息，同时下发 `X-Echo-Server` 与 `Set-Cookie` | 无 | 见下方「请求往返验证」 |
 | `POST /api/test/upload` | 上传落盘：multipart 字段 `file` → `runtime/uploads/<name>`，回报 size 与 sha1 | 无 | `{"saved_to":"runtime/uploads/x.txt","size":38,"sha1":"09c09e…"}` |
 | `GET /api/test/log?msg=&level=` | 日志落盘（A6）：写一条到 `runtime/logs/app-*.log`，回报目录与缓冲阈值 | 无 | `{"logged":true,"level":"info","message":"probe","flush_bytes":8192}` |
-| `GET /api/test/config?key=app.debug` | 配置读取（A7）：经 `Repository` 取值，回报类型、环境变量名、已注册键数 | 无 | `{"key":"app.debug","found":true,"value":false,"type":"boolean","registered":37}` |
+| `GET /api/test/config?key=app.debug` | 配置读取（A7）：经 `Repository` 取值，回报类型、环境变量名、已注册键数 | 无 | `{"key":"app.debug","found":true,"value":false,"type":"boolean","registered":38}` |
 | `GET /api/test/slow-sql?ms=150` | 慢查询验证（B2）：跑 `SELECT SLEEP(:seconds)`，超过 `database.slow_query_ms` 即写 `sql` channel | mysql80 | `{"requested_ms":150,"elapsed_ms":160.33,"slow_threshold_ms":100}` + `sql.WARNING: slow sql ...` |：`{id:\d+}` → 形参 `int $id` → Repository 取 server profile（不含 password） | 无 | `{"id":2,"id_type":"integer","server":{...},"default":false}`；不存在 → 404 |
+| `GET /api/test/model?pageSize=3` | 模型分页（B4）：`App\Model\Admin::paginate()`，走 LSB → Builder → 连接池 → MySQL | mysql80 | `{"orm":"Model::paginate","table":"typephp_test.admin","page":{"page":1,"pageSize":3,"total":16,"pages":6,"items":[...]}}` |
 
 ```bash
 curl http://localhost:8080/api/test/random   # 随机数
@@ -379,7 +380,7 @@ Repository::misses();                           // 本进程查过的未知键�
 
 ```powershell
 & curl.exe -s "http://127.0.0.1:8080/api/test/config?key=app.typo"
-#  → {"key":"app.typo","found":false,"value":null,"registered":37}
+#  → {"key":"app.typo","found":false,"value":null,"registered":38}
 # runtime/logs/config-2026-12-01.log（停机刷盘后）：
 #  [2026-12-01 14:55:24] config.WARNING: config key not registered: app.typo {"key":"app.typo","known":28}
 ```
@@ -627,6 +628,50 @@ $id = (new Builder())->table('typephp_test.admin')->insert([
 
 **实测**：`LIMIT 3` 的原生预处理在 MySQL 8.0.46 上正常；`insert` 返回自增 id（`DB::insert()` 内部取
 `lastInsertId()`，必须在同一条连接上，所以单独开了一个方法而不是复用 `execute()`）。
+## 模型与分页（B4）
+
+`TypePhpSkeleton\Orm\Model`（抽象基类）+ `Paginator`。模型只声明 typed property，属性名就是列名：
+
+```php
+final class Admin extends Model
+{
+    protected static string $table = 'admin';   // 库名由 database.default_database 补全
+    public int $id = 0;
+    public string $username = '';
+    public string $display_name = '';
+}
+
+$page = Admin::paginate(1, 3);        // {"page":1,"pageSize":3,"total":16,"pages":6,"items":[...]}
+$one  = Admin::findOrFail(7);         // 找不到抛 ModelNotFoundException
+$id   = Admin::create(['username' => 'x', 'display_name' => '中文'])->id;
+Admin::updateById($id, ['role' => 'auditor']);
+```
+
+**三条刻意的「不做」**
+
+| 不做 | 原因 |
+|---|---|
+| 不做 `__get`/`__set` 属性魔术 | 属性全部显式声明，拼错字段名在赋值时炸，而不是挂个动态属性 |
+| 不做 snake/camel 自动转换 | 属性名 = 列名，少一层隐式映射就少一处排障成本 |
+| 子类不标 `#[Native]` | `static::`/`new static()` 靠 late static binding，Native Class 在 AOT 下没有运行时 `zend_class_entry` |
+
+**未知列处理刻意不对称**
+
+- `fromRow()` 遇到模型没声明的列**静默丢弃**：查询结果比模型宽是常态；
+- `create()/updateById()` 遇到模型没声明的键**直接抛**：写错字段名若静默丢弃，会得到「返回成功但什么都没写」，这是最难查的一类 bug。
+
+**表名补全**：连接 DSN 不带 dbname（phpMyAdmin 类应用要跨库查），所以 `$table = 'admin'` 会由
+`Model::qualifiedTable()` 补成 `typephp_test.admin`；已经写全限定名的表直接使用，模型因此也能指向别的库。
+
+**AOT 实测**：`/api/test/model?pageSize=2` 返回
+`{"orm":"Model::paginate","table":"typephp_test.admin","page":{"page":1,"pageSize":2,"total":16,"pages":8,"items":[...]}}`，
+说明 `new static()`、hydration、分页在编译后的二进制里都成立（编译 79 文件，2026-12-01 已确认这条路由可跑）。
+
+**顺带修掉一处种子数据编码问题**：`admin` 表 16 行的 `display_name` 曾是**双重编码**
+（`超级管理员` 存成 `è¶…çº§ç®¡ç†å‘˜`，HEX `C3A8C2B6...`，15 字符 / 33 字节），
+原因是早先导入种子时客户端字符集不是 utf8mb4。已备份到 `.doubao/admin-before-utf8-repair.sql` 后修复为
+`E8B685E7BAA7...`（5 字符 / 15 字节），并补了 `testChineseRoundTripStaysUtf8` 用例防止回归。
+**以后导入种子务必带** `mysql --default-character-set=utf8mb4`。
 ## 路线图（对应总体规划）
 
 - [x] 骨架：目录 / vendor/typephp-skeleton-core 组件化 / 配置类 / 路由 / Docker 双构建路径
@@ -642,6 +687,7 @@ $id = (new Builder())->table('typephp_test.admin')->insert([
 - [x] A7 config 层（Repository dot-key + Registry 静态表 + 环境变量覆盖 + 未知键告警 + 双向覆盖测试）
 - [x] A8 cors 层（CorsMiddleware + CorsPolicy：origin 白名单/子域通配/预检 204/凭据回显/Vary 合并），挂在路由前阶段
 - [x] A9 全仓迁移与回归（`Route::routes(collector)` 声明式注册、配置读取统一走 Repository、自检一份两用、`{id}` 示例接口）
+- [x] B4 模型与分页（`Model` + `Paginator`：typed property、LSB、表名补全、未知键抛错）
 - [x] B3 查询构造器（`Builder` + `Identifier`：参数绑定、标识符白名单、结构化 JOIN、无 `__call`）
 - [x] B2 SQL 日志与慢查询（`QueryLogger` + `DB::select/execute`，阈值与全量开关走 Repository，敏感绑定打码）
 - [x] B1 连接池（`ConnectionFactory` / `ConnectionPool` / `DB`），修复 PDO 并发崩溃
@@ -650,7 +696,7 @@ $id = (new Builder())->table('typephp_test.admin')->insert([
 ## 验收基线
 
 1. `php tests/run.php` 全 PASS（12 项，断言逻辑在 `support/SelfCheck.php`，与 `tests/SelfCheckTest.php` 共用同一份）
-2. `php vendor/bin/phpunit` 全绿（contracts + database + orm + http + server + route + kernel + log + config + cors 共 226 用例（含 SelfCheckTest）；连不到 MySQL 时 database 集成用例自动 skip）
+2. `php vendor/bin/phpunit` 全绿（contracts + database + orm + http + server + route + kernel + log + config + cors 共 247 用例（含 SelfCheckTest）；连不到 MySQL 时 database 集成用例自动 skip）
 3. `php vendor/bin/php-cs-fixer fix --dry-run` 零差异
 4. `docker compose build app` 编译零报错、容器可启动
 5. `curl http://localhost:8080/` 返回 TypePhpSkeleton JSON

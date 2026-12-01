@@ -34,6 +34,14 @@ final class Database
 
     public const DEFAULT_SERVER = 1;
 
+    /**
+     * 模型默认库：`Model::$table` 只写表名时由 ORM 补全成 `库.表`。
+     *
+     * 为什么需要：连接 DSN 不带 dbname（phpMyAdmin 类应用要跨库查），
+     * 所以「表属于哪个库」这件事必须由模型自己说清楚。
+     */
+    public const DEFAULT_DATABASE = 'typephp_test';
+
     /** 连接池参数（压测前调大：min 常驻预热、max 决定并发 DB 操作上限） */
     public const POOL_MIN = 4;
     public const POOL_MAX = 32;

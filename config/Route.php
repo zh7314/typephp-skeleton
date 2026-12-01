@@ -41,5 +41,7 @@ final class Route
         $routes->get('/api/test/log', [TestController::class, 'log']);
         $routes->get('/api/test/config', [TestController::class, 'config']);
         $routes->get('/api/test/slow-sql', [TestController::class, 'slowSql']);
+        // B4 验收用：模型 → 查询构造器 → 连接池 的端到端链路（含 late static binding）
+        $routes->get('/api/test/model', [TestController::class, 'modelList']);
     }
 }
