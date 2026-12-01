@@ -141,6 +141,38 @@ final class Builder
     }
 
     /**
+     * 多列关键字搜索：`(a LIKE ? OR b LIKE ?)`，分组带括号。
+     *
+     * 为什么必须成组：`where('cate', 6)->whereAnyLike(['title'], $kw)` 若不带括号，
+     * 编译出来是 `WHERE cate = ? AND title LIKE ? OR short_title LIKE ?`，
+     * 而 `AND` 优先级高于 `OR`——一条属于别的分类、但 short_title 命中的记录会漏进来。
+     * 这是所有后台「关键字 + 其他筛选」组合查询最容易出的线上 bug。
+     *
+     * `%` `_` `\` 一律转义，用户输入 `100%` 不会被当成通配符（MySQL 默认转义符是 `\`）。
+     *
+     * @param list<string> $columns 搜索参与的列（白名单来自调用方，这里只做标识符校验）
+     */
+    public function whereAnyLike(array $columns, string $keyword): self
+    {
+        if ($columns === []) {
+            throw new InvalidArgumentException('whereAnyLike 至少需要一列');
+        }
+
+        $needle = '%' . addcslashes($keyword, '%_\\') . '%';
+        $parts = [];
+        $bindings = [];
+        foreach ($columns as $column) {
+            $parts[] = Identifier::wrap($column) . ' LIKE ?';
+            $bindings[] = $needle;
+        }
+
+        $sql = count($parts) === 1 ? $parts[0] : '(' . implode(' OR ', $parts) . ')';
+        $this->wheres[] = ['AND', $sql, $bindings];
+
+        return $this;
+    }
+
+    /**
      * 只接受「列 运算符 列」的结构化 ON：原生 ON 片段等于把注入面又开回来。
      */
     public function join(string $table, string $first, string $operator, string $second): self

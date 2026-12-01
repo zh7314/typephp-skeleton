@@ -43,4 +43,37 @@ final class NewsCate extends Model
     {
         return $this->hasMany(new News(), 'news', 'news_cate_id');
     }
+
+    /**
+     * 分类树（`parent_id = 0` 为顶级，每个节点带 `children`）。
+     *
+     * @return list<array<string, mixed>>
+     */
+    public static function tree(): array
+    {
+        $rows = self::query()->orderBy('sort', 'asc')->orderBy('id', 'asc')->get();
+
+        $byParent = [];
+        foreach ($rows as $row) {
+            $parent = (int) ($row['parent_id'] ?? 0);
+            $byParent[$parent][] = $row;
+        }
+
+        return self::buildTree($byParent, 0);
+    }
+
+    /**
+     * @param array<int, list<array<string, mixed>>> $byParent
+     * @return list<array<string, mixed>>
+     */
+    private static function buildTree(array $byParent, int $parentId): array
+    {
+        $nodes = [];
+        foreach ($byParent[$parentId] ?? [] as $row) {
+            $row['children'] = self::buildTree($byParent, (int) $row['id']);
+            $nodes[] = $row;
+        }
+
+        return $nodes;
+    }
 }

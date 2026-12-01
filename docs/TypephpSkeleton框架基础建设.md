@@ -173,6 +173,7 @@ contracts（值对象 + 接口，不依赖任何包）
 | B6 ✅ | schema | 把现有 `database` 包里的 `MetadataService` 迁到 `schema` 包，收敛为库/表/列/索引/引擎的读取 | `schema/src/*` | 兼容 MySQL 5.7/8.0 的 information_schema 差异 | 对 mysql80 输出与现状一致 | B1 |
 | B6.5 | 运维 | MySQL 9.x 接入：`config/Database.php` 追加 `3 => mysql90` profile、`docker-compose.yml` 补注释态 `mysql90` 服务（9.0 移除 `mysql_native_password`，不能再写 `--default-authentication-plugin`） | `config/Database.php`、`docker-compose.yml` | 9.x 元数据视图与 8.x 同构，差异只在认证插件；镜像需自行拉取 | `/api/server/database/3` 返回 200；9.x 实例上线后 `family=9.x` 且索引 `visible` 为布尔 | B6 |
 | B7 ✅ | 全仓 | 真实 CMS 库接入：`.doubao/make-cms-init.php` 从 `docs/sql_bak/web_20261031_0205.sql` 生成 `docker/mysql80-init/02_cms.sql`（库 `typephp_cms`，24 表，utf8mb4_general_ci，不建外键），`app/Model/Cms/` 7 个模型 + `Model::$database` 跨库 | init SQL + `app/Model/Cms/*` + `tests/CmsModelTest.php` | SQL 不建外键；可空列必须声明成 `?T` | `/api/test/cms` 返回 total=24 + 分类名非空；模型属性集合 = 表列集合（7 张表逐张断言） | B4 |
+| B8 ✅ | 全仓 | CMS 后台只读接口：`/api/cms/news`（筛选 / 关键字 / 白名单排序 / 列裁剪）、`/api/cms/news/{id}`、`/api/cms/cate/tree`；`Builder` 新增 `whereAnyLike()`（分组 + 通配符转义）；查询编排收敛到 `app/Service/Cms/NewsQuery.php` | `app/Service/Cms/NewsQuery.php`、`app/Controller/Cms/NewsController.php`、`tests/CmsNewsQueryTest.php` | 排序字段是标识符位，参数绑定保护不到，必须白名单 | `cate + keyword` 不越界、`keyword=%` 命中 0 条、`sortBy=evil` → 400 | B7 |
 
 ### 阶段 C：配套组件（约 1.5 周）
 
@@ -373,6 +374,7 @@ F1 登录 → F2 鉴权 → F3 日志 → F4 三域 → F5 分类树 → F6–F1
 |---|---|---|
 | A0 工程基线 | 根 `composer.json` 加 `require-dev`（PHPUnit 11.5 / php-cs-fixer 3.x）、`version: 1.0.0` 与 `^1.0` 约束；`.php-cs-fixer.dist.php`（@PSR12 + `declare_strict_types`）；`phpunit.xml`（suites: app / contracts / database） | `composer dump-autoload -o --strict-psr` 零告警；`php-cs-fixer --dry-run` 零差异 |
 | A1 contracts 依赖倒置 | `Request`/`Response` 下沉 contracts；`MiddlewareInterface::process(Request, callable): Response`；新增 `SessionHandlerInterface`、`LoggerInterface`(PSR-3)、`CacheInterface`、`EventDispatcherInterface`、`EventListenerInterface` | contracts 19 用例（含反射锁方法集的 `ContractsTest`） |
+| B8 CMS 只读接口 | `Builder::whereAnyLike()`（分组括号 + `% _ \` 转义）；`app/Service/Cms/NewsQuery.php`（排序白名单、筛选、列裁剪、详情 + 关联）；`app/Controller/Cms/NewsController.php` + 3 条 `/api/cms/*` 路由；`NewsCate::tree()` | 全仓 314 用例 / 1321 断言 / 2 跳过（CmsNewsQueryTest 10 条）；自检 13 checks；AOT 编译 94 文件；二进制实测 `cate=6` total=6、`sortBy=evil` 400、`/999999` 404、分类树 2 层（详见 §10.19） |
 | B7 真实 CMS 库 | `.doubao/make-cms-init.php` 从 `docs/sql_bak/web_20261031_0205.sql` 生成 `docker/mysql80-init/02_cms.sql`（库 `typephp_cms`、24 表、`general_ci`、跳过 >60KB 的单条 INSERT）；`Model` 新增 `$database` + `qualify()` 三级回落；`app/Model/Cms/` 七个模型（含 `menuTree()`、`cate()`、`newsList()`）；新增 `/api/test/cms` | 全仓 304 用例 / 1279 断言 / 2 跳过（CmsModelTest 12 条，7 张表逐张断言「模型属性 = 表列」）；自检 13 checks；AOT 编译 91 文件；`/api/test/cms` 实测 total=24、分类名非空、`permission_roots=3`（详见 §10.18） |
 | B6 schema 包 | 新包 `schema`：`ServerVersion`（版本解析 + 4 个能力位）、`SchemaReader`（库/表/表概要/列/索引/引擎 + 字段裁剪 + 出参归一化 + 索引聚合）；**删除** `database/src/MetadataService.php`；`StatusController` 的 `databases()` 改用 `SchemaReader`，新增 `/api/server/tables`、`/api/server/table/{db}/{table}`；`config/Database.php` 加 `mysql90` profile、compose 加注释态 `mysql90` | schema 32 用例 / 138 断言（25 纯函数 + 7 集成）；全仓 292 用例 / 1245 断言；自检 13 checks；AOT 编译 86 文件；二进制实测 `/api/server/table/typephp_test/admin` = 5 列 + 2 索引，`no_such_table` 404（详见 §10.17） |
 | B5.5 AOT 兼容加固 | `support/AotCompat.php`（12 必要 + 4 快照，每项带 `level`/`why`）、`TestController::aotCompat()` + `/api/test/aot`、`tests/AotCompatTest.php`（分级校验 + 下限守卫）；修 `Builder::where/orWhere/having` 改变参（不再依赖 `func_num_args`）、`Paginator::pages` 改 `intdiv` 上取整、`EnvOverride::toBool` 更名 `parseBool`（保留关键词方法）；自检加第 13 项 | 二进制内 `summary={"ok":true,"total":16,"required":12,"required_failed":0}`；全仓 260 用例 / 1107 断言 / 2 跳过；自检 13 checks；AOT 编译 85 文件；探针第 13 项实测 `func_num_args()=3`、第 14 项实测 `16/15=1`（详见 §10.16） |
@@ -1068,3 +1070,56 @@ TypeError: Cannot assign null to property App\Model\Cms\News::$start_time of typ
 `CmsModelTest` 就是那道闸。
 
 **下一步**：B8（CMS 后台只读接口：列表筛选 / 排序 / 详情，全部走 `Builder`，禁止拼 SQL）。
+
+---
+
+### 10.19 B8 CMS 后台只读接口（已完成）
+
+**三条路由**
+
+| 路由 | 交付内容 |
+|---|---|
+| `GET /api/cms/news` | 列表：`cate / isShow / platform / lang / keyword` 筛选 + `sortBy / sortDir` 排序 + 分页 |
+| `GET /api/cms/news/{id}` | 详情：整行 + `cate`（belongsTo 结果摊平），不存在 → 404 |
+| `GET /api/cms/cate/tree` | 分类树：`parent_id` 自引用递归（`NewsCate::tree()`） |
+
+**分层**：控制器只做参数解析与状态码，查询编排全在 `app/Service/Cms/NewsQuery.php`（可单测、可复用）；
+SQL 结构一律由 `Builder` 产出，控制器与服务里**没有一行手写 SQL**。
+
+**四个真问题的处理**（这是 B8 的实质，不是「把接口写出来」）
+
+| 问题 | 现象 | 处理 |
+|---|---|---|
+| ORDER BY 注入面 | `ORDER BY` 是标识符位，`?` 绑定保护不到；`sortBy=create_at; DROP TABLE news` 直接拼进 SQL | `NewsQuery::SORTABLE` 白名单，不在里面抛 `InvalidArgumentException`，控制器转 **400** |
+| 关键字 OR 越界 | `where('news_cate_id',6)->where('title','like',…)->orWhere('short_title','like',…)` 编译成 `… AND title LIKE ? OR short_title LIKE ?`；`AND` 优先级高于 `OR`，别的分类会漏进来 | 新增 `Builder::whereAnyLike(array $columns, string $keyword)`，产出 `(a LIKE ? OR b LIKE ?)` 带括号 |
+| 通配符 | 用户输入 `%` 若被当通配符会「命中全部」 | `addcslashes($keyword, '%_\\')` 转义后再包 `%…%` |
+| 列表拖大字段 | `content` 是 longtext、`seo_*` 冗余，列表页拖回来纯浪费 | `NewsQuery::LIST_COLUMNS` 15 列；详情才整行 |
+
+另加一条稳定性约定：主排序之外固定 `id DESC` 次级排序，避免 `sort` 值相同（种子里大量是 1）时翻页顺序抖动。
+
+**用例（`tests/CmsNewsQueryTest.php`，10 条 / 42 断言）**
+
+| 用例 | 断言 |
+|---|---|
+| `testListReturnsTrimmedColumns` | 列表有 `title`、**没有** `content` / `seo_description` |
+| `testFilterByCateOnlyReturnsThatCate` | `cate=6` 结果全部 `news_cate_id=6` |
+| `testKeywordRespectsOtherFilters` | `cate=6 + 标题片段` 命中且不越界；`cate=999999 + 同关键字` 必须 0 条 |
+| `testKeywordWildcardsAreEscaped` | `keyword=%`、`keyword=_` 均 0 条（未转义时 `%` 会命中 24 条） |
+| `testSortWhitelistRejectsUnknownColumn` | `sortBy="id; DROP TABLE news"` 抛异常 |
+| `testSortDirectionIsStrict` | `sortDir=sideways` 抛异常 |
+| `testSortDescWorks` | `create_at DESC` 第一条不早于第二条 |
+| `testDetailIncludesCateAndContent` / `testDetailMissingIdReturnsNull` | 详情含 `content` + `cate.name`；`999999` / `0` 返回 null |
+| `testCateTreeHasChildrenKey` | 顶层 `parent_id=0`、每节点带 `children` |
+
+**门禁实测**
+
+| 门禁 | 结果 |
+|---|---|
+| 单测 | 314 用例 / 1321 断言 / 2 跳过（新增 CmsNewsQueryTest 10 条） |
+| 自检 | 13 checks, 0 failed |
+| 风格 | 158 文件零差异 |
+| AOT 编译 | 94 文件，`Build successful`（`NewsQuery` / `NewsController` / `NewsCate::tree()` 均编进二进制） |
+| 镜像 | `RestartCount` 0 |
+| 接口 | 列表 `cate=6&sortBy=create_at&sortDir=desc` → total=6、pages=3、首条 `2026-10-29`；详情 `/1` 带 `cate.name=公司动态`；`sortBy=evil` → 400；`/999999` → 404；分类树 2 层（集团新闻 → 公司动态 / 荣誉资质） |
+
+**下一步**：B9（写操作：新增 / 编辑 / 删除 + 表单校验，`create()/updateById()` 的未知列抛错正好当校验闸）。

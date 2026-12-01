@@ -107,6 +107,9 @@ docker run --rm tinywan/typephp-builder:alpine doctor
 | `GET /api/server/tables?db=typephp_test` | 表列表（B6）：引擎 / 行数估算 / 排序规则 / 注释，行数已归一化成 int | mysql80 | `{"database":"typephp_test","tables":[{"name":"admin","engine":"InnoDB","rows":16,...}]}` |
 | `GET /api/server/table/{db}/{table}` | 单表详情（B6）：概要 + 列 + 索引（按名聚合，函数索引渲染成 `((expr))`，5.7 的 `visible` 为 null） | mysql80 | `{"info":{"engine":"InnoDB","auto_increment":91},"columns":[5 列],"indexes":[2 个]}`；表不存在 → 404 |
 | `GET /api/test/cms?page=1&pageSize=5` | 跨库 CMS 模型（B7）：`typephp_cms.news` 分页 + `news→news_cate` 关联 + 权限菜单树根数 | mysql80（已含 `typephp_cms`） | `{"table":"typephp_cms.news","page":{"total":24,"pages":5,...},"first_news_cate":{"name":"公司动态"},"permission_roots":3}` |
+| `GET /api/cms/news?cate=&keyword=&isShow=&platform=&lang=&page=&pageSize=&sortBy=&sortDir=` | 后台新闻列表（B8）：筛选 + 关键字（`title OR short_title` 带括号）+ 排序白名单 + 列裁剪 | mysql80 | `{"table":"typephp_cms.news","sortable":[...],"page":{"total":6,"pages":3,"items":[{"title":...,"create_at":...}]}}`；`sortBy=evil` → 400 |
+| `GET /api/cms/news/{id}` | 新闻详情（B8）：整行 + `cate` 摊平；不存在 → 404 | mysql80 | `{"news":{"id":1,"content":"<p>…</p>","cate":{"name":"公司动态"}}}` |
+| `GET /api/cms/cate/tree` | 分类树（B8）：`parent_id` 自引用递归，每节点带 `children` | mysql80 | `{"tree":[{"id":1,"name":"集团新闻","children":[{"id":6,"name":"公司动态","children":[]}]}]}` |
 
 ```bash
 curl http://localhost:8080/api/test/random   # 随机数
@@ -852,6 +855,40 @@ GET /api/test/cms?page=1&pageSize=2
  "permission_roots":3}
 ```
 
+## CMS 后台只读接口（B8）
+
+三条路由，全部只读，全部经 `Builder`（一行 SQL 都不在控制器里拼）：
+
+| 路由 | 做什么 |
+|---|---|
+| `GET /api/cms/news` | 列表：`cate` / `isShow` / `platform` / `lang` / `keyword` 筛选，`sortBy` + `sortDir` 排序，分页 |
+| `GET /api/cms/news/{id}` | 详情：整行 + `cate` 摊平；不存在 → 404 |
+| `GET /api/cms/cate/tree` | 分类树：`parent_id` 自引用递归，每节点带 `children` |
+
+**四个「看起来能跑但迟早出事」的点，都在 `app/Service/Cms/NewsQuery.php` 里堵住了**
+
+1. **排序白名单**：`SORTABLE = [id, sort, count, create_at, update_at]`。用户传 `sortBy=create_at; DROP TABLE news`
+   直接 400，不会有任何串进 `ORDER BY`（`ORDER BY` 是标识符位，参数绑定保护不到它）。
+2. **关键字必须成组**：`(title LIKE ? OR short_title LIKE ?)`。不带括号时编译成
+   `WHERE news_cate_id = ? AND title LIKE ? OR short_title LIKE ?`，`AND` 优先级高于 `OR`，
+   「别的分类里 short_title 命中」的记录会漏进来——这是后台组合筛选最常见的线上 bug。
+   为此给 `Builder` 新增 `whereAnyLike(array $columns, string $keyword)`，由它负责加括号。
+3. **通配符转义**：`%` `_` `\` 走 `addcslashes`，用户搜 `100%` 不会被当通配符。
+   用例 `testKeywordWildcardsAreEscaped` 直接断言 `keyword=%` 命中 0 条（若未转义则为 24 条）。
+4. **列裁剪**：列表只取 15 列，不拖 `content`（longtext）/ `pics` / `seo_*`；详情才整行。
+   次级排序固定 `id DESC`，主排序值相同（比如 `sort` 都是 1）时翻页顺序才稳定。
+
+**二进制内实测**
+
+```text
+GET /api/cms/news?cate=6&pageSize=2&sortBy=create_at&sortDir=desc
+{"table":"typephp_cms.news","sortable":["id","sort","count","create_at","update_at"],
+ "page":{"page":1,"pageSize":2,"total":6,"pages":3,"items":[{"id":3,"create_at":"2026-10-29 11:24:00",...}]}}
+GET /api/cms/news?sortBy=evil  -> 400
+GET /api/cms/news/999999        -> 404
+GET /api/cms/cate/tree          -> {"tree":[{"name":"集团新闻","children":[{"name":"公司动态"},{"name":"荣誉资质"}]},...]}
+```
+
 ## 路线图（对应总体规划）
 
 - [x] 骨架：目录 / vendor/typephp-skeleton-core 组件化 / 配置类 / 路由 / Docker 双构建路径
@@ -875,12 +912,13 @@ GET /api/test/cms?page=1&pageSize=2
 - [x] B5.5 AOT 兼容加固（12 项必要探针 + 修掉 `func_num_args` / 整除上取整 / 属性符号冲突三个静默坑）
 - [x] B6 schema 包（`SchemaReader` + `ServerVersion`：库/表/列/索引/引擎，5.7 / 8.0 / 8.4 / 9.x 能力位裁剪字段）
 - [x] B7 真实 CMS 库（`typephp_cms` 24 表、7 个跨库模型、`Model::$database`、菜单树、模型↔表结构一致性用例）
+- [x] B8 CMS 只读接口（`/api/cms/news` 筛选排序、`/api/cms/news/{id}` 详情、`/api/cms/cate/tree` 树；`Builder::whereAnyLike`）
 - [ ] M1 连接与导航 → M8 安全收尾（详见 `docs/TypephpSkeleton项目规划.md`）
 
 ## 验收基线
 
 1. `php tests/run.php` 全 PASS（13 项，断言逻辑在 `support/SelfCheck.php`，与 `tests/SelfCheckTest.php` 共用同一份）
-2. `php vendor/bin/phpunit` 全绿（contracts + database + orm + schema + http + server + route + kernel + log + config + cors 共 304 用例（含 SelfCheckTest / AotCompatTest / CmsModelTest）；连不到 MySQL 时 database / schema / CmsModel 集成用例自动 skip）
+2. `php vendor/bin/phpunit` 全绿（contracts + database + orm + schema + http + server + route + kernel + log + config + cors 共 314 用例（含 SelfCheckTest / AotCompatTest / CmsModelTest / CmsNewsQueryTest）；连不到 MySQL 时 database / schema / CmsModel / CmsNewsQuery 集成用例自动 skip）
 3. `php vendor/bin/php-cs-fixer fix --dry-run` 零差异
 4. `docker compose build app` 编译零报错、容器可启动
 5. `curl http://localhost:8080/` 返回 TypePhpSkeleton JSON
@@ -889,3 +927,4 @@ GET /api/test/cms?page=1&pageSize=2
 8. `curl http://localhost:8080/api/test/aot` 的 `summary.required_failed` 为 0（必要项全绿，快照类允许与 Zend 不同）
 9. `curl http://localhost:8080/api/server/table/typephp_test/admin` 返回 5 列 + 2 索引，`info.engine=InnoDB`、`info.auto_increment>0`（B6）
 10. `curl "http://localhost:8080/api/test/cms?page=1&pageSize=5"` 返回 `table=typephp_cms.news`、`page.total=24`、`first_news_cate.name` 非空、`permission_roots=3`（B7）
+11. `curl "http://localhost:8080/api/cms/news?cate=6&sortBy=create_at&sortDir=desc"` 返回只含 `news_cate_id=6`；`sortBy=evil` → 400；`/api/cms/news/999999` → 404（B8）
