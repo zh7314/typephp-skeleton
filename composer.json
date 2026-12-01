@@ -43,7 +43,8 @@
         "TypePhpSkeleton\\Kernel\\Tests\\": "vendor/typephp-skeleton-core/kernel/tests/",
         "TypePhpSkeleton\\Log\\Tests\\": "vendor/typephp-skeleton-core/log/tests/",
         "TypePhpSkeleton\\Config\\Tests\\": "vendor/typephp-skeleton-core/config/tests/",
-        "TypePhpSkeleton\\Cors\\Tests\\": "vendor/typephp-skeleton-core/cors/tests/"
+        "TypePhpSkeleton\\Cors\\Tests\\": "vendor/typephp-skeleton-core/cors/tests/",
+        "TypePhpSkeleton\\Database\\Tests\\": "vendor/typephp-skeleton-core/database/tests/"
     }
   },
   "scripts": {

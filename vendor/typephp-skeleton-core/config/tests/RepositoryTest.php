@@ -44,7 +44,7 @@ final class RepositoryTest extends TestCase
     {
         self::assertTrue(Repository::has('app.name'));
         self::assertFalse(Repository::has('app.nope'));
-        self::assertCount(35, Repository::all());
+        self::assertCount(37, Repository::all());
     }
 
     public function testUnknownKeyReturnsDefaultAndRecordsMiss(): void

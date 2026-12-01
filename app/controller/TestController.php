@@ -197,4 +197,27 @@ final class TestController
             'registered' => count(\TypePhpSkeleton\Config\Repository::all()),
         ]);
     }
+
+    /**
+     * GET /api/test/slow-sql?ms=150：B2 验收用——跑一条可控耗时的 SQL，验证慢查询日志。
+     *
+     * 阈值来自 `database.slow_query_ms`（默认 100ms，可被 `TYPEPHP_SKELETON_DATABASE_SLOW_QUERY_MS` 覆盖）。
+     * 超过阈值会在 `runtime/logs/sql-YYYY-MM-DD.log` 留一条 warning。
+     */
+    public function slowSql(Request $request): Response
+    {
+        $ms = max(0, (int) $request->queryParam('ms', '150'));
+        $start = microtime(true);
+        $rows = \TypePhpSkeleton\Database\DB::select(
+            'SELECT SLEEP(:seconds) AS slept',
+            ['seconds' => (float) $ms / 1000.0]
+        );
+
+        return Response::json([
+            'requested_ms' => $ms,
+            'elapsed_ms' => round((microtime(true) - $start) * 1000.0, 2),
+            'slow_threshold_ms' => (int) \TypePhpSkeleton\Config\Repository::get('database.slow_query_ms', 100),
+            'rows' => $rows,
+        ]);
+    }
 }

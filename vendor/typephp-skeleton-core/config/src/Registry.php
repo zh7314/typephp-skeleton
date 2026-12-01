@@ -50,6 +50,8 @@ final class Registry
             'database.pool_min' => static fn (): int => \Config\Database::POOL_MIN,
             'database.pool_max' => static fn (): int => \Config\Database::POOL_MAX,
             'database.timeout_seconds' => static fn (): int => \Config\Database::TIMEOUT_SECONDS,
+            'database.slow_query_ms' => static fn (): int => \Config\Database::SLOW_QUERY_MS,
+            'database.log_queries' => static fn (): bool => \Config\Database::LOG_QUERIES,
 
             // config/Log.php
             'log.path' => static fn (): string => \Config\Log::PATH,

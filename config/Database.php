@@ -38,4 +38,10 @@ final class Database
     public const POOL_MIN = 4;
     public const POOL_MAX = 32;
     public const TIMEOUT_SECONDS = 5;
+
+    /** 慢查询阈值（毫秒）：超过就写一条 warning 到 sql channel */
+    public const SLOW_QUERY_MS = 100;
+
+    /** 是否记录全部 SQL（含快查询）；压测时务必 false，否则日志会成为瓶颈 */
+    public const LOG_QUERIES = false;
 }

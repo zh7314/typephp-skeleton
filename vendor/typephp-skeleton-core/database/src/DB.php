@@ -15,6 +15,14 @@ use TypePhpSkeleton\Config\Repository;
  */
 final class DB
 {
+    private static ?QueryLogger $queryLogger = null;
+
+    /** 组合根注入（kernel 启动时接上 log 包）；不注入则不计时、不记日志 */
+    public static function setQueryLogger(?QueryLogger $queryLogger): void
+    {
+        self::$queryLogger = $queryLogger;
+    }
+
     /**
      * 借一条连接执行 $work，结束后自动归还（异常则丢弃连接）。
      *
@@ -65,6 +73,54 @@ final class DB
     public static function pool(int $serverId = -1): ConnectionPool
     {
         return ConnectionPool::forServer(self::resolveServer($serverId));
+    }
+
+    /**
+     * 预编译查询并返回全部行（B2 起带耗时统计）。
+     *
+     * @param array<string|int, mixed> $bindings
+     * @return array<int, array<string, mixed>>
+     */
+    public static function select(string $sql, array $bindings = [], int $serverId = -1): array
+    {
+        return self::timed($sql, $bindings, static function (PDO $pdo) use ($sql, $bindings): array {
+            $statement = $pdo->prepare($sql);
+            $statement->execute($bindings);
+
+            return $statement->fetchAll(PDO::FETCH_ASSOC);
+        }, $serverId);
+    }
+
+    /**
+     * 预编译执行写操作，返回受影响行数（B2 起带耗时统计）。
+     *
+     * @param array<string|int, mixed> $bindings
+     */
+    public static function execute(string $sql, array $bindings = [], int $serverId = -1): int
+    {
+        return self::timed($sql, $bindings, static function (PDO $pdo) use ($sql, $bindings): int {
+            $statement = $pdo->prepare($sql);
+            $statement->execute($bindings);
+
+            return $statement->rowCount();
+        }, $serverId);
+    }
+
+    /**
+     * @param array<string|int, mixed> $bindings
+     * @param callable(PDO): mixed $work
+     */
+    private static function timed(string $sql, array $bindings, callable $work, int $serverId): mixed
+    {
+        $start = microtime(true);
+        try {
+            return self::run($work, $serverId);
+        } finally {
+            $logger = self::$queryLogger;
+            if ($logger !== null) {
+                $logger->measure($sql, $bindings, (microtime(true) - $start) * 1000.0);
+            }
+        }
     }
 
     private static function resolveServer(int $serverId): int

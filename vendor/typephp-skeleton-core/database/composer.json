@@ -6,7 +6,8 @@
   "license": "GPL-3.0-or-later",
   "require": {
     "php": ">=8.4",
-    "ext-pdo_mysql": "*"
+    "ext-pdo_mysql": "*",
+    "ext-mbstring": "*"
   },
   "autoload": {
     "psr-4": {

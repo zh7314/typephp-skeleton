@@ -14,7 +14,8 @@ web/dist/
 public/assets/
 
 # 环境与日志
-# .env
+# 本地覆盖文件不入库（样例见 .env.example）
+.env
 *.log
 runtime/
 

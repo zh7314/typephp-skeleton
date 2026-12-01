@@ -63,6 +63,11 @@ final class Kernel
         // 配置层告警有地方去：未知配置键会在这里留一条 warning（同进程只告警一次）
         \TypePhpSkeleton\Config\Repository::setLogger(\TypePhpSkeleton\Log\LoggerFactory::make('config'));
 
+        // DB 的 SQL 日志（B2）：database 包只认 LoggerInterface，具体写哪儿由这里决定
+        \TypePhpSkeleton\Database\DB::setQueryLogger(
+            \TypePhpSkeleton\Database\QueryLogger::fromConfig(\TypePhpSkeleton\Log\LoggerFactory::make('sql'))
+        );
+
         \TypePhpSkeleton\Server\ServerManager::run(
             RouterHandler::make(),
             \TypePhpSkeleton\Server\ListenConfig::fromConfig(),

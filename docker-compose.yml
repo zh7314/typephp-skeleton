@@ -51,8 +51,10 @@ services:
     ports:
       - "8080:8080"
     environment:
-      - TYPEPHP_SKELETON_DEFAULT_SERVER=mysql80
-      - TYPEPHP_SKELETON_DEBUG=1
+      # 配置覆盖只认 TYPEPHP_SKELETON_<KEY> 这套名字（见 .env.example 与 TypePhpSkeleton\Config\Repository::envName）
+      # 想把本地 .env 整体注入，把下面两行换成： env_file: [.env]
+      - TYPEPHP_SKELETON_APP_DEBUG=0
+      - TYPEPHP_SKELETON_DATABASE_DEFAULT_SERVER=1
     depends_on:
       - mysql80
     restart: unless-stopped

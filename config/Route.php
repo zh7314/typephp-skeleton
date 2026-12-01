@@ -40,5 +40,6 @@ final class Route
         $routes->get('/api/test/param/{id:\d+}[/{name}]', [TestController::class, 'param']);
         $routes->get('/api/test/log', [TestController::class, 'log']);
         $routes->get('/api/test/config', [TestController::class, 'config']);
+        $routes->get('/api/test/slow-sql', [TestController::class, 'slowSql']);
     }
 }

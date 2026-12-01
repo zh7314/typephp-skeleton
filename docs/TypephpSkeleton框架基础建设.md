@@ -165,7 +165,7 @@ contracts（值对象 + 接口，不依赖任何包）
 | # | 包 | 任务 | 交付物 | 关键约束 | 验收 | 依赖 |
 |---|---|---|---|---|---|---|
 | B1 | database | `Connection`（单条 PDO 连接）、`ConnectionPool`（min/max、协程 Channel 空闲队列、取用超时、断线重连）、`ConnectionFactory`（按 `Config\Database` profile 建连）、`Transaction`（commit/rollBack + 异常自动回滚） | `database/src/*` + 集成测试 | 现有 `Connection::$instances` 是每 worker 一个 PDO 缓存，协程并发下共用一条连接不安全，必须由池取代（以 SP4 结论为准）；DSN 固定 `charset=utf8mb4` | 200 协程并发查询无串包、无"Commands out of sync"；池耗尽时按超时抛异常而非死锁 | A5, A6, SP4 |
-| B2 | database | SQL 执行日志与慢查询：通过 contracts 的 Logger 接口输出，带耗时与绑定参数 | `database/src/QueryLogger.php` | 不在 database 包里直接依赖 log 包的具体类 | 慢查询阈值可配置，日志可见 | B1 |
+| B2 ✅ | database | SQL 执行日志与慢查询：通过 contracts 的 Logger 接口输出，带耗时与绑定参数 | `database/src/QueryLogger.php` | 不在 database 包里直接依赖 log 包的具体类 | 慢查询阈值可配置，日志可见 | B1 |
 | B3 | orm | `QueryBuilder`：table/select/where/whereOr/whereIn/whereNotIn/whereNull/whereNotNull/between/join/groupBy/having/orderBy/limit/offset/insert/update/delete/increment/decrement/first/get/value/count/exists | `orm/src/Query/Builder.php` + 单测 | 值一律参数绑定，列名走白名单转义；每个方法显式返回类型，不使用 `__call` | 生成的 SQL 与绑定值逐条单测快照；注入用例被拒 | B1 |
 | B4 | orm | `Model` 基类：静态 `query()/find/findOrFail/first/all/paginate/create/updateById/deleteById`，`fromRow(array): static`、`toRow(): array`；`Paginator`（数组出参：page/pageSize/total/pages/items） | `orm/src/Model.php`、`orm/src/Paginator.php` + 单测 | 属性显式声明为 typed property，不做属性魔术方法；模型属性名与列名一致，不做 snake/camel 自动转换；`static::` 依赖 late static binding——**Model 及其子类不得标 `#[Native]`**（官方：Native Class 无运行时 `zend_class_entry`，不支持 LSB 与 `new static()`） | 每表一个模型类，CRUD + 分页单测全绿；tpc 编译零报错 | B3 |
 | B5 | orm | 关联：belongsTo/hasOne/hasMany/belongsToMany，支持预加载 | `orm/src/Relations/*` | 关联方法在子类显式声明并返回 Relation 对象 | 预加载 SQL 条数断言（N+1 不出现） | B4 |
@@ -374,6 +374,7 @@ F1 登录 → F2 鉴权 → F3 日志 → F4 三域 → F5 分类树 → F6–F1
 | B1 连接池 | `ConnectionFactory`（profile 建连 + env 覆盖）、`ConnectionPool`（Channel 空闲队列、min/max、超时抛 `PoolTimeoutException`、非协程退化直连）、`DB`（`run`/`transaction`/`pool`）；**删除** `Connection`；`MetadataService` 改 `withServer()`；`TestController`、`StatusController` 改用 `DB::run` | database 7 用例（2 单测 + 4 集成 + 1 env 覆盖）；`/api/test/admin` c=100 达 20,584 rps、c=400 达 18,281 rps 零失败，容器 `RestartCount` 0 |
 | A4 route 层 | 新包 `route`：`RouteCompiler` / `Route` / `RouteCollector` / `Dispatcher` / `DispatchResult` / `UrlGenerator`；`Kernel\Router` 改为薄封装；`support/Autoload.php` 补 `TypePhpSkeleton\Route\` | route 39 用例 / 291 断言；全仓 97 用例绿；AOT 编译 41 文件；镜像后 `POST /doctor` → 405 + `Allow: GET, HEAD`、`HEAD /doctor` → 200；random c=100 88,528 rps（详见 §10.6） |
 | A5 kernel 管道 | `App` 管道 ①–⑩、`MiddlewareChain`/`NextHandler`（非闭包洋葱）、`MiddlewareResolver`、`ControllerInvoker`（参数注入）、`ResponseNormalizer`、`StaticFile`（304/穿越防护）、`ExceptionHandler`；新增 `config/Middleware.php` | kernel 15 用例 / 47 断言；全仓 112 用例绿；AOT 编译 51 文件；`/api/test/param/42` 注入成 `int 42`、静态 304 与穿越 404 实测通过（详见 §10.7） |
+| B2 SQL 日志 | 新增 `QueryLogger`（阈值/全量开关、SQL 压行与按字符截断、敏感绑定打码）+ `DB::select()`/`DB::execute()` 计时；`Config\Database` 加 `SLOW_QUERY_MS`/`LOG_QUERIES`，kernel 启动注入 `LoggerFactory::make('sql')`；新增 `/api/test/slow-sql` | database 14 用例（新增 7 条 QueryLogger 用例）；全仓 194 用例绿；AOT 编译 72 文件；实测慢查询落 `sql` channel、快查询不记、阈值/全量开关可被环境变量覆盖（详见 §10.12） |
 | A9 迁移与回归 | `Config\Route::map()` → `routes(RouteCollector)`（`Router::fromCollector`）；8 个包的 `\Config\*` 读取统一切到 `Repository`；自检断言抽到 `support/SelfCheck.php`（run.php 与 PHPUnit 共用）；新增 `GET /api/server/database/{id:\d+}` 示例接口 | 全仓 187 用例 / 858 断言绿；`php tests/run.php` 12 项全 PASS；AOT 编译 71 文件；14 条路由回归全绿（详见 §10.11） |
 | A8 cors 层 | 新包 `cors`：`CorsPolicy`（origin 白名单/子域通配/凭据回显/预检头）+ `CorsMiddleware`；新增 `config/Cors.php` 与 kernel 的**路由前中间件阶段**（`RoutingCore` + `App::route()`） | cors 19 用例 / 51 断言；全仓 174 用例绿；AOT 编译 70 文件；预检 204、非白名单无 `Allow-Origin`、404 亦带头（详见 §10.10） |
 | A7 config 层 | 新包 `config`：`Repository`（dot-key 读取 + 进程级缓存）、`Registry`（28 个键的静态表）、`EnvOverride`（`TYPEPHP_SKELETON_*` 覆盖 + 类型转换）；`App::create()`/`Kernel::serve()` 改为经 Repository 取值 | config 16 用例 / 207 断言（含双向覆盖校验）；全仓 152 用例绿；AOT 编译 66 文件；`/api/test/config` 实测取值与环境变量覆盖（详见 §10.9） |
@@ -681,6 +682,43 @@ AOT 编译 70 文件；镜像后全部路由 200、预检 204、`RestartCount` 0
 3. 「现有控制器签名加路由参数」不需要逐个改——A5 的 `ControllerInvoker` 已按形参名注入，本轮只补了一个真正用上它的接口。
 4. `Config\Middleware`/`Config\Route` 明确不迁 Repository（见上），属于**有意保留**而非遗漏。
 5. 迁移前先打了 git 提交 `e161893` 作回滚点，改动集中在「路由装配 + 配置读取点」，业务行为零变更（14 路由回归对照）。
+
+### 10.12 B2 SQL 日志与慢查询（已完成）
+
+| 交付 | 说明 |
+|---|---|
+| `database/src/QueryLogger` | `measure($sql, $bindings, $ms)`；`>= threshold` 记 warning，`log_queries=true` 时快查询也记 debug；`normalize()` 压成一行、按字符截断；`mask()` 给 `password/token/secret/key/credential` 打码 |
+| `database/src/DB` | 新增 `setQueryLogger()`、`select()`、`execute()`；`timed()` 用 `finally` 计时，异常也记（否则最该看的慢 SQL 恰好漏掉） |
+| `config/Database.php` | `SLOW_QUERY_MS = 100`、`LOG_QUERIES = false`（两个键进 Registry，双向覆盖测试自动校验） |
+| `kernel/src/Kernel` | 组合根注入 `QueryLogger::fromConfig(LoggerFactory::make('sql'))`——database 包只认 `LoggerInterface` |
+| `/api/test/slow-sql?ms=150` | 端到端验收入口：`SELECT SLEEP(:seconds)` |
+
+**两个容易写错的地方**
+
+1. **截断必须按字符**：`substr` 按字节切会把多字节字符劈成半个，`JsonFormatter` 里的 `json_encode` 直接抛错——日志组件自己崩掉，比不记更糟。改用 `mb_substr` 并在 `database/composer.json` 声明 `ext-mbstring`。
+2. **计时放 `finally`**：SQL 抛异常（超时、死锁）恰恰是最需要日志的场景，写在 try 里会漏。
+
+**实测（AOT 容器）**
+
+| 场景 | 结果 |
+|---|---|
+| 默认阈值 100ms，请求 `?ms=150` | `sql-2026-12-01.log`：`sql.WARNING: slow sql 159.94ms: SELECT SLEEP(:seconds) AS slept {"ms":159.94,"bindings":{"seconds":0.15},"threshold_ms":100}` |
+| `?ms=0` | 200，**不记**（只记慢查询） |
+| `-e ..._SLOW_QUERY_MS=300 -e ..._LOG_QUERIES=1` | 156ms 那笔**无 WARNING**，只有 `sql.DEBUG`；`/api/test/config?key=database.slow_query_ms` 返回 `300` |
+
+**验收实测**：194 用例 / 887 断言（database 14 用例 / 31 断言，其中 4 条需 MySQL 的连接用例 skip）；`php tests/run.php` 12 项全 PASS；AOT 编译 72 文件；14+1 条路由回归通过；`RestartCount` 0。
+
+**顺带清理（方案 A 的落地）**：仓库里那份 `.env` 是**死文件**——没有任何代码或 compose 读它，且 4 个变量名全不符合
+`Repository::envName()`（`TYPEPHP_SKELETON_DEBUG` vs `..._APP_DEBUG`、`..._DEFAULT_SERVER=mysql80` 还是主机名而非 profile id）。
+按「参考 webman 把配置写在 PHP 文件」的方案处理：删 `.env`、`.gitignore` 补 `.env`、`.env.example` 重写成**覆盖清单**
+（与 37 个键一一对应），compose 的 `environment:` 改成有效名字。配置真源仍是 `config/*.php` 的类常量。
+
+**偏离（相对原拆解）**
+
+1. 原拆解只要求「慢查询日志」，实际把 `DB::query` 换成了 `select()/execute()` 两个显式方法：`run()` 拿的是 `PDO`，外部无法知道 SQL 文本与绑定，否则记录只能靠 PDO 驱动日志，做不到「带绑定参数」。
+2. `QueryLogger` 自己不做缓冲/落盘，只调 `LoggerInterface`：这是「不在 database 包依赖 log 具体类」的直接结果，缓冲留给 log 包统一处理。
+3. 增加了 `log_queries` 全量开关（拆解只提阈值）：排障时经常需要看**非慢** SQL，没有开关就得改阈值到 0，等于全量记且无法与慢查询区分级别。
+4. 未做 SQL 指纹聚合（同类 SQL 合并计数）：需要哈希与滑动窗口，属于 B3/监控范畴，本轮不掺进来。
 
 
 

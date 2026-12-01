@@ -98,8 +98,8 @@ docker run --rm tinywan/typephp-builder:alpine doctor
 | `GET/POST /api/test/echo` | 请求无损回显：method/path/query/post/headers/cookies/client_ip/rawBody 长度与 sha1/files 元信息，同时下发 `X-Echo-Server` 与 `Set-Cookie` | 无 | 见下方「请求往返验证」 |
 | `POST /api/test/upload` | 上传落盘：multipart 字段 `file` → `runtime/uploads/<name>`，回报 size 与 sha1 | 无 | `{"saved_to":"runtime/uploads/x.txt","size":38,"sha1":"09c09e…"}` |
 | `GET /api/test/log?msg=&level=` | 日志落盘（A6）：写一条到 `runtime/logs/app-*.log`，回报目录与缓冲阈值 | 无 | `{"logged":true,"level":"info","message":"probe","flush_bytes":8192}` |
-| `GET /api/test/config?key=app.debug` | 配置读取（A7）：经 `Repository` 取值，回报类型、环境变量名、已注册键数 | 无 | `{"key":"app.debug","found":true,"value":false,"type":"boolean","registered":35}` |
-| `GET /api/server/database/{id}` | 路径参数示例（A9）：`{id:\d+}` → 形参 `int $id` → Repository 取 server profile（不含 password） | 无 | `{"id":2,"id_type":"integer","server":{...},"default":false}`；不存在 → 404 |
+| `GET /api/test/config?key=app.debug` | 配置读取（A7）：经 `Repository` 取值，回报类型、环境变量名、已注册键数 | 无 | `{"key":"app.debug","found":true,"value":false,"type":"boolean","registered":37}` |
+| `GET /api/test/slow-sql?ms=150` | 慢查询验证（B2）：跑 `SELECT SLEEP(:seconds)`，超过 `database.slow_query_ms` 即写 `sql` channel | mysql80 | `{"requested_ms":150,"elapsed_ms":160.33,"slow_threshold_ms":100}` + `sql.WARNING: slow sql ...` |：`{id:\d+}` → 形参 `int $id` → Repository 取 server profile（不含 password） | 无 | `{"id":2,"id_type":"integer","server":{...},"default":false}`；不存在 → 404 |
 
 ```bash
 curl http://localhost:8080/api/test/random   # 随机数
@@ -379,13 +379,15 @@ Repository::misses();                           // 本进程查过的未知键�
 
 ```powershell
 & curl.exe -s "http://127.0.0.1:8080/api/test/config?key=app.typo"
-#  → {"key":"app.typo","found":false,"value":null,"registered":28}
+#  → {"key":"app.typo","found":false,"value":null,"registered":37}
 # runtime/logs/config-2026-12-01.log（停机刷盘后）：
 #  [2026-12-01 14:55:24] config.WARNING: config key not registered: app.typo {"key":"app.typo","known":28}
 ```
 
 **防漂移**：`RegistryCoverageTest` 做双向校验——`Config\*` 的每个常量都必须在 `Registry` 登记，`Registry` 的每个键
 都必须指向真实常量、且值相等。漏登记一个常量会直接红，不用等线上吃到默认值。
+
+**关于 `.env`**：项目**不自动加载** `.env`（曾经有一份，但没人读，且变量名与下面规则全对不上，已删）。配置真源是 `config/*.php` 的类常量；部署差异用进程环境变量，容器里交给 `env_file:`/`environment:`。`.env.example` 是一份**覆盖清单**，不是被解析的文件。
 
 **AOT 实测**：`getenv()` 在编译后的二进制里可用（`docker run -e TYPEPHP_SKELETON_APP_DEBUG=1` → 接口返回 `true`、
 `server.worker_count=8`、`log.level=debug`）。缓存是**进程级快照**：改了环境变量必须重启进程。
@@ -559,6 +561,33 @@ static c=1000 → 13,000 rps。全部 0 失败、`RestartCount` 0，2000 条长�
 
 池上限从 16 提到 32 的代价：c=100 吞吐 20.5k → 19.0k（-7%），换来并发 DB 操作上限翻倍。
 
+## SQL 日志与慢查询（B2）
+
+`database` 包的 `QueryLogger` 只管「要不要记」，写哪儿交给注入的 `LoggerInterface`——
+**本包不依赖 log 包的具体类**，组合根在 `Kernel::serve()` 里接 `LoggerFactory::make('sql')`。
+
+```php
+// 业务侧：带耗时统计的预编译查询
+$rows = DB::select('SELECT * FROM admin WHERE id = :id', ['id' => 7]);
+$affected = DB::execute('UPDATE admin SET last_login = NOW() WHERE id = :id', ['id' => 7]);
+```
+
+| 配置键 | 默认 | 作用 |
+|---|---|---|
+| `database.slow_query_ms` | 100 | 超过即写 `warning` 到 `sql` channel |
+| `database.log_queries` | false | 记录**全部** SQL（debug 级）；压测时必须关 |
+
+日志里带 `ms` / 压成一行的 `sql` / `bindings`（`password`、`token`、`secret` 一类键自动打码成 `***`）。
+SQL 按**字符**截断到 500（`mb_substr`，按字节切会劈坏多字节字符，JSON 格式化器会直接抛错）。
+
+**实测（AOT 容器）**
+
+| 场景 | 结果 |
+|---|---|
+| `GET /api/test/slow-sql?ms=150`（阈值 100） | `{"elapsed_ms":160.33,...}`；`sql-2026-12-01.log` 出现 `sql.WARNING: slow sql 159.94ms: SELECT SLEEP(:seconds) AS slept {"ms":159.94,...,"threshold_ms":100}` |
+| `GET /api/test/slow-sql?ms=0` | 200，**不记**（默认只记慢查询） |
+| `-e TYPEPHP_SKELETON_DATABASE_SLOW_QUERY_MS=300 -e ..._LOG_QUERIES=1` | 150ms 那条约 156ms → **无 WARNING**，只有 `sql.DEBUG`（说明阈值与全量开关都走 Repository，环境变量覆盖在二进制里生效） |
+
 ## 路线图（对应总体规划）
 
 - [x] 骨架：目录 / vendor/typephp-skeleton-core 组件化 / 配置类 / 路由 / Docker 双构建路径
@@ -574,13 +603,14 @@ static c=1000 → 13,000 rps。全部 0 失败、`RestartCount` 0，2000 条长�
 - [x] A7 config 层（Repository dot-key + Registry 静态表 + 环境变量覆盖 + 未知键告警 + 双向覆盖测试）
 - [x] A8 cors 层（CorsMiddleware + CorsPolicy：origin 白名单/子域通配/预检 204/凭据回显/Vary 合并），挂在路由前阶段
 - [x] A9 全仓迁移与回归（`Route::routes(collector)` 声明式注册、配置读取统一走 Repository、自检一份两用、`{id}` 示例接口）
+- [x] B2 SQL 日志与慢查询（`QueryLogger` + `DB::select/execute`，阈值与全量开关走 Repository，敏感绑定打码）
 - [x] B1 连接池（`ConnectionFactory` / `ConnectionPool` / `DB`），修复 PDO 并发崩溃
 - [ ] M1 连接与导航 → M8 安全收尾（详见 `docs/TypephpSkeleton项目规划.md`）
 
 ## 验收基线
 
 1. `php tests/run.php` 全 PASS（12 项，断言逻辑在 `support/SelfCheck.php`，与 `tests/SelfCheckTest.php` 共用同一份）
-2. `php vendor/bin/phpunit` 全绿（contracts + database + http + server + route + kernel + log + config + cors 共 187 用例（含 SelfCheckTest）；连不到 MySQL 时 database 集成用例自动 skip）
+2. `php vendor/bin/phpunit` 全绿（contracts + database + http + server + route + kernel + log + config + cors + database 共 194 用例（含 SelfCheckTest）；连不到 MySQL 时 database 集成用例自动 skip）
 3. `php vendor/bin/php-cs-fixer fix --dry-run` 零差异
 4. `docker compose build app` 编译零报错、容器可启动
 5. `curl http://localhost:8080/` 返回 TypePhpSkeleton JSON
