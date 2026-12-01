@@ -7,6 +7,7 @@ namespace App\Controller\Cms;
 use App\Model\Cms\News;
 use App\Model\Cms\NewsCate;
 use App\Service\Cms\NewsQuery;
+use App\Service\Cms\NewsWrite;
 use InvalidArgumentException;
 use TypePhpSkeleton\Contracts\Request;
 use TypePhpSkeleton\Contracts\Response;
@@ -68,5 +69,74 @@ final class NewsController
             'table' => NewsCate::qualifiedTable(),
             'tree' => NewsCate::tree(),
         ]);
+    }
+
+    /**
+     * POST /api/cms/news：新增。成功 201 + 整行。
+     */
+    public function store(Request $request): Response
+    {
+        try {
+            $row = NewsWrite::create($this->payload($request));
+        } catch (InvalidArgumentException $e) {
+            return Response::error($e->getMessage(), 400);
+        }
+
+        return Response::json(['news' => $row], 201);
+    }
+
+    /**
+     * PUT /api/cms/news/{id}：编辑（只动传入字段）。
+     */
+    public function update(Request $request, int $id): Response
+    {
+        try {
+            $row = NewsWrite::update($id, $this->payload($request));
+        } catch (InvalidArgumentException $e) {
+            return Response::error($e->getMessage(), 400);
+        }
+        if ($row === null) {
+            return Response::error('news not found: ' . $id, 404);
+        }
+
+        return Response::json(['news' => $row]);
+    }
+
+    /**
+     * DELETE /api/cms/news/{id}：删除；重复删除 404。
+     */
+    public function destroy(Request $request, int $id): Response
+    {
+        if (!NewsWrite::delete($id)) {
+            return Response::error('news not found: ' . $id, 404);
+        }
+
+        return Response::json(['deleted' => true, 'id' => $id]);
+    }
+
+    /**
+     * 请求体：JSON（`{"title":...}`）或普通表单都支持。
+     *
+     * 只认对象/表单，数组或标量直接拒——后面一律按「字段名 => 值」处理。
+     *
+     * @return array<string, mixed>
+     */
+    private function payload(Request $request): array
+    {
+        $raw = trim($request->rawBody);
+        if ($raw !== '' && str_starts_with($raw, '{')) {
+            $decoded = json_decode($raw, true);
+            if (!is_array($decoded)) {
+                throw new InvalidArgumentException('请求体不是合法 JSON 对象');
+            }
+
+            /** @var array<string, mixed> $decoded */
+            return $decoded;
+        }
+
+        /** @var array<string, mixed> $post */
+        $post = $request->post;
+
+        return $post;
     }
 }

@@ -110,6 +110,9 @@ docker run --rm tinywan/typephp-builder:alpine doctor
 | `GET /api/cms/news?cate=&keyword=&isShow=&platform=&lang=&page=&pageSize=&sortBy=&sortDir=` | 后台新闻列表（B8）：筛选 + 关键字（`title OR short_title` 带括号）+ 排序白名单 + 列裁剪 | mysql80 | `{"table":"typephp_cms.news","sortable":[...],"page":{"total":6,"pages":3,"items":[{"title":...,"create_at":...}]}}`；`sortBy=evil` → 400 |
 | `GET /api/cms/news/{id}` | 新闻详情（B8）：整行 + `cate` 摊平；不存在 → 404 | mysql80 | `{"news":{"id":1,"content":"<p>…</p>","cate":{"name":"公司动态"}}}` |
 | `GET /api/cms/cate/tree` | 分类树（B8）：`parent_id` 自引用递归，每节点带 `children` | mysql80 | `{"tree":[{"id":1,"name":"集团新闻","children":[{"id":6,"name":"公司动态","children":[]}]}]}` |
+| `POST /api/cms/news` | 新增（B9）：JSON 或表单体；校验必填 / 长度 / 分类存在 / 枚举 / 时间格式 | mysql80 | `201` + `{"news":{"id":46,"title":...,"count":0,"platform":"PC"}}`；`title` 超 100 字 → 400 |
+| `PUT /api/cms/news/{id}` | 编辑（B9）：只更新传入字段，未传字段保持不变 | mysql80 | `{"news":{"title":"…改","update_at":"…"}}`；未知字段 → 400；不存在 → 404 |
+| `DELETE /api/cms/news/{id}` | 删除（B9）：幂等语义——重复删除 404 | mysql80 | `{"deleted":true,"id":46}` |
 
 ```bash
 curl http://localhost:8080/api/test/random   # 随机数
@@ -889,6 +892,43 @@ GET /api/cms/news/999999        -> 404
 GET /api/cms/cate/tree          -> {"tree":[{"name":"集团新闻","children":[{"name":"公司动态"},{"name":"荣誉资质"}]},...]}
 ```
 
+## CMS 写操作（B9）
+
+`POST /api/cms/news`、`PUT /api/cms/news/{id}`、`DELETE /api/cms/news/{id}`，校验集中在
+`app/Service/Cms/NewsWrite.php`，控制器只负责把 `InvalidArgumentException` 转成 **400**。
+
+**为什么要在服务层再校验一遍**（模型层其实已经会抛）
+
+| 场景 | 不校验会怎样 | 这里的处理 |
+|---|---|---|
+| 客户端塞了不存在的字段（拼错 / 老版本字段） | `Model::create()` 抛 `1054 Unknown column 'xxx'`，HTTP 变 500，排查得翻 SQL 日志 | 白名单 `EDITABLE`，直接 `未知字段：xxx` → 400 |
+| `title` 写 101 个汉字 | MySQL 严格模式报 `Data too long`，同样 500 | 按 `mb_strlen`（字符，不是字节）判 → 400 |
+| `news_cate_id` 指向不存在的分类 | 这套 CMS 的 dump **没有外键**，库里照单全收，前台出现孤儿文章 | 先查一次 `news_cate` → 不存在就 400 |
+| `is_show` 传 30 / `sort` 传 999 | `tinyint` 会静默截断成 0 或 127，语义错得无声无息 | 枚举 / 区间校验 → 400 |
+| `start_time` 传 `2026/01/01` | `datetime` 列在严格模式下 500 | 正则卡 `YYYY-MM-DD HH:MM:SS`；空串 → `NULL` |
+
+**写接口的响应必须是库里真实的那一行**
+
+`Model::create()` 返回的是「模型对象 + 回填主键」，没写进去的列只有 PHP 默认值，而库里可能是 DDL 默认值
+（`count int unsigned DEFAULT 0`、`create_at/update_at DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP`）。
+第一版直接把它当响应，`create` 返回 `count: null`，而下一次 `GET` 是 `count: 0`——客户端对不上。
+现在 `create()` 落库后 `find()` 回读一次再返回；编辑同理（`update_at` 由 MySQL `ON UPDATE` 刷新）。
+
+**幂等语义**：删两次第二次返回 **404** 而不是「成功」；改不存在的 id 也是 404，客户端不会把「什么都没改」
+当成成功。
+
+**二进制内实测**
+
+```text
+POST /api/cms/news  {"title":"B9 校验稿","news_cate_id":6}
+-> 201 {"id":46,...,"count":0,"admin_id":0,"platform":"PC","create_at":"2026-12-01 17:56:48"}
+   DB: 46  0  0  2026-12-01 17:56:48  2026-12-01 17:56:48   （响应与库一致）
+PUT  /api/cms/news/46 {"title":"B9 校验稿 v2"} -> update_at 由 17:56:48 变 17:56:51
+POST {"title":"x","news_cate_id":999999} -> 400 {"message":"news_cate_id 指向的分类不存在：999999"}
+POST title=101 个「长」                    -> 400 {"message":"title 超过 100 个字符"}
+DELETE /46 -> 200；再删一次 -> 404
+```
+
 ## 路线图（对应总体规划）
 
 - [x] 骨架：目录 / vendor/typephp-skeleton-core 组件化 / 配置类 / 路由 / Docker 双构建路径
@@ -913,12 +953,16 @@ GET /api/cms/cate/tree          -> {"tree":[{"name":"集团新闻","children":[{
 - [x] B6 schema 包（`SchemaReader` + `ServerVersion`：库/表/列/索引/引擎，5.7 / 8.0 / 8.4 / 9.x 能力位裁剪字段）
 - [x] B7 真实 CMS 库（`typephp_cms` 24 表、7 个跨库模型、`Model::$database`、菜单树、模型↔表结构一致性用例）
 - [x] B8 CMS 只读接口（`/api/cms/news` 筛选排序、`/api/cms/news/{id}` 详情、`/api/cms/cate/tree` 树；`Builder::whereAnyLike`）
+- [x] B9 CMS 写操作（新增 / 编辑 / 删除 + 白名单校验 + 回读真实行；`NewsWrite`）
+- [ ] T1 **TypePHP IDE Helper**（用户要求排到最后）：为框架类生成 `.phpstorm.meta.php` + 模型属性 docblock，
+      让 IDE 认识 `Config\*` 常量、`Model` 的动态列、`Response::json()` 返回类型；详见
+      `docs/TypephpSkeleton框架基础建设.md` §11
 - [ ] M1 连接与导航 → M8 安全收尾（详见 `docs/TypephpSkeleton项目规划.md`）
 
 ## 验收基线
 
 1. `php tests/run.php` 全 PASS（13 项，断言逻辑在 `support/SelfCheck.php`，与 `tests/SelfCheckTest.php` 共用同一份）
-2. `php vendor/bin/phpunit` 全绿（contracts + database + orm + schema + http + server + route + kernel + log + config + cors 共 314 用例（含 SelfCheckTest / AotCompatTest / CmsModelTest / CmsNewsQueryTest）；连不到 MySQL 时 database / schema / CmsModel / CmsNewsQuery 集成用例自动 skip）
+2. `php vendor/bin/phpunit` 全绿（contracts + database + orm + schema + http + server + route + kernel + log + config + cors 共 326 用例（含 SelfCheckTest / AotCompatTest / CmsModelTest / CmsNewsQueryTest / CmsNewsWriteTest）；连不到 MySQL 时 database / schema / Cms* 集成用例自动 skip）
 3. `php vendor/bin/php-cs-fixer fix --dry-run` 零差异
 4. `docker compose build app` 编译零报错、容器可启动
 5. `curl http://localhost:8080/` 返回 TypePhpSkeleton JSON
@@ -928,3 +972,4 @@ GET /api/cms/cate/tree          -> {"tree":[{"name":"集团新闻","children":[{
 9. `curl http://localhost:8080/api/server/table/typephp_test/admin` 返回 5 列 + 2 索引，`info.engine=InnoDB`、`info.auto_increment>0`（B6）
 10. `curl "http://localhost:8080/api/test/cms?page=1&pageSize=5"` 返回 `table=typephp_cms.news`、`page.total=24`、`first_news_cate.name` 非空、`permission_roots=3`（B7）
 11. `curl "http://localhost:8080/api/cms/news?cate=6&sortBy=create_at&sortDir=desc"` 返回只含 `news_cate_id=6`；`sortBy=evil` → 400；`/api/cms/news/999999` → 404（B8）
+12. `POST /api/cms/news` 建一条 → 201 且响应里的 `count/admin_id/create_at` 与 `SELECT` 结果一致；`PUT` 只改传入字段；`DELETE` 两次依次 200 / 404（B9）

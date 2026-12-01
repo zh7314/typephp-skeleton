@@ -175,6 +175,9 @@ contracts（值对象 + 接口，不依赖任何包）
 | B7 ✅ | 全仓 | 真实 CMS 库接入：`.doubao/make-cms-init.php` 从 `docs/sql_bak/web_20261031_0205.sql` 生成 `docker/mysql80-init/02_cms.sql`（库 `typephp_cms`，24 表，utf8mb4_general_ci，不建外键），`app/Model/Cms/` 7 个模型 + `Model::$database` 跨库 | init SQL + `app/Model/Cms/*` + `tests/CmsModelTest.php` | SQL 不建外键；可空列必须声明成 `?T` | `/api/test/cms` 返回 total=24 + 分类名非空；模型属性集合 = 表列集合（7 张表逐张断言） | B4 |
 | B8 ✅ | 全仓 | CMS 后台只读接口：`/api/cms/news`（筛选 / 关键字 / 白名单排序 / 列裁剪）、`/api/cms/news/{id}`、`/api/cms/cate/tree`；`Builder` 新增 `whereAnyLike()`（分组 + 通配符转义）；查询编排收敛到 `app/Service/Cms/NewsQuery.php` | `app/Service/Cms/NewsQuery.php`、`app/Controller/Cms/NewsController.php`、`tests/CmsNewsQueryTest.php` | 排序字段是标识符位，参数绑定保护不到，必须白名单 | `cate + keyword` 不越界、`keyword=%` 命中 0 条、`sortBy=evil` → 400 | B7 |
 
+| B9 ✅ | 全仓 | CMS 写操作：`POST /api/cms/news`、`PUT /api/cms/news/{id}`、`DELETE /api/cms/news/{id}`；校验收敛到 `app/Service/Cms/NewsWrite.php`（字段白名单 / 字符长度 / 分类存在 / 枚举区间 / 时间格式）；写后回读真实行 | `app/Service/Cms/NewsWrite.php`、`app/Controller/Cms/NewsController.php`、`tests/CmsNewsWriteTest.php` | 库里没有外键，孤儿分类只能应用层挡；`create()` 返回值不是库里那一行 | 101 字标题 / 坏分类 / 未知字段一律 400；删两次 200 → 404 | B8 |
+| T1 ⏳（最后做） | 工具 | TypePHP IDE Helper：生成 `.phpstorm.meta.php` 与模型属性 docblock，让 IDE 认识 `Config\*` 常量、`Model` 动态列、`Response::json()` 返回类型 | `tools/ide-helper/*` + `.phpstorm.meta.php` | 生成物进仓库但不参与编译；不改变运行时行为 | `php tools/ide-helper/generate.php` 可重复执行；IDE 不再对 `Config\Server::PORT`、`$news->title` 报未定义 | —— |
+
 ### 阶段 C：配套组件（约 1.5 周）
 
 | # | 包 | 任务 | 交付物 | 关键约束 | 验收 | 依赖 |
@@ -374,6 +377,7 @@ F1 登录 → F2 鉴权 → F3 日志 → F4 三域 → F5 分类树 → F6–F1
 |---|---|---|
 | A0 工程基线 | 根 `composer.json` 加 `require-dev`（PHPUnit 11.5 / php-cs-fixer 3.x）、`version: 1.0.0` 与 `^1.0` 约束；`.php-cs-fixer.dist.php`（@PSR12 + `declare_strict_types`）；`phpunit.xml`（suites: app / contracts / database） | `composer dump-autoload -o --strict-psr` 零告警；`php-cs-fixer --dry-run` 零差异 |
 | A1 contracts 依赖倒置 | `Request`/`Response` 下沉 contracts；`MiddlewareInterface::process(Request, callable): Response`；新增 `SessionHandlerInterface`、`LoggerInterface`(PSR-3)、`CacheInterface`、`EventDispatcherInterface`、`EventListenerInterface` | contracts 19 用例（含反射锁方法集的 `ContractsTest`） |
+| B9 CMS 写操作 | `app/Service/Cms/NewsWrite.php`（白名单 + 长度按字符 + 分类存在 + 枚举区间 + 时间格式 + 写后回读）；`NewsController` 增 `store/update/destroy` + `payload()`（JSON / 表单双支持）；3 条写路由 | 全仓 326 用例 / 1351 断言 / 2 跳过（CmsNewsWriteTest 12 条）；自检 13 checks；AOT 编译 96 文件；二进制实测 201/200/404 + 400 文案（详见 §10.20） |
 | B8 CMS 只读接口 | `Builder::whereAnyLike()`（分组括号 + `% _ \` 转义）；`app/Service/Cms/NewsQuery.php`（排序白名单、筛选、列裁剪、详情 + 关联）；`app/Controller/Cms/NewsController.php` + 3 条 `/api/cms/*` 路由；`NewsCate::tree()` | 全仓 314 用例 / 1321 断言 / 2 跳过（CmsNewsQueryTest 10 条）；自检 13 checks；AOT 编译 94 文件；二进制实测 `cate=6` total=6、`sortBy=evil` 400、`/999999` 404、分类树 2 层（详见 §10.19） |
 | B7 真实 CMS 库 | `.doubao/make-cms-init.php` 从 `docs/sql_bak/web_20261031_0205.sql` 生成 `docker/mysql80-init/02_cms.sql`（库 `typephp_cms`、24 表、`general_ci`、跳过 >60KB 的单条 INSERT）；`Model` 新增 `$database` + `qualify()` 三级回落；`app/Model/Cms/` 七个模型（含 `menuTree()`、`cate()`、`newsList()`）；新增 `/api/test/cms` | 全仓 304 用例 / 1279 断言 / 2 跳过（CmsModelTest 12 条，7 张表逐张断言「模型属性 = 表列」）；自检 13 checks；AOT 编译 91 文件；`/api/test/cms` 实测 total=24、分类名非空、`permission_roots=3`（详见 §10.18） |
 | B6 schema 包 | 新包 `schema`：`ServerVersion`（版本解析 + 4 个能力位）、`SchemaReader`（库/表/表概要/列/索引/引擎 + 字段裁剪 + 出参归一化 + 索引聚合）；**删除** `database/src/MetadataService.php`；`StatusController` 的 `databases()` 改用 `SchemaReader`，新增 `/api/server/tables`、`/api/server/table/{db}/{table}`；`config/Database.php` 加 `mysql90` profile、compose 加注释态 `mysql90` | schema 32 用例 / 138 断言（25 纯函数 + 7 集成）；全仓 292 用例 / 1245 断言；自检 13 checks；AOT 编译 86 文件；二进制实测 `/api/server/table/typephp_test/admin` = 5 列 + 2 索引，`no_such_table` 404（详见 §10.17） |
@@ -1123,3 +1127,73 @@ SQL 结构一律由 `Builder` 产出，控制器与服务里**没有一行手写
 | 接口 | 列表 `cate=6&sortBy=create_at&sortDir=desc` → total=6、pages=3、首条 `2026-10-29`；详情 `/1` 带 `cate.name=公司动态`；`sortBy=evil` → 400；`/999999` → 404；分类树 2 层（集团新闻 → 公司动态 / 荣誉资质） |
 
 **下一步**：B9（写操作：新增 / 编辑 / 删除 + 表单校验，`create()/updateById()` 的未知列抛错正好当校验闸）。
+
+---
+
+### 10.20 B9 CMS 写操作（已完成）
+
+**三条写路由**
+
+| 路由 | 语义 | 状态码 |
+|---|---|---|
+| `POST /api/cms/news` | 新增（JSON 或表单体） | 201 + 整行；校验失败 400 |
+| `PUT /api/cms/news/{id}` | 编辑，只动传入字段 | 200 + 整行；不存在 404；未知字段 400 |
+| `DELETE /api/cms/news/{id}` | 删除 | 200；已不存在 404（幂等语义） |
+
+**为什么要「模型层已经会抛」还要服务层再校验一遍**
+
+| 场景 | 只靠模型会怎样 | 服务层处理 |
+|---|---|---|
+| 客户端多塞一个字段（拼错 / 老版本） | `1054 Unknown column` → HTTP 500，查错要翻 SQL 日志 | `EDITABLE` 白名单 → `未知字段：xxx` → 400 |
+| `title` 写 101 个汉字 | 严格模式 `Data too long` → 500 | `mb_strlen` 按**字符**判（100 汉字是 100，不是 300 字节）→ 400 |
+| `news_cate_id` 指向不存在的分类 | dump **没建外键**，库照收，前台出现孤儿文章 | 先查 `news_cate` → 400 |
+| `is_show=30` / `sort=999` | `tinyint` 静默截断，语义错得无声 | 枚举 `{10,20}`、区间 `0–255` → 400 |
+| `start_time=2026/01/01` | `datetime` 严格模式 500 | 正则 `YYYY-MM-DD HH:MM:SS`；空串 → `NULL` |
+
+**踩到的坑：写接口的响应不是「库里那一行」**
+
+`Model::create()` 返回「模型对象 + 回填主键」：没写进去的列是 PHP 默认值（`count = null`），
+而库里是 DDL 默认值（`count int unsigned DEFAULT 0`，且 `create_at/update_at` 有
+`DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP`）。第一版直接把返回值当响应，
+`POST` 回 `count: null`、下一次 `GET` 回 `count: 0`，客户端对不上。
+处理：落库后 `find()` 回读再返回；编辑同样回读（顺便让 `update_at` 反映 MySQL 的 `ON UPDATE`）。
+实测 `update_at` 从 `17:56:48` 变 `17:56:51`。
+
+**用例（`tests/CmsNewsWriteTest.php`，12 条 / 30 断言）**
+
+新增默认值（`platform=PC`、`lang=zh-CN`、`count=0`、`start_time=NULL`）、title 必填 / 超长、
+未知字段、坏分类、`is_show=30`、坏时间格式、编辑只动传入字段、`start_time` 空串清成 NULL、
+编辑不存在 id 返回 null、空更新抛错、删除后详情取不到且重复删除返回 false。
+
+每条用例自造数据（标题前缀 `B9 测试`），`setUp/tearDown` 双向清理——共享库不能指望「跑之前是干净的」。
+
+**门禁实测**
+
+| 门禁 | 结果 |
+|---|---|
+| 单测 | 326 用例 / 1351 断言 / 2 跳过（新增 CmsNewsWriteTest 12 条） |
+| 自检 | 13 checks, 0 failed |
+| 风格 | 160 文件零差异 |
+| AOT 编译 | 96 文件，`Build successful` |
+| 镜像 | `RestartCount` 0 |
+| 接口 | `POST` 201（响应与 `SELECT` 一致：`count=0 / admin_id=0 / create_at`）；`PUT` 改 `update_at`；坏分类与 101 字标题 → 400 + 中文文案；`DELETE` 200 → 再删 404 |
+
+**任务顺序约定**：用户要求把 **T1（TypePHP IDE Helper）放到最后**（见 §11）。因此 B9 之后继续走
+C 阶段（缓存 / 队列 / 事件等运行时组件），T1 在全部运行时任务收尾后再做——纯开发体验工具，
+等框架 API 稳定再做，避免生成物反复过期。
+
+---
+
+## 11 后续任务
+
+| # | 任务 | 为什么排最后 | 交付物 | 验收 |
+|---|---|---|---|---|
+| T1 | **TypePHP IDE Helper** | 纯开发体验工具，不影响运行时与门禁；等框架 API 稳定（C 阶段收尾）再做，避免生成物反复过期 | `tools/ide-helper/generate.php` + `.phpstorm.meta.php` + 模型属性 docblock 生成器 | 可重复执行；IDE 不再对 `Config\Server::PORT`、`Config\Database::DEFAULTS`、`$news->title`、`Response::json()` 返回值报未定义；生成物纳入 git 且不进 `project.yml` sources |
+
+T1 的已知难点（先记下来，做的时候少踩一遍）：
+
+1. **配置类是常量不是数组**：`Config\*::XXX` 是类常量，`.phpstorm.meta.php` 的 `expectedArguments` 只能覆盖数组键。
+2. **模型属性是动态数据的载体**：`Model::$database` + `toRow()` 决定列集合，docblock 得由脚本按
+   `SchemaReader::listColumns()` 生成（正好复用 B6 的能力，`@property` 直接从 `information_schema` 抄）。
+3. **生成物不能进编译**：`project.yml` 的 `sources` 只含 `vendor/typephp-skeleton-core`、`support`、`config`、`app`、`main.php`，
+   `.phpstorm.meta.php` 放仓库根即可。

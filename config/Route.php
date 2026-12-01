@@ -56,5 +56,10 @@ final class Route
         $routes->get('/api/cms/news', [NewsController::class, 'index']);
         $routes->get('/api/cms/news/{id:\d+}', [NewsController::class, 'show']);
         $routes->get('/api/cms/cate/tree', [NewsController::class, 'cates']);
+
+        // B9 写操作：新增 / 编辑 / 删除（校验在 NewsWrite，未知字段与超长一律 400）
+        $routes->post('/api/cms/news', [NewsController::class, 'store']);
+        $routes->put('/api/cms/news/{id:\d+}', [NewsController::class, 'update']);
+        $routes->delete('/api/cms/news/{id:\d+}', [NewsController::class, 'destroy']);
     }
 }
