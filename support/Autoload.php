@@ -22,6 +22,7 @@ final class Autoload
         'TypePhpSkeleton\\Kernel\\' => 'vendor/typephp-skeleton-core/kernel/src/',
         'TypePhpSkeleton\\Route\\' => 'vendor/typephp-skeleton-core/route/src/',
         'TypePhpSkeleton\\Database\\' => 'vendor/typephp-skeleton-core/database/src/',
+        'TypePhpSkeleton\\Schema\\' => 'vendor/typephp-skeleton-core/schema/src/',
         'TypePhpSkeleton\\Contracts\\' => 'vendor/typephp-skeleton-core/contracts/src/',
         'TypePhpSkeleton\\Log\\' => 'vendor/typephp-skeleton-core/log/src/',
         'TypePhpSkeleton\\Config\\' => 'vendor/typephp-skeleton-core/config/src/',

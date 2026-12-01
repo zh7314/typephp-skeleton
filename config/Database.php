@@ -6,7 +6,11 @@ namespace Config;
 
 /**
  * 目标 MySQL 服务器 profile（对应 phpMyAdmin 多服务器 config）。
- * 字符集统一 utf8mb4 + utf8mb4_general_ci（兼容 MySQL 5.7/8.0 双代实例）。
+ * 字符集统一 utf8mb4 + utf8mb4_general_ci（兼容 MySQL 5.7/8.0/8.4/9.x 四代实例）。
+ *
+ * 关于 9.x：元数据视图（`information_schema`）与 8.0 同构，差异在**连接**层——
+ * 9.0 彻底移除了 `mysql_native_password`，老账号/老客户端会 `Plugin 'mysql_native_password' is not loaded`。
+ * 因此 9.x 用 `caching_sha2_password`（PDO 8.4 客户端默认支持），比 profile 更重要的是下面这两条。
  */
 final class Database
 {
@@ -24,6 +28,17 @@ final class Database
         2 => [
             'name' => 'Local MySQL 5.7',
             'host' => 'mysql57',
+            'port' => 3306,
+            'user' => 'root',
+            'password' => 'root',
+            'charset' => 'utf8mb4',
+            'collation' => 'utf8mb4_general_ci',
+        ],
+        // MySQL 9.x：docker-compose.yml 里同名服务为注释态（镜像需自行拉取）。
+        // 9.0 起 mysql_native_password 被移除，账号必须是 caching_sha2_password，否则连不上。
+        3 => [
+            'name' => 'Local MySQL 9.x',
+            'host' => 'mysql90',
             'port' => 3306,
             'user' => 'root',
             'password' => 'root',

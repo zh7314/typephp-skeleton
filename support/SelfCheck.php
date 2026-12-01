@@ -44,7 +44,7 @@ final class SelfCheck
 
         // 4. 配置可读（经 Repository，覆盖测试会单独保证与常量一致）
         $servers = \TypePhpSkeleton\Config\Repository::get('database.servers', []);
-        $check('config database.servers has 2 profiles', is_array($servers) && count($servers) === 2, 'count=' . count((array) $servers));
+        $check('config database.servers has >=3 profiles', is_array($servers) && count($servers) >= 3, 'count=' . count((array) $servers));
         $check(
             'collation is utf8mb4_general_ci',
             ($servers[1]['collation'] ?? '') === 'utf8mb4_general_ci',

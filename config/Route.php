@@ -29,6 +29,9 @@ final class Route
         $routes->get('/api/server/databases', [StatusController::class, 'databases']);
         // A9 示例接口：路径参数 {id} → 控制器形参 int $id（数据来自 Repository 的 database.servers）
         $routes->get('/api/server/database/{id:\d+}', [StatusController::class, 'database']);
+        // B6 schema 包验收接口：表列表与单表详情（列 + 索引，版本能力感知）
+        $routes->get('/api/server/tables', [StatusController::class, 'tables']);
+        $routes->get('/api/server/table/{db:\w+}/{table:\w+}', [StatusController::class, 'table']);
 
         $routes->get('/api/test/random', [TestController::class, 'random']);
         $routes->get('/api/test/admin', [TestController::class, 'admin']);

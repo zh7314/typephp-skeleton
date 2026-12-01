@@ -2,7 +2,7 @@
   "name": "typephp-skeleton-core/database",
   "version": "1.0.0",
   "type": "library",
-  "description": "TypePhpSkeleton database layer: PDO connection + information_schema metadata service",
+  "description": "TypePhpSkeleton database layer: PDO connection factory + pool + query logging",
   "license": "GPL-3.0-or-later",
   "require": {
     "php": ">=8.4",

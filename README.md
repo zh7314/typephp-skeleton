@@ -29,7 +29,8 @@ typephp-skeleton/              # 仓库根（编译产物同名）
 ├── vendor/typephp-skeleton-core/                      # ⚠️ vendor→vendor/typephp-skeleton-core：第一方组件库（原 vendor 位置）
 │   ├── kernel/               #   HTTP 内核：Kernel/Router（Request/Response 已下沉 contracts）
 │   ├── http/                 #   Swoole 请求适配 / 响应写出 / MimeTypes / UploadedFile
-│   ├── database/             #   连接池 + PDO 门面 + information_schema 元数据服务
+│   ├── database/             #   连接池 + PDO 门面 + SQL 日志/慢查询
+│   ├── schema/               #   information_schema 读取器（版本能力感知：5.7 / 8.0 / 8.4 / 9.x）
 │   └── contracts/            #   接口契约（MiddlewareInterface / UploadedFileInterface 等）
 │   （每个 vendor/typephp-skeleton-core/* 自带 composer.json，可独立发布成 Composer 包；根 composer.json
 │     以 path repository 引用，随时可拆包发版，发布后换回正常 vendor 依赖）
@@ -103,6 +104,8 @@ docker run --rm tinywan/typephp-builder:alpine doctor
 | `GET /api/server/database/{id:\d+}` | 路径参数 → 形参 `int $id` → Repository 取 server profile（不含 password） | 无 | `{"id":2,"id_type":"integer","server":{...},"default":false}`；不存在 → 404 |
 | `GET /api/test/model?pageSize=3` | 模型分页（B4）：`App\Model\Admin::paginate()`，走 LSB → Builder → 连接池 → MySQL | mysql80 | `{"orm":"Model::paginate","table":"typephp_test.admin","page":{"page":1,"pageSize":3,"total":16,"pages":6,"items":[...]}}` |
 | `GET /api/test/aot` | AOT 兼容探针（12 项必要 + 4 项快照）：同一段代码编进二进制后执行，专抓「Zend 通过 / AOT 走样」 | 无 | `{"summary":{"ok":true,"required":12,"required_failed":0,...}}` |
+| `GET /api/server/tables?db=typephp_test` | 表列表（B6）：引擎 / 行数估算 / 排序规则 / 注释，行数已归一化成 int | mysql80 | `{"database":"typephp_test","tables":[{"name":"admin","engine":"InnoDB","rows":16,...}]}` |
+| `GET /api/server/table/{db}/{table}` | 单表详情（B6）：概要 + 列 + 索引（按名聚合，函数索引渲染成 `((expr))`，5.7 的 `visible` 为 null） | mysql80 | `{"info":{"engine":"InnoDB","auto_increment":91},"columns":[5 列],"indexes":[2 个]}`；表不存在 → 404 |
 
 ```bash
 curl http://localhost:8080/api/test/random   # 随机数
@@ -751,6 +754,54 @@ $users[1]->relation('group');                               // 读预加载结�
 分级与逐条理由见 `docs/AOT兼容性检查清单.md`；**原件（同一份 `AotCompat::run()`）在 PHPUnit 里也跑一遍**，
 所以「探针写错」和「二进制走样」是两种不同的红。
 
+## Schema 与多版本兼容（B6）
+
+`vendor/typephp-skeleton-core/schema` 取代了原来 `database` 包里的 `MetadataService`（已删除），
+提供 `SchemaReader` + `ServerVersion`：库 / 表 / 列 / 索引 / 引擎 五类元数据，外加版本能力判断。
+
+**为什么要版本能力位**：`information_schema` 的**列集合**随版本变化，SELECT 里多写一个列就是 `1054 Unknown column`。
+
+| 能力 | 起始版本 | 影响的列 | 判错后果 |
+|---|---|---|---|
+| 索引可见性 | MySQL 8.0 | `STATISTICS.IS_VISIBLE` | 5.7 上整个索引列表 500 |
+| 函数索引表达式 | MySQL 8.0.13 | `STATISTICS.EXPRESSION`（此时 `COLUMN_NAME` 为 NULL） | 函数索引渲染成空列名 |
+| 空间列参考系 | MySQL 8.0.13 | `COLUMNS.SRS_ID` | 5.7 / 8.0.12 上列表页 500 |
+| CHECK 约束 | MySQL 8.0.16 | `CHECK_CONSTRAINTS` 是否有内容 | 5.7 上显示「有约束」但查不到 |
+
+字段列表由 `SchemaReader::indexColumnsSql()/columnFieldsSql()` 按能力拼，**不是**靠 try/catch 兜。
+MariaDB 一律按「不支持」处理（10.x 起已与 MySQL 分叉，没有 `IS_VISIBLE`）。
+
+**出参归一化**：PDO 把什么都取成字符串（`TABLE_ROWS = "16"`），这里统一成 int / bool / null，
+5.7 / 8.0 / 9.x 的 JSON 长得一样，前端不用为版本写分支。`STATISTICS` 的「一列一行」也在
+`groupIndexes()` 里聚成「一个索引一条」，复合索引按 `SEQ_IN_INDEX` 排序，前缀索引渲染 `username(8)`，
+函数索引渲染 `((lower(\`role\`)))`。
+
+**MySQL 9.x**：元数据视图与 8.x **同构**，9.x 直接复用 8.x 的能力位；真正的坑在**连接**层——
+9.0 彻底移除了 `mysql_native_password`：
+
+```text
+# 错：9.0 里没有这个变量，容器起不来
+--default-authentication-plugin=mysql_native_password
+# 报错形如：Plugin 'mysql_native_password' is not loaded
+```
+
+因此 `docker-compose.yml` 的 `mysql90` 段（注释态）不写该参数，账号默认走 `caching_sha2_password`，
+客户端需要 PDO 7.4+（本项目 8.4 满足）。`config/Database.php` 已加 `3 => mysql90` profile。
+
+**二进制内实测（MySQL 8.0.46）**
+
+```json
+{"version":{"raw":"8.0.46","family":"8.0","maria_db":false},
+ "capabilities":{"index_visibility":true,"functional_index":true,"column_srs_id":true,"check_constraints":true},
+ "databases":5}
+{"database":"typephp_test","table":"admin","info":{"engine":"InnoDB","rows":16,"auto_increment":91,"collation":"utf8mb4_general_ci"}}
+{"columns":["id","username","display_name","role","created_at"],
+ "indexes":[{"name":"PRIMARY","unique":true,"visible":true,"columns":[{"display":"id"}]},
+            {"name":"uk_admin_username","unique":true,"visible":true,"columns":[{"display":"username"}]}]}
+```
+
+表不存在时 `/api/server/table/typephp_test/nope` → **404**（不是 200 + 空数组，后者会被 UI 当成「表存在但没有列」）。
+
 ## 路线图（对应总体规划）
 
 - [x] 骨架：目录 / vendor/typephp-skeleton-core 组件化 / 配置类 / 路由 / Docker 双构建路径
@@ -772,15 +823,17 @@ $users[1]->relation('group');                               // 读预加载结�
 - [x] B2 SQL 日志与慢查询（`QueryLogger` + `DB::select/execute`，阈值与全量开关走 Repository，敏感绑定打码）
 - [x] B1 连接池（`ConnectionFactory` / `ConnectionPool` / `DB`），修复 PDO 并发崩溃
 - [x] B5.5 AOT 兼容加固（12 项必要探针 + 修掉 `func_num_args` / 整除上取整 / 属性符号冲突三个静默坑）
+- [x] B6 schema 包（`SchemaReader` + `ServerVersion`：库/表/列/索引/引擎，5.7 / 8.0 / 8.4 / 9.x 能力位裁剪字段）
 - [ ] M1 连接与导航 → M8 安全收尾（详见 `docs/TypephpSkeleton项目规划.md`）
 
 ## 验收基线
 
 1. `php tests/run.php` 全 PASS（13 项，断言逻辑在 `support/SelfCheck.php`，与 `tests/SelfCheckTest.php` 共用同一份）
-2. `php vendor/bin/phpunit` 全绿（contracts + database + orm + http + server + route + kernel + log + config + cors 共 260 用例（含 SelfCheckTest / AotCompatTest）；连不到 MySQL 时 database 集成用例自动 skip）
+2. `php vendor/bin/phpunit` 全绿（contracts + database + orm + schema + http + server + route + kernel + log + config + cors 共 292 用例（含 SelfCheckTest / AotCompatTest）；连不到 MySQL 时 database / schema 集成用例自动 skip）
 3. `php vendor/bin/php-cs-fixer fix --dry-run` 零差异
 4. `docker compose build app` 编译零报错、容器可启动
 5. `curl http://localhost:8080/` 返回 TypePhpSkeleton JSON
 6. `curl http://localhost:8080/api/server/databases` 能列出 mysql80 实例的库列表
 7. `/api/test/admin` 在并发 100 下压测零失败，容器 `RestartCount` 保持 0
 8. `curl http://localhost:8080/api/test/aot` 的 `summary.required_failed` 为 0（必要项全绿，快照类允许与 Zend 不同）
+9. `curl http://localhost:8080/api/server/table/typephp_test/admin` 返回 5 列 + 2 索引，`info.engine=InnoDB`、`info.auto_increment>0`（B6）

@@ -105,6 +105,29 @@ services:
   #   volumes:
   #     - mysql57-data:/var/lib/mysql
 
+  # mysql90（MySQL 9.x 联调，需要时取消注释；app 的 depends_on 同步加回 mysql90）：
+  #
+  #   ⚠️ 9.0 起 mysql_native_password 插件被**移除**，不能再写 `--default-authentication-plugin`，
+  #      否则容器直接启动失败（unknown variable）。账号默认就是 caching_sha2_password，
+  #      客户端需 PDO 7.4+/8.x（本项目 8.4 CLI 满足）。老版本客户端会报
+  #      "Plugin 'mysql_native_password' is not loaded" 或 "Authentication plugin 'caching_sha2_password' cannot be loaded"。
+  #   ⚠️ 镜像需自行拉取（mysql:9.0 / mysql:9），本机镜像加速节点对该 tag 会 403。
+  # mysql90:
+  #   image: mysql:9.0
+  #   container_name: typephp-skeleton-mysql90
+  #   environment:
+  #     MYSQL_ROOT_PASSWORD: root
+  #     TZ: Asia/Shanghai
+  #   command:
+  #     - --character-set-server=utf8mb4
+  #     - --collation-server=utf8mb4_general_ci
+  #   ports:
+  #     - "33069:3306"
+  #   volumes:
+  #     - mysql90-data:/var/lib/mysql
+  #     - ./docker/mysql80-init:/docker-entrypoint-initdb.d:ro
+
 volumes:
   mysql80-data:
   # mysql57-data:
+  # mysql90-data:

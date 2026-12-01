@@ -4,7 +4,7 @@
         "Read more about it at https://getcomposer.org/doc/01-basic-usage.md#installing-dependencies",
         "This file is @generated automatically"
     ],
-    "content-hash": "5b925e58bb3e1606566ef8418a1acf95",
+    "content-hash": "c3b6edf99575469d2e997c9fa8de6bf3",
     "packages": [
         {
             "name": "typephp-skeleton-core/config",
@@ -252,6 +252,34 @@
                 "GPL-3.0-or-later"
             ],
             "description": "TypePhpSkeleton router: route collector, compiled patterns, dispatcher, URL generator",
+            "transport-options": {
+                "symlink": false,
+                "relative": true
+            }
+        },
+        {
+            "name": "typephp-skeleton-core/schema",
+            "version": "1.0.0",
+            "dist": {
+                "type": "path",
+                "url": "vendor/typephp-skeleton-core/schema",
+                "reference": "c56e039c25dd137f0588b5b30391999d909af8e7"
+            },
+            "require": {
+                "ext-pdo_mysql": "*",
+                "php": ">=8.4",
+                "typephp-skeleton-core/database": "^1.0"
+            },
+            "type": "library",
+            "autoload": {
+                "psr-4": {
+                    "TypePhpSkeleton\\Schema\\": "src/"
+                }
+            },
+            "license": [
+                "GPL-3.0-or-later"
+            ],
+            "description": "TypePhpSkeleton schema layer: version-aware information_schema reader (MySQL 5.7 / 8.0 / 8.4 / 9.x)",
             "transport-options": {
                 "symlink": false,
                 "relative": true

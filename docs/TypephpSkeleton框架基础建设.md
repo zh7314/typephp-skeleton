@@ -170,7 +170,8 @@ contracts（值对象 + 接口，不依赖任何包）
 | B4 ✅ | orm | `Model` 基类：静态 `query()/find/findOrFail/first/all/paginate/create/updateById/deleteById`，`fromRow(array): static`、`toRow(): array`；`Paginator`（数组出参：page/pageSize/total/pages/items） | `orm/src/Model.php`、`orm/src/Paginator.php` + 单测 | 属性显式声明为 typed property，不做属性魔术方法；模型属性名与列名一致，不做 snake/camel 自动转换；`static::` 依赖 late static binding——**Model 及其子类不得标 `#[Native]`**（官方：Native Class 无运行时 `zend_class_entry`，不支持 LSB 与 `new static()`） | 每表一个模型类，CRUD + 分页单测全绿；tpc 编译零报错 | B3 |
 | B5 ✅ | orm | 关联：belongsTo/hasOne/hasMany/belongsToMany，支持预加载 | `orm/src/Relations/*` | 关联方法在子类显式声明并返回 Relation 对象 | 预加载 SQL 条数断言（N+1 不出现） | B4 |
 | B5.5 ✅ | support | AOT 兼容探针：把「语言级」差异做成可执行断言（12 必要 + 4 快照），编进二进制后由 `/api/test/aot` 输出；同时修掉 `func_num_args` 判参、`ceil` 上取整、多变量同名属性三处静默坑 | `support/AotCompat.php`、`app/Controller/TestController::aotCompat()`、`tests/AotCompatTest.php` | 每项必须分级并写 `why`；快照项不得参与门禁；探针不得引入 DB 依赖（要能在裸机二进制里跑） | 二进制内 `required_failed=0`；Zend 侧同一份断言全绿；分级缺失即单测失败 | B3, B4 |
-| B6 | schema | 把现有 `database` 包里的 `MetadataService` 迁到 `schema` 包，收敛为库/表/列/索引/引擎的读取 | `schema/src/*` | 兼容 MySQL 5.7/8.0 的 information_schema 差异 | 对 mysql80 输出与现状一致 | B1 |
+| B6 ✅ | schema | 把现有 `database` 包里的 `MetadataService` 迁到 `schema` 包，收敛为库/表/列/索引/引擎的读取 | `schema/src/*` | 兼容 MySQL 5.7/8.0 的 information_schema 差异 | 对 mysql80 输出与现状一致 | B1 |
+| B6.5 | 运维 | MySQL 9.x 接入：`config/Database.php` 追加 `3 => mysql90` profile、`docker-compose.yml` 补注释态 `mysql90` 服务（9.0 移除 `mysql_native_password`，不能再写 `--default-authentication-plugin`） | `config/Database.php`、`docker-compose.yml` | 9.x 元数据视图与 8.x 同构，差异只在认证插件；镜像需自行拉取 | `/api/server/database/3` 返回 200；9.x 实例上线后 `family=9.x` 且索引 `visible` 为布尔 | B6 |
 | B7 | 全仓 | `docker/mysql80-init/02_cms.sql`（admin / admin_group / admin_permission / admin_log / request_log，utf8mb4_general_ci，不建外键），并写出对应模型 | init SQL + `app/Model/*` | SQL 不建外键 | 全新 compose up 后模型 CRUD 可用 | B4 |
 
 ### 阶段 C：配套组件（约 1.5 周）
@@ -372,6 +373,7 @@ F1 登录 → F2 鉴权 → F3 日志 → F4 三域 → F5 分类树 → F6–F1
 |---|---|---|
 | A0 工程基线 | 根 `composer.json` 加 `require-dev`（PHPUnit 11.5 / php-cs-fixer 3.x）、`version: 1.0.0` 与 `^1.0` 约束；`.php-cs-fixer.dist.php`（@PSR12 + `declare_strict_types`）；`phpunit.xml`（suites: app / contracts / database） | `composer dump-autoload -o --strict-psr` 零告警；`php-cs-fixer --dry-run` 零差异 |
 | A1 contracts 依赖倒置 | `Request`/`Response` 下沉 contracts；`MiddlewareInterface::process(Request, callable): Response`；新增 `SessionHandlerInterface`、`LoggerInterface`(PSR-3)、`CacheInterface`、`EventDispatcherInterface`、`EventListenerInterface` | contracts 19 用例（含反射锁方法集的 `ContractsTest`） |
+| B6 schema 包 | 新包 `schema`：`ServerVersion`（版本解析 + 4 个能力位）、`SchemaReader`（库/表/表概要/列/索引/引擎 + 字段裁剪 + 出参归一化 + 索引聚合）；**删除** `database/src/MetadataService.php`；`StatusController` 的 `databases()` 改用 `SchemaReader`，新增 `/api/server/tables`、`/api/server/table/{db}/{table}`；`config/Database.php` 加 `mysql90` profile、compose 加注释态 `mysql90` | schema 32 用例 / 138 断言（25 纯函数 + 7 集成）；全仓 292 用例 / 1245 断言；自检 13 checks；AOT 编译 86 文件；二进制实测 `/api/server/table/typephp_test/admin` = 5 列 + 2 索引，`no_such_table` 404（详见 §10.17） |
 | B5.5 AOT 兼容加固 | `support/AotCompat.php`（12 必要 + 4 快照，每项带 `level`/`why`）、`TestController::aotCompat()` + `/api/test/aot`、`tests/AotCompatTest.php`（分级校验 + 下限守卫）；修 `Builder::where/orWhere/having` 改变参（不再依赖 `func_num_args`）、`Paginator::pages` 改 `intdiv` 上取整、`EnvOverride::toBool` 更名 `parseBool`（保留关键词方法）；自检加第 13 项 | 二进制内 `summary={"ok":true,"total":16,"required":12,"required_failed":0}`；全仓 260 用例 / 1107 断言 / 2 跳过；自检 13 checks；AOT 编译 85 文件；探针第 13 项实测 `func_num_args()=3`、第 14 项实测 `16/15=1`（详见 §10.16） |
 | B1 连接池 | `ConnectionFactory`（profile 建连 + env 覆盖）、`ConnectionPool`（Channel 空闲队列、min/max、超时抛 `PoolTimeoutException`、非协程退化直连）、`DB`（`run`/`transaction`/`pool`）；**删除** `Connection`；`MetadataService` 改 `withServer()`；`TestController`、`StatusController` 改用 `DB::run` | database 7 用例（2 单测 + 4 集成 + 1 env 覆盖）；`/api/test/admin` c=100 达 20,584 rps、c=400 达 18,281 rps 零失败，容器 `RestartCount` 0 |
 | A4 route 层 | 新包 `route`：`RouteCompiler` / `Route` / `RouteCollector` / `Dispatcher` / `DispatchResult` / `UrlGenerator`；`Kernel\Router` 改为薄封装；`support/Autoload.php` 补 `TypePhpSkeleton\Route\` | route 39 用例 / 291 断言；全仓 97 用例绿；AOT 编译 41 文件；镜像后 `POST /doctor` → 405 + `Allow: GET, HEAD`、`HEAD /doctor` → 200；random c=100 88,528 rps（详见 §10.6） |
@@ -927,3 +929,70 @@ B3/B4 的代码里又各埋了一处同类问题——单测永久绿、二进�
 
 **下一步**：B6（`schema` 包，迁 `MetadataService`）。迁移时按清单补两条必要探针：
 `information_schema` 结果键名大小写口径、关闭 `ATTR_EMULATE_PREPARES` 后 `LIMIT ?` 的绑定类型。
+
+### 10.17 B6 schema 包 + MySQL 9.x 接入（已完成）
+
+**回滚点**：动手前打了 tag `pre-b6-b5.5`（= `d349302`，B5.5 收尾）。回滚命令：`git reset --hard pre-b6-b5.5`。
+
+**迁移了什么**
+
+| 原位置 | 新位置 | 处理 |
+|---|---|---|
+| `database/src/MetadataService.php` | `schema/src/SchemaReader.php` | `git rm` 旧文件；`withServer()` 语义保留，新增列/索引/概要/引擎四类读取 |
+| —— | `schema/src/ServerVersion.php` | 新增：版本解析 + 能力位（列集合裁剪的唯一依据） |
+| `StatusController::databases()` 里的裸 SQL | `SchemaReader::listDatabases()` | 同时补上 `charset` 与 `capabilities` |
+| —— | `/api/server/tables`、`/api/server/table/{db}/{table}` | 新增两条验收路由（路由总数 15 → 17） |
+
+**版本差异是怎么处理的（这是 B6 的实质）**
+
+`information_schema` 的列集合随版本变化，多写一列就是 `1054`，所以不能「写死 SELECT 再 try/catch 兜」：
+
+| 能力 | 起始版本 | 影响的列 | 裁剪点 |
+|---|---|---|---|
+| 索引可见性 | MySQL 8.0 | `STATISTICS.IS_VISIBLE` | `SchemaReader::indexColumnsSql()` |
+| 函数索引表达式 | MySQL 8.0.13 | `STATISTICS.EXPRESSION` | 同上 |
+| 空间列参考系 | MySQL 8.0.13 | `COLUMNS.SRS_ID` | `SchemaReader::columnFieldsSql()` |
+| CHECK 约束 | MySQL 8.0.16 | `CHECK_CONSTRAINTS` 内容 | `ServerVersion::supportsCheckConstraints()` |
+
+MariaDB 一律按不支持处理（10.x 起分叉，没有 `IS_VISIBLE / EXPRESSION`）。
+
+**出参归一化**（PDO 全给字符串）：`rows / auto_increment / data_length / index_length` → int，
+`nullable / unique / visible` → bool 或 null（5.7 无该列时是 `null`，**不能**伪造成 `false`，否则 UI 把索引全标成不可见），
+`ENGINE` 为 NULL 的视图 → 空串而不是 `"null"`。
+
+**索引聚合**：`STATISTICS` 是「一条索引列一行」，`groupIndexes()` 按 `INDEX_NAME` 聚组、按 `SEQ_IN_INDEX` 排序；
+复合索引保留多列；前缀索引渲染 `username(8)`；函数索引在 8.0.13+ 里 `COLUMN_NAME` 为 NULL、
+`EXPRESSION` 有值，渲染成 ((lower(`role`))) 这种双括号形式（直接 `(string) null` 会得到空列名，索引看着像坏的）。
+
+**MySQL 9.x**
+
+| 项 | 结论 |
+|---|---|
+| 元数据视图 | 与 8.x 同构，9.x 复用 8.x 能力位（已用 `9.0.1 / 9.3.0` 的版本串断言） |
+| 真正的差异 | 连接层：9.0 **移除** `mysql_native_password`，`--default-authentication-plugin=mysql_native_password` 会让容器起不来；账号默认 `caching_sha2_password`，客户端需 PDO 7.4+（本机 8.4 满足） |
+| 落地 | `config/Database.php` 加 `3 => mysql90` profile；`docker-compose.yml` 加注释态 `mysql90`（不写该参数，端口 33069）；`/api/server/database/3` 实测 200 |
+| 未做 | 没有真跑 9.x 容器（镜像 tag 在本机加速节点 403）；版本串与 SQL 裁剪已由单测锁死，实例上线后只需看 `version.family` 与索引 `visible` |
+
+**门禁实测**
+
+| 门禁 | 结果 |
+|---|---|
+| 单测 | 292 用例 / 1245 断言 / 2 跳过（schema 32 条：25 纯函数 + 7 集成） |
+| 自检 | 13 checks, 0 failed（`database.servers` 断言改为 `>=3`） |
+| 风格 | 147 文件零差异 |
+| AOT 编译 | 86 文件，`Build successful` |
+| 镜像 | `typephp-skeleton/app:0.1.0`，`RestartCount` 0 |
+| 接口 | `databases` 200（8.0.46，caps 全 true，5 个库）、`tables` 200（5 张表）、`table/admin` 200（5 列 2 索引）、`table/nope` 404、`api/test/aot` 16 项全绿 |
+
+**踩到的坑**
+
+1. `ServerVersion::parse()` 第一版取「最后一个三段版本」，被 `8.0.36-0ubuntu0.22.04.1` 里的 `0.22.04` 骗了；
+   改为取第一个，仅对 MariaDB 的 `5.5.5-` 伪装前缀跳到第二个。既有用例当场抓到（`major: 8` vs `0`）。
+2. 探针那节承诺的「information_schema 键名口径 / LIMIT 绑定类型」两条**没有**加进 `/api/test/aot`：
+   探针必须保持无 DB 依赖（裸机二进制也能跑）。它们落到 `schema/tests/SchemaReaderIntegrationTest`，
+   断言的是「出参键固定小写」与「`TABLE_SCHEMA = ?` 预处理绑定成立」。
+3. 新增包的门禁四步都做了：`composer.json` 带 `version: 1.0.0` → `composer update`（`COMPOSER_DISABLE_NETWORK=1`）
+   → `phpunit.xml` 加 suite/source → 根 `autoload-dev` 加 `Schema\Tests\`；`project.yml` 的 `ignore` 早已含 `schema/tests`。
+
+**下一步**：B7（CMS 表：admin / admin_group / admin_permission / admin_log / request_log + 模型）。
+`schema` 包的列读取正好可以用来校验建表 SQL 与模型属性一致（表结构一变，模型快照测试立刻红）。

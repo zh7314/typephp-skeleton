@@ -161,6 +161,8 @@ curl.exe -s http://127.0.0.1:8080/api/test/aot
 
 ## 八、后续衔接
 
-- **B6（schema 包）**迁移 `MetadataService` 时要补两条必要检查：`information_schema` 查询结果的键名大小写口径、`PDO::ATTR_EMULATE_PREPARES` 关闭后 `LIMIT ?` 的绑定类型。
+- **B6（schema 包）已完成**：版本能力位由 `schema/tests/ServerVersionTest` 的矩阵锁死（5.7 / 8.0.12 / 8.0.13 / 8.0.16 / 9.x / MariaDB）。
+  当初计划的两条检查最终**没有**进 `/api/test/aot`——探针必须保持无 DB 依赖；它们落在
+  `schema/tests/SchemaReaderIntegrationTest`：出参键固定小写（不依赖服务端大小写）、`TABLE_SCHEMA = ?` 预处理绑定成立。
 - 新增任何「AOT 敏感」写法（除法、`func_*`、动态调用、`switch`）之前，先在探针里加一条**必要**项，再写业务代码。
 - 新增配置项/新包的门禁顺序不变：单测 → 自检 → 风格 → 编译 → 镜像 → 接口（探针即第六道里的语言级部分）。
