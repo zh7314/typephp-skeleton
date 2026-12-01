@@ -1,0 +1,599 @@
+<?php
+
+declare(strict_types=1);
+
+namespace TypePhpSkeleton\Orm\Query;
+
+use InvalidArgumentException;
+use TypePhpSkeleton\Database\DB;
+
+/**
+ * 参数绑定查询构造器。
+ *
+ * 设计取舍（对 TypePHP AOT 与安全都友好）：
+ *  1. **不用 `__call` 魔术方法**：每个方法都显式声明签名与返回类型，
+ *     编译期能看到、IDE 能补全、写错方法名立刻报错而不是静默拼出半条 SQL；
+ *  2. **值一律 `?` 绑定**，绝不字符串拼接；列名/表名/排序方向走 `Identifier` 白名单；
+ *  3. **不提供 `whereRaw()`**：一旦开了原生片段的口子，白名单就形同虚设。
+ *     复杂条件请用 `whereIn/between/whereNull` 组合，或写进固定 SQL 用 `DB::select()`；
+ *  4. `LIMIT/OFFSET` 由 `(int)` 强转后内联——PDO 原生预处理下 `LIMIT ?` 绑定字符串会报错。
+ */
+final class Builder
+{
+    private const OPERATORS = ['=', '!=', '<>', '<', '>', '<=', '>=', 'like', 'not like'];
+
+    private const JOIN_TYPES = ['INNER', 'LEFT', 'RIGHT'];
+
+    private string $table = '';
+
+    private string $alias = '';
+
+    /** @var list<string> */
+    private array $columns = ['*'];
+
+    /** @var list<string> 已渲染好的 JOIN 片段 */
+    private array $joins = [];
+
+    /** @var list<array{0: string, 1: string, 2: list<mixed>}> [AND|OR, 片段, 绑定值] */
+    private array $wheres = [];
+
+    /** @var list<string> */
+    private array $groups = [];
+
+    /** @var list<array{0: string, 1: string, 2: list<mixed>}> */
+    private array $havings = [];
+
+    /** @var list<string> */
+    private array $orders = [];
+
+    private ?int $limit = null;
+
+    private ?int $offset = null;
+
+    private int $serverId = -1;
+
+    public function table(string $table, string $alias = ''): self
+    {
+        $this->table = Identifier::wrap($table);
+        $this->alias = $alias === '' ? '' : Identifier::wrap($alias);
+
+        return $this;
+    }
+
+    /** 切换数据库 profile（对应 `Config\Database::SERVERS` 的 id），默认走 `database.default_server` */
+    public function onServer(int $serverId): self
+    {
+        $this->serverId = $serverId;
+
+        return $this;
+    }
+
+    /**
+     * @param list<string> $columns 支持 `*`、`col`、`table.col`、`col as alias`
+     */
+    public function select(array $columns = ['*']): self
+    {
+        if ($columns === []) {
+            throw new InvalidArgumentException('select() 至少给一列');
+        }
+        $this->columns = [];
+        foreach ($columns as $column) {
+            // 先校验再存，错误在这里就抛，不必等到编译
+            $this->columns[] = Identifier::wrapWithAlias($column);
+        }
+
+        return $this;
+    }
+
+    public function where(string $column, mixed $operator, mixed $value = null): self
+    {
+        return $this->addWhere('AND', $column, $operator, $value, func_num_args());
+    }
+
+    public function orWhere(string $column, mixed $operator, mixed $value = null): self
+    {
+        return $this->addWhere('OR', $column, $operator, $value, func_num_args());
+    }
+
+    /**
+     * @param list<mixed> $values 空数组时生成恒假条件（`0 = 1`），不产生 `IN ()` 语法错误
+     */
+    public function whereIn(string $column, array $values): self
+    {
+        return $this->addIn('AND', $column, $values, false);
+    }
+
+    /**
+     * @param list<mixed> $values 空数组时生成恒真条件（`1 = 1`）
+     */
+    public function whereNotIn(string $column, array $values): self
+    {
+        return $this->addIn('AND', $column, $values, true);
+    }
+
+    public function whereNull(string $column): self
+    {
+        $this->wheres[] = ['AND', Identifier::wrap($column) . ' IS NULL', []];
+
+        return $this;
+    }
+
+    public function whereNotNull(string $column): self
+    {
+        $this->wheres[] = ['AND', Identifier::wrap($column) . ' IS NOT NULL', []];
+
+        return $this;
+    }
+
+    public function between(string $column, mixed $min, mixed $max): self
+    {
+        $this->wheres[] = ['AND', Identifier::wrap($column) . ' BETWEEN ? AND ?', [$min, $max]];
+
+        return $this;
+    }
+
+    /**
+     * 只接受「列 运算符 列」的结构化 ON：原生 ON 片段等于把注入面又开回来。
+     */
+    public function join(string $table, string $first, string $operator, string $second): self
+    {
+        return $this->addJoin('INNER', $table, $first, $operator, $second);
+    }
+
+    public function leftJoin(string $table, string $first, string $operator, string $second): self
+    {
+        return $this->addJoin('LEFT', $table, $first, $operator, $second);
+    }
+
+    public function groupBy(string $column): self
+    {
+        $this->groups[] = Identifier::wrap($column);
+
+        return $this;
+    }
+
+    public function having(string $column, mixed $operator, mixed $value = null): self
+    {
+        $argCount = func_num_args();
+        if ($argCount === 2) {
+            $value = $operator;
+            $operator = '=';
+        }
+        if (!is_string($operator)) {
+            throw new InvalidArgumentException('having 的运算符必须是字符串');
+        }
+        $operator = $this->normalizeOperator($operator);
+        if ($value === null) {
+            $this->havings[] = ['AND', Identifier::wrap($column) . ' IS NULL', []];
+
+            return $this;
+        }
+        $this->havings[] = ['AND', Identifier::wrap($column) . ' ' . strtoupper($operator) . ' ?', [$value]];
+
+        return $this;
+    }
+
+    public function orderBy(string $column, string $direction = 'asc'): self
+    {
+        $normalized = strtoupper(trim($direction));
+        if ($normalized !== 'ASC' && $normalized !== 'DESC') {
+            throw new InvalidArgumentException('排序方向只能是 asc/desc：' . $direction);
+        }
+        $this->orders[] = Identifier::wrap($column) . ' ' . $normalized;
+
+        return $this;
+    }
+
+    public function limit(int $limit): self
+    {
+        if ($limit < 1) {
+            throw new InvalidArgumentException('limit 必须是正整数');
+        }
+        $this->limit = $limit;
+
+        return $this;
+    }
+
+    public function offset(int $offset): self
+    {
+        if ($offset < 0) {
+            throw new InvalidArgumentException('offset 不能为负');
+        }
+        $this->offset = $offset;
+
+        return $this;
+    }
+
+    // ---------------------------------------------------------------- 编译
+
+    public function compile(): Compiled
+    {
+        return new Compiled(
+            $this->selectSql(false),
+            $this->flatten($this->wheres, $this->havings)
+        );
+    }
+
+    public function compileCount(): Compiled
+    {
+        return new Compiled($this->selectSql(true), $this->flatten($this->wheres, $this->havings));
+    }
+
+    public function compileExists(): Compiled
+    {
+        $sql = 'SELECT 1 AS `found`' . $this->fromAndConditions() . ' LIMIT 1';
+
+        return new Compiled($sql, $this->flatten($this->wheres, $this->havings));
+    }
+
+    /**
+     * @param array<string, mixed> $data
+     */
+    public function compileInsert(array $data): Compiled
+    {
+        $this->assertTable();
+        if ($data === []) {
+            throw new InvalidArgumentException('insert 需要至少一个字段');
+        }
+
+        $columns = [];
+        $holders = [];
+        $bindings = [];
+        foreach ($data as $column => $value) {
+            $columns[] = Identifier::wrap((string) $column);
+            $holders[] = '?';
+            $bindings[] = $value;
+        }
+
+        $sql = 'INSERT INTO ' . $this->table
+            . ' (' . implode(', ', $columns) . ')'
+            . ' VALUES (' . implode(', ', $holders) . ')';
+
+        return new Compiled($sql, $bindings);
+    }
+
+    /**
+     * @param array<string, mixed> $data
+     */
+    public function compileUpdate(array $data): Compiled
+    {
+        $this->assertTable();
+        if ($data === []) {
+            throw new InvalidArgumentException('update 需要至少一个字段');
+        }
+
+        $sets = [];
+        $bindings = [];
+        foreach ($data as $column => $value) {
+            $sets[] = Identifier::wrap((string) $column) . ' = ?';
+            $bindings[] = $value;
+        }
+
+        $sql = 'UPDATE ' . $this->table . ' SET ' . implode(', ', $sets)
+            . $this->wheresSql()
+            . $this->ordersSql()
+            . $this->limitSql();
+
+        return new Compiled($sql, array_merge($bindings, $this->flatten($this->wheres, [])));
+    }
+
+    public function compileDelete(): Compiled
+    {
+        $this->assertTable();
+
+        $sql = 'DELETE FROM ' . $this->table
+            . $this->wheresSql()
+            . $this->ordersSql()
+            . $this->limitSql();
+
+        return new Compiled($sql, $this->flatten($this->wheres, []));
+    }
+
+    /**
+     * `UPDATE t SET col = col + ?`：读改写交给数据库，避免「先查再写」的竞态。
+     */
+    public function compileIncrement(string $column, int $amount, bool $decrease = false): Compiled
+    {
+        $this->assertTable();
+        if ($amount < 0) {
+            throw new InvalidArgumentException('increment/decrement 的步长必须非负，方向由方法决定');
+        }
+        $wrapped = Identifier::wrap($column);
+        $operator = $decrease ? '-' : '+';
+
+        $sql = 'UPDATE ' . $this->table
+            . ' SET ' . $wrapped . ' = ' . $wrapped . ' ' . $operator . ' ?'
+            . $this->wheresSql()
+            . $this->limitSql();
+
+        return new Compiled($sql, array_merge([$amount], $this->flatten($this->wheres, [])));
+    }
+
+    // ---------------------------------------------------------------- 执行
+
+    /**
+     * @return list<array<string, mixed>>
+     */
+    public function get(): array
+    {
+        $compiled = $this->compile();
+
+        /** @var list<array<string, mixed>> $rows */
+        $rows = DB::select($compiled->sql, $compiled->bindings, $this->serverId);
+
+        return $rows;
+    }
+
+    /**
+     * @return array<string, mixed>|null
+     */
+    public function first(): ?array
+    {
+        $previous = $this->limit;
+        $this->limit = 1;
+        $rows = $this->get();
+        $this->limit = $previous;
+
+        return $rows[0] ?? null;
+    }
+
+    public function value(string $column): mixed
+    {
+        $previousLimit = $this->limit;
+        $previousColumns = $this->columns;
+
+        $this->limit = 1;
+        $this->columns = [Identifier::wrap($column)];
+        $compiled = $this->compile();
+
+        $this->limit = $previousLimit;
+        $this->columns = $previousColumns;
+
+        $rows = DB::select($compiled->sql, $compiled->bindings, $this->serverId);
+        if ($rows === []) {
+            return null;
+        }
+        $key = array_key_first($rows[0]);
+
+        return $key === null ? null : $rows[0][$key];
+    }
+
+    public function count(): int
+    {
+        $compiled = $this->compileCount();
+        $rows = DB::select($compiled->sql, $compiled->bindings, $this->serverId);
+
+        return (int) ($rows[0]['aggregate'] ?? 0);
+    }
+
+    public function exists(): bool
+    {
+        $compiled = $this->compileExists();
+        $rows = DB::select($compiled->sql, $compiled->bindings, $this->serverId);
+
+        return $rows !== [];
+    }
+
+    /**
+     * @param array<string, mixed> $data
+     * @return int 自增主键；无自增列时为 0
+     */
+    public function insert(array $data): int
+    {
+        $compiled = $this->compileInsert($data);
+
+        return DB::insert($compiled->sql, $compiled->bindings, $this->serverId);
+    }
+
+    /**
+     * @param array<string, mixed> $data
+     * @return int 受影响行数
+     */
+    public function update(array $data): int
+    {
+        $compiled = $this->compileUpdate($data);
+
+        return DB::execute($compiled->sql, $compiled->bindings, $this->serverId);
+    }
+
+    public function delete(): int
+    {
+        $compiled = $this->compileDelete();
+
+        return DB::execute($compiled->sql, $compiled->bindings, $this->serverId);
+    }
+
+    public function increment(string $column, int $amount = 1): int
+    {
+        $compiled = $this->compileIncrement($column, $amount);
+
+        return DB::execute($compiled->sql, $compiled->bindings, $this->serverId);
+    }
+
+    public function decrement(string $column, int $amount = 1): int
+    {
+        $compiled = $this->compileIncrement($column, $amount, true);
+
+        return DB::execute($compiled->sql, $compiled->bindings, $this->serverId);
+    }
+
+    // ---------------------------------------------------------------- 内部
+
+    private function addWhere(string $boolean, string $column, mixed $operator, mixed $value, int $argCount): self
+    {
+        if ($argCount === 2) {
+            $value = $operator;
+            $operator = '=';
+        }
+        if (!is_string($operator)) {
+            throw new InvalidArgumentException('where 的运算符必须是字符串');
+        }
+        $normalized = $this->normalizeOperator($operator);
+        $wrapped = Identifier::wrap($column);
+
+        if ($value === null) {
+            if ($normalized === '=') {
+                $this->wheres[] = [$boolean, $wrapped . ' IS NULL', []];
+            } elseif ($normalized === '!=' || $normalized === '<>') {
+                $this->wheres[] = [$boolean, $wrapped . ' IS NOT NULL', []];
+            } else {
+                throw new InvalidArgumentException('与 null 比较只能用 = / != / <>');
+            }
+
+            return $this;
+        }
+
+        $this->wheres[] = [$boolean, $wrapped . ' ' . strtoupper($normalized) . ' ?', [$value]];
+
+        return $this;
+    }
+
+    /**
+     * @param list<mixed> $values
+     */
+    private function addIn(string $boolean, string $column, array $values, bool $negate): self
+    {
+        $wrapped = Identifier::wrap($column);
+        if ($values === []) {
+            // 恒假/恒真：比生成 `IN ()` 语法错误更好，且语义正确
+            $this->wheres[] = [$boolean, $negate ? '1 = 1' : '0 = 1', []];
+
+            return $this;
+        }
+
+        $holders = implode(', ', array_fill(0, count($values), '?'));
+        $this->wheres[] = [
+            $boolean,
+            $wrapped . ($negate ? ' NOT IN (' : ' IN (') . $holders . ')',
+            array_values($values),
+        ];
+
+        return $this;
+    }
+
+    private function addJoin(string $type, string $table, string $first, string $operator, string $second): self
+    {
+        if (!in_array($type, self::JOIN_TYPES, true)) {
+            throw new InvalidArgumentException('不支持的 JOIN 类型：' . $type);
+        }
+        $normalized = $this->normalizeOperator($operator);
+        if ($normalized === 'like' || $normalized === 'not like') {
+            throw new InvalidArgumentException('JOIN ON 不支持 LIKE');
+        }
+        $this->joins[] = $type . ' JOIN ' . Identifier::wrap($table)
+            . ' ON ' . Identifier::wrap($first)
+            . ' ' . strtoupper($normalized) . ' '
+            . Identifier::wrap($second);
+
+        return $this;
+    }
+
+    private function normalizeOperator(string $operator): string
+    {
+        $normalized = strtolower(trim($operator));
+        if (!in_array($normalized, self::OPERATORS, true)) {
+            throw new InvalidArgumentException('不支持的运算符：' . $operator);
+        }
+
+        return $normalized;
+    }
+
+    private function selectSql(bool $countOnly): string
+    {
+        $this->assertTable();
+        $columns = $countOnly ? 'COUNT(*) AS `aggregate`' : implode(', ', $this->columns);
+        $sql = 'SELECT ' . $columns . $this->fromAndConditions();
+        if ($countOnly) {
+            return $sql;
+        }
+
+        return $sql . $this->ordersSql() . $this->limitSql();
+    }
+
+    private function fromAndConditions(): string
+    {
+        return ' FROM ' . $this->table
+            . ($this->alias === '' ? '' : ' AS ' . $this->alias)
+            . ($this->joins === [] ? '' : ' ' . implode(' ', $this->joins))
+            . $this->wheresSql()
+            . ($this->groups === [] ? '' : ' GROUP BY ' . implode(', ', $this->groups))
+            . $this->havingsSql();
+    }
+
+    private function wheresSql(): string
+    {
+        return $this->renderConditions('WHERE', $this->wheres);
+    }
+
+    private function havingsSql(): string
+    {
+        return $this->renderConditions('HAVING', $this->havings);
+    }
+
+    /**
+     * @param list<array{0: string, 1: string, 2: list<mixed>}> $conditions
+     */
+    private function renderConditions(string $keyword, array $conditions): string
+    {
+        if ($conditions === []) {
+            return '';
+        }
+
+        $sql = '';
+        foreach ($conditions as $index => $condition) {
+            $sql .= ($index === 0 ? ' ' . $keyword . ' ' : ' ' . $condition[0] . ' ') . $condition[1];
+        }
+
+        return $sql;
+    }
+
+    private function ordersSql(): string
+    {
+        return $this->orders === [] ? '' : ' ORDER BY ' . implode(', ', $this->orders);
+    }
+
+    private function limitSql(): string
+    {
+        if ($this->limit === null) {
+            if ($this->offset !== null) {
+                throw new InvalidArgumentException('offset 必须配合 limit 使用（MySQL 不允许裸 OFFSET）');
+            }
+
+            return '';
+        }
+
+        return ' LIMIT ' . $this->limit
+            . ($this->offset === null ? '' : ' OFFSET ' . $this->offset);
+    }
+
+    /**
+     * 按 SQL 出现顺序摊平绑定值：WHERE 在前，HAVING 在后。
+     *
+     * @param list<array{0: string, 1: string, 2: list<mixed>}> $wheres
+     * @param list<array{0: string, 1: string, 2: list<mixed>}> $havings
+     * @return list<mixed>
+     */
+    private function flatten(array $wheres, array $havings): array
+    {
+        $bindings = [];
+        foreach ($wheres as $where) {
+            foreach ($where[2] as $value) {
+                $bindings[] = $value;
+            }
+        }
+        foreach ($havings as $having) {
+            foreach ($having[2] as $value) {
+                $bindings[] = $value;
+            }
+        }
+
+        return $bindings;
+    }
+
+    private function assertTable(): void
+    {
+        if ($this->table === '') {
+            throw new InvalidArgumentException('还没指定表：先调 table()');
+        }
+    }
+}

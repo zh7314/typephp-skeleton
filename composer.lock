@@ -4,7 +4,7 @@
         "Read more about it at https://getcomposer.org/doc/01-basic-usage.md#installing-dependencies",
         "This file is @generated automatically"
     ],
-    "content-hash": "332091118d295ab5ac6159af587ffee0",
+    "content-hash": "5b925e58bb3e1606566ef8418a1acf95",
     "packages": [
         {
             "name": "typephp-skeleton-core/config",
@@ -199,6 +199,33 @@
                 "GPL-3.0-or-later"
             ],
             "description": "TypePhpSkeleton logger: PSR-3 style logger, buffered file/stream handlers, line/JSON formatters",
+            "transport-options": {
+                "symlink": false,
+                "relative": true
+            }
+        },
+        {
+            "name": "typephp-skeleton-core/orm",
+            "version": "1.0.0",
+            "dist": {
+                "type": "path",
+                "url": "vendor/typephp-skeleton-core/orm",
+                "reference": "5b4d93a4c41fcd5dcaca570dd8c283ec6f5f5beb"
+            },
+            "require": {
+                "php": ">=8.4",
+                "typephp-skeleton-core/database": "^1.0"
+            },
+            "type": "library",
+            "autoload": {
+                "psr-4": {
+                    "TypePhpSkeleton\\Orm\\": "src/"
+                }
+            },
+            "license": [
+                "GPL-3.0-or-later"
+            ],
+            "description": "TypePhpSkeleton ORM: parameter-bound query builder + model base",
             "transport-options": {
                 "symlink": false,
                 "relative": true

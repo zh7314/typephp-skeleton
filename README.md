@@ -588,6 +588,45 @@ SQL 按**字符**截断到 500（`mb_substr`，按字节切会劈坏多字节字
 | `GET /api/test/slow-sql?ms=0` | 200，**不记**（默认只记慢查询） |
 | `-e TYPEPHP_SKELETON_DATABASE_SLOW_QUERY_MS=300 -e ..._LOG_QUERIES=1` | 150ms 那条约 156ms → **无 WARNING**，只有 `sql.DEBUG`（说明阈值与全量开关都走 Repository，环境变量覆盖在二进制里生效） |
 
+## 查询构造器（B3）
+
+`TypePhpSkeleton\Orm\Query\Builder`：链式拼 SQL，**值全部走 `?` 绑定，标识符走白名单**。
+
+```php
+use TypePhpSkeleton\Orm\Query\Builder;
+
+$rows = (new Builder())->table('typephp_test.admin')
+    ->select(['id', 'username AS name'])
+    ->where('role', 'super')
+    ->orWhere('role', '=', 'operator')
+    ->orderBy('id', 'desc')
+    ->limit(20)
+    ->get();
+
+$id = (new Builder())->table('typephp_test.admin')->insert([
+    'username' => 'probe', 'display_name' => '探针', 'role' => 'viewer',
+]);
+```
+
+**为什么不用 `__call` 做「优雅链式」**：魔术方法在 AOT 下编译期看不见方法名，写错一个字母要到运行时才炸，
+而这里每个方法都有显式签名与返回类型——写错当场报错。
+
+**可编译性 / 安全性上的三个硬约束**
+
+| 约束 | 原因 |
+|---|---|
+| 不提供 `whereRaw()` | 一旦允许原生片段，白名单就形同虚设；复杂条件用 `whereIn/between/whereNull` 组合或写固定 SQL |
+| `JOIN ... ON` 只接受「列 运算符 列」 | 字符串 ON 就是第二个注入入口 |
+| `LIMIT/OFFSET` 用 `(int)` 强转后内联 | PDO 原生预处理（`EMULATE_PREPARES=false`）下 `LIMIT ?` 绑字符串会报错 |
+
+列名/表名走 `Identifier::wrap()`：正则白名单 `^[A-Za-z_][A-Za-z0-9_]{0,63}$`（支持 `table.col`、`table.*`、
+`col as alias`），通过后再加反引号。**白名单而不是转义**——转义总有漏网之鱼（反引号、注释、反斜杠）。
+
+**空 `IN` 的处理**：`whereIn('id', [])` 生成 `0 = 1`（恒假），`whereNotIn('id', [])` 生成 `1 = 1`（恒真）。
+比拼出 `IN ()` 让 MySQL 报语法错更接近调用者本意，也不会把错误延迟到执行期。
+
+**实测**：`LIMIT 3` 的原生预处理在 MySQL 8.0.46 上正常；`insert` 返回自增 id（`DB::insert()` 内部取
+`lastInsertId()`，必须在同一条连接上，所以单独开了一个方法而不是复用 `execute()`）。
 ## 路线图（对应总体规划）
 
 - [x] 骨架：目录 / vendor/typephp-skeleton-core 组件化 / 配置类 / 路由 / Docker 双构建路径
@@ -603,6 +642,7 @@ SQL 按**字符**截断到 500（`mb_substr`，按字节切会劈坏多字节字
 - [x] A7 config 层（Repository dot-key + Registry 静态表 + 环境变量覆盖 + 未知键告警 + 双向覆盖测试）
 - [x] A8 cors 层（CorsMiddleware + CorsPolicy：origin 白名单/子域通配/预检 204/凭据回显/Vary 合并），挂在路由前阶段
 - [x] A9 全仓迁移与回归（`Route::routes(collector)` 声明式注册、配置读取统一走 Repository、自检一份两用、`{id}` 示例接口）
+- [x] B3 查询构造器（`Builder` + `Identifier`：参数绑定、标识符白名单、结构化 JOIN、无 `__call`）
 - [x] B2 SQL 日志与慢查询（`QueryLogger` + `DB::select/execute`，阈值与全量开关走 Repository，敏感绑定打码）
 - [x] B1 连接池（`ConnectionFactory` / `ConnectionPool` / `DB`），修复 PDO 并发崩溃
 - [ ] M1 连接与导航 → M8 安全收尾（详见 `docs/TypephpSkeleton项目规划.md`）
@@ -610,7 +650,7 @@ SQL 按**字符**截断到 500（`mb_substr`，按字节切会劈坏多字节字
 ## 验收基线
 
 1. `php tests/run.php` 全 PASS（12 项，断言逻辑在 `support/SelfCheck.php`，与 `tests/SelfCheckTest.php` 共用同一份）
-2. `php vendor/bin/phpunit` 全绿（contracts + database + http + server + route + kernel + log + config + cors + database 共 194 用例（含 SelfCheckTest）；连不到 MySQL 时 database 集成用例自动 skip）
+2. `php vendor/bin/phpunit` 全绿（contracts + database + orm + http + server + route + kernel + log + config + cors 共 226 用例（含 SelfCheckTest）；连不到 MySQL 时 database 集成用例自动 skip）
 3. `php vendor/bin/php-cs-fixer fix --dry-run` 零差异
 4. `docker compose build app` 编译零报错、容器可启动
 5. `curl http://localhost:8080/` 返回 TypePhpSkeleton JSON

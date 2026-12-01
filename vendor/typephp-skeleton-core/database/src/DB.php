@@ -107,6 +107,24 @@ final class DB
     }
 
     /**
+     * 预编译插入并返回自增主键（无自增列时返回 0）。
+     *
+     * 与 `select()`/`execute()` 一样带耗时统计；单独开一个方法是因为
+     * `lastInsertId()` 必须在**同一条连接**上取，拿不到 PDO 就没法补。
+     *
+     * @param array<string|int, mixed> $bindings
+     */
+    public static function insert(string $sql, array $bindings = [], int $serverId = -1): int
+    {
+        return self::timed($sql, $bindings, static function (PDO $pdo) use ($sql, $bindings): int {
+            $statement = $pdo->prepare($sql);
+            $statement->execute($bindings);
+
+            return (int) $pdo->lastInsertId();
+        }, $serverId);
+    }
+
+    /**
      * @param array<string|int, mixed> $bindings
      * @param callable(PDO): mixed $work
      */

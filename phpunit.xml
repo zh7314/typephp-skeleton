@@ -18,6 +18,9 @@
         <testsuite name="database">
             <directory suffix="Test.php">vendor/typephp-skeleton-core/database/tests</directory>
         </testsuite>
+        <testsuite name="orm">
+            <directory suffix="Test.php">vendor/typephp-skeleton-core/orm/tests</directory>
+        </testsuite>
         <testsuite name="http">
             <directory suffix="Test.php">vendor/typephp-skeleton-core/http/tests</directory>
         </testsuite>
@@ -53,6 +56,8 @@
             <directory suffix=".php">vendor/typephp-skeleton-core/log/src</directory>
             <directory suffix=".php">vendor/typephp-skeleton-core/config/src</directory>
             <directory suffix=".php">vendor/typephp-skeleton-core/cors/src</directory>
+            <directory suffix=".php">vendor/typephp-skeleton-core/database/src</directory>
+            <directory suffix=".php">vendor/typephp-skeleton-core/orm/src</directory>
         </include>
     </source>
 </phpunit>

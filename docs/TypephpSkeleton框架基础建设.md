@@ -166,7 +166,7 @@ contracts（值对象 + 接口，不依赖任何包）
 |---|---|---|---|---|---|---|
 | B1 | database | `Connection`（单条 PDO 连接）、`ConnectionPool`（min/max、协程 Channel 空闲队列、取用超时、断线重连）、`ConnectionFactory`（按 `Config\Database` profile 建连）、`Transaction`（commit/rollBack + 异常自动回滚） | `database/src/*` + 集成测试 | 现有 `Connection::$instances` 是每 worker 一个 PDO 缓存，协程并发下共用一条连接不安全，必须由池取代（以 SP4 结论为准）；DSN 固定 `charset=utf8mb4` | 200 协程并发查询无串包、无"Commands out of sync"；池耗尽时按超时抛异常而非死锁 | A5, A6, SP4 |
 | B2 ✅ | database | SQL 执行日志与慢查询：通过 contracts 的 Logger 接口输出，带耗时与绑定参数 | `database/src/QueryLogger.php` | 不在 database 包里直接依赖 log 包的具体类 | 慢查询阈值可配置，日志可见 | B1 |
-| B3 | orm | `QueryBuilder`：table/select/where/whereOr/whereIn/whereNotIn/whereNull/whereNotNull/between/join/groupBy/having/orderBy/limit/offset/insert/update/delete/increment/decrement/first/get/value/count/exists | `orm/src/Query/Builder.php` + 单测 | 值一律参数绑定，列名走白名单转义；每个方法显式返回类型，不使用 `__call` | 生成的 SQL 与绑定值逐条单测快照；注入用例被拒 | B1 |
+| B3 ✅ | orm | `QueryBuilder`：table/select/where/whereOr/whereIn/whereNotIn/whereNull/whereNotNull/between/join/groupBy/having/orderBy/limit/offset/insert/update/delete/increment/decrement/first/get/value/count/exists | `orm/src/Query/Builder.php` + 单测 | 值一律参数绑定，列名走白名单转义；每个方法显式返回类型，不使用 `__call` | 生成的 SQL 与绑定值逐条单测快照；注入用例被拒 | B1 |
 | B4 | orm | `Model` 基类：静态 `query()/find/findOrFail/first/all/paginate/create/updateById/deleteById`，`fromRow(array): static`、`toRow(): array`；`Paginator`（数组出参：page/pageSize/total/pages/items） | `orm/src/Model.php`、`orm/src/Paginator.php` + 单测 | 属性显式声明为 typed property，不做属性魔术方法；模型属性名与列名一致，不做 snake/camel 自动转换；`static::` 依赖 late static binding——**Model 及其子类不得标 `#[Native]`**（官方：Native Class 无运行时 `zend_class_entry`，不支持 LSB 与 `new static()`） | 每表一个模型类，CRUD + 分页单测全绿；tpc 编译零报错 | B3 |
 | B5 | orm | 关联：belongsTo/hasOne/hasMany/belongsToMany，支持预加载 | `orm/src/Relations/*` | 关联方法在子类显式声明并返回 Relation 对象 | 预加载 SQL 条数断言（N+1 不出现） | B4 |
 | B6 | schema | 把现有 `database` 包里的 `MetadataService` 迁到 `schema` 包，收敛为库/表/列/索引/引擎的读取 | `schema/src/*` | 兼容 MySQL 5.7/8.0 的 information_schema 差异 | 对 mysql80 输出与现状一致 | B1 |
@@ -374,6 +374,7 @@ F1 登录 → F2 鉴权 → F3 日志 → F4 三域 → F5 分类树 → F6–F1
 | B1 连接池 | `ConnectionFactory`（profile 建连 + env 覆盖）、`ConnectionPool`（Channel 空闲队列、min/max、超时抛 `PoolTimeoutException`、非协程退化直连）、`DB`（`run`/`transaction`/`pool`）；**删除** `Connection`；`MetadataService` 改 `withServer()`；`TestController`、`StatusController` 改用 `DB::run` | database 7 用例（2 单测 + 4 集成 + 1 env 覆盖）；`/api/test/admin` c=100 达 20,584 rps、c=400 达 18,281 rps 零失败，容器 `RestartCount` 0 |
 | A4 route 层 | 新包 `route`：`RouteCompiler` / `Route` / `RouteCollector` / `Dispatcher` / `DispatchResult` / `UrlGenerator`；`Kernel\Router` 改为薄封装；`support/Autoload.php` 补 `TypePhpSkeleton\Route\` | route 39 用例 / 291 断言；全仓 97 用例绿；AOT 编译 41 文件；镜像后 `POST /doctor` → 405 + `Allow: GET, HEAD`、`HEAD /doctor` → 200；random c=100 88,528 rps（详见 §10.6） |
 | A5 kernel 管道 | `App` 管道 ①–⑩、`MiddlewareChain`/`NextHandler`（非闭包洋葱）、`MiddlewareResolver`、`ControllerInvoker`（参数注入）、`ResponseNormalizer`、`StaticFile`（304/穿越防护）、`ExceptionHandler`；新增 `config/Middleware.php` | kernel 15 用例 / 47 断言；全仓 112 用例绿；AOT 编译 51 文件；`/api/test/param/42` 注入成 `int 42`、静态 304 与穿越 404 实测通过（详见 §10.7） |
+| B3 查询构造器 | 新增 `orm` 包：`Query\Builder`（where/orWhere/whereIn/whereNotIn/whereNull/whereNotNull/between/join/leftJoin/groupBy/having/orderBy/limit/offset/insert/update/delete/increment/decrement/first/get/value/count/exists）+ `Query\Identifier`（标识符白名单）+ `Query\Compiled`（SQL 与绑定同体）；`DB` 增加 `insert()` 取 `lastInsertId()` | orm 32 用例（30 编译期快照 + 2 集成，含 12 条注入拒绝）；全仓 226 用例 / 951 断言；AOT 编译 76 文件；14 条路由回归通过、`RestartCount` 0（详见 §10.13） |
 | B2 SQL 日志 | 新增 `QueryLogger`（阈值/全量开关、SQL 压行与按字符截断、敏感绑定打码）+ `DB::select()`/`DB::execute()` 计时；`Config\Database` 加 `SLOW_QUERY_MS`/`LOG_QUERIES`，kernel 启动注入 `LoggerFactory::make('sql')`；新增 `/api/test/slow-sql` | database 14 用例（新增 7 条 QueryLogger 用例）；全仓 194 用例绿；AOT 编译 72 文件；实测慢查询落 `sql` channel、快查询不记、阈值/全量开关可被环境变量覆盖（详见 §10.12） |
 | A9 迁移与回归 | `Config\Route::map()` → `routes(RouteCollector)`（`Router::fromCollector`）；8 个包的 `\Config\*` 读取统一切到 `Repository`；自检断言抽到 `support/SelfCheck.php`（run.php 与 PHPUnit 共用）；新增 `GET /api/server/database/{id:\d+}` 示例接口 | 全仓 187 用例 / 858 断言绿；`php tests/run.php` 12 项全 PASS；AOT 编译 71 文件；14 条路由回归全绿（详见 §10.11） |
 | A8 cors 层 | 新包 `cors`：`CorsPolicy`（origin 白名单/子域通配/凭据回显/预检头）+ `CorsMiddleware`；新增 `config/Cors.php` 与 kernel 的**路由前中间件阶段**（`RoutingCore` + `App::route()`） | cors 19 用例 / 51 断言；全仓 174 用例绿；AOT 编译 70 文件；预检 204、非白名单无 `Allow-Origin`、404 亦带头（详见 §10.10） |
@@ -723,3 +724,47 @@ AOT 编译 70 文件；镜像后全部路由 200、预检 204、`RestartCount` 0
 
 
 
+
+### 10.13 B3 查询构造器（已完成）
+
+| 交付 | 说明 |
+|---|---|
+| `orm/src/Query/Builder` | `table/select/where/orWhere/whereIn/whereNotIn/whereNull/whereNotNull/between/join/leftJoin/groupBy/having/orderBy/limit/offset` + `insert/update/delete/increment/decrement` + `first/get/value/count/exists`；`compile()/compileCount()/compileExists()/compileInsert()/compileUpdate()/compileDelete()/compileIncrement()` 返回可断言的 `Compiled` |
+| `orm/src/Query/Identifier` | 标识符白名单：`^[A-Za-z_][A-Za-z0-9_]{0,63}$`，支持 `col` / `table.col` / `table.*` / `col as alias`，通过后加反引号 |
+| `orm/src/Query/Compiled` | `sql` + 顺序 `bindings` 同体返回，单测可直接断言两者 |
+| `database/src/DB::insert()` | 取 `lastInsertId()` 必须与 `execute()` 在同一条连接上，故单开方法（同样走 `timed()` 计时） |
+
+**三个设计决定及理由**
+
+1. **不用 `__call`**：AOT 下魔术方法在编译期看不见方法名，拼错只能运行时炸；显式签名让编译器看见全部调用面。
+2. **不提供 `whereRaw()`**：原生片段一开，标识符白名单就形同虚设。复杂条件用组合方法或固定 SQL + `DB::select()`。
+3. **`LIMIT/OFFSET` 内联整数**：`ATTR_EMULATE_PREPARES=false` 时 `LIMIT ?` 绑字符串会报错；`(int)` 强转后拼接不存在注入可能。
+
+**本轮踩到并记录的坑**
+
+| 坑 | 现象 | 解法 |
+|---|---|---|
+| `static fn` 里用了 `$this` | 集成测试 `Using $this when not in object context` | 改普通闭包 |
+| DSN 不带 `dbname` | `table('admin')` → `SQLSTATE[3D000] 1046 No database selected` | 集成测试与探针统一写 `typephp_test.admin`（顺带验证 `table.col` 白名单） |
+| `composer update` 卡住 | 前台上限 300s 被转后台，仍无输出 | `COMPOSER_DISABLE_NETWORK=1`（path repository 不需要外网，走本地缓存） |
+| 空 `IN` | 直接拼会得到 `IN ()` 语法错 | 空数组生成 `0 = 1` / `1 = 1` 常量条件 |
+| `value()` 空结果 | `$rows[0][...] ?? null` 先求值 `$rows[0]`，空数组下照样越界 | 先 `if ($rows === []) return null` |
+| 文档批量 `Replace` | 同一行在文件里出现两次 → 插出重复表格行 | 改完必须回读目标行 |
+
+**实测**
+
+| 项 | 结果 |
+|---|---|
+| `phpunit --testsuite orm`（带 MySQL） | 32 用例 / 58 断言，0 跳过 |
+| 同上（无 MySQL） | 30 用例，2 集成用例按 `markTestSkipped` 跳过 |
+| 探针 `.doubao/orm-probe.php` | `get` 返回 3 行、`count=16`、`insert id=37`、`update=1`、`delete=1` |
+| 注入拒绝 | 12 条用例全部在进库前抛 `InvalidArgumentException` |
+| AOT 编译 | 76 文件（原 72，+Builder/Identifier/Compiled 等） |
+| 路由回归 | 14 条全 200，`RestartCount` 0 |
+
+**偏离（相对原拆解）**
+
+1. 拆解只写 `join`，实现补了 `leftJoin`（phpMyAdmin 类查询里 LEFT JOIN 是刚需，留到 B5 关联再补会重复改接口）。
+2. 拆解写「列名走白名单转义」，实现拆成 `Identifier` 独立类并被 `Builder` 与后续 `Model/Paginator` 共用，避免 B4 再复制一份。
+3. 增加了 `onServer(int)`（B3 未要求）：集成测试与多 profile 场景需要显式指定连接，默认仍走 `database.default_server`。
+4. `insert()` 走新增的 `DB::insert()` 而不是 `DB::execute()`：后者拿不到 `lastInsertId()`。

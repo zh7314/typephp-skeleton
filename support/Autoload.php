@@ -26,6 +26,7 @@ final class Autoload
         'TypePhpSkeleton\\Log\\' => 'vendor/typephp-skeleton-core/log/src/',
         'TypePhpSkeleton\\Config\\' => 'vendor/typephp-skeleton-core/config/src/',
         'TypePhpSkeleton\\Cors\\' => 'vendor/typephp-skeleton-core/cors/src/',
+        'TypePhpSkeleton\\Orm\\' => 'vendor/typephp-skeleton-core/orm/src/',
     ];
 
     public static function boot(): void

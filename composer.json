@@ -15,6 +15,7 @@
     "typephp-skeleton-core/log": "^1.0",
     "typephp-skeleton-core/server": "^1.0",
     "typephp-skeleton-core/database": "^1.0",
+    "typephp-skeleton-core/orm": "^1.0",
     "typephp-skeleton-core/contracts": "^1.0"
   },
   "require-dev": {
@@ -44,7 +45,8 @@
         "TypePhpSkeleton\\Log\\Tests\\": "vendor/typephp-skeleton-core/log/tests/",
         "TypePhpSkeleton\\Config\\Tests\\": "vendor/typephp-skeleton-core/config/tests/",
         "TypePhpSkeleton\\Cors\\Tests\\": "vendor/typephp-skeleton-core/cors/tests/",
-        "TypePhpSkeleton\\Database\\Tests\\": "vendor/typephp-skeleton-core/database/tests/"
+        "TypePhpSkeleton\\Database\\Tests\\": "vendor/typephp-skeleton-core/database/tests/",
+        "TypePhpSkeleton\\Orm\\Tests\\": "vendor/typephp-skeleton-core/orm/tests/"
     }
   },
   "scripts": {
