@@ -957,6 +957,11 @@ DELETE /46 -> 200；再删一次 -> 404
 - [ ] T1 **TypePHP IDE Helper**（用户要求排到最后）：为框架类生成 `.phpstorm.meta.php` + 模型属性 docblock，
       让 IDE 认识 `Config\*` 常量、`Model` 的动态列、`Response::json()` 返回类型；详见
       `docs/TypephpSkeleton框架基础建设.md` §11
+- [ ] **Z 阶段：CMS 接口对齐（最后一批，排在 T1 之后）**：把 `D:\code\zx-webman-cms`（webman 2.2.3）的
+      **164 条 `/api/admin/**`** 接口在 TypePHP 上复刻为兼容层（全 POST、`{code,msg,data}`、HTTP 恒 200、
+      `X-Token` 鉴权、`md5(md5(pwd+salt))` 密码），并接通前端 `C:\Users\zx\Desktop\phpmyadmin\admin_ui`。
+      业务逻辑复用 B8/B9 的 `NewsQuery`/`NewsWrite`，Z 层只做契约适配；端点清单与风险见
+      `docs/TypephpSkeleton框架基础建设.md` §12
 - [ ] M1 连接与导航 → M8 安全收尾（详见 `docs/TypephpSkeleton项目规划.md`）
 
 ## 验收基线

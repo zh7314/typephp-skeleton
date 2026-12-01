@@ -177,6 +177,7 @@ contracts（值对象 + 接口，不依赖任何包）
 
 | B9 ✅ | 全仓 | CMS 写操作：`POST /api/cms/news`、`PUT /api/cms/news/{id}`、`DELETE /api/cms/news/{id}`；校验收敛到 `app/Service/Cms/NewsWrite.php`（字段白名单 / 字符长度 / 分类存在 / 枚举区间 / 时间格式）；写后回读真实行 | `app/Service/Cms/NewsWrite.php`、`app/Controller/Cms/NewsController.php`、`tests/CmsNewsWriteTest.php` | 库里没有外键，孤儿分类只能应用层挡；`create()` 返回值不是库里那一行 | 101 字标题 / 坏分类 / 未知字段一律 400；删两次 200 → 404 | B8 |
 | T1 ⏳（最后做） | 工具 | TypePHP IDE Helper：生成 `.phpstorm.meta.php` 与模型属性 docblock，让 IDE 认识 `Config\*` 常量、`Model` 动态列、`Response::json()` 返回类型 | `tools/ide-helper/*` + `.phpstorm.meta.php` | 生成物进仓库但不参与编译；不改变运行时行为 | `php tools/ide-helper/generate.php` 可重复执行；IDE 不再对 `Config\Server::PORT`、`$news->title` 报未定义 | —— |
+| Z ⏳（排在 T1 之后，最后一批） | 全仓 | CMS 接口对齐：把 `zx-webman-cms`（`D:\code\zx-webman-cms`）的 164 个 `/api/admin/**` 接口在 TypePHP 上复刻为兼容层，并接通 `admin_ui`（`C:\Users\zx\Desktop\phpmyadmin\admin_ui`） | `/api/admin/*` 路由 + `ApiResponse` + `AdminAuth` + 24 资源 CRUD 基类 | 前后端契约不能改：全 POST、`{code,msg,data}`、HTTP 恒 200、`X-Token` 鉴权 | admin_ui 登录 → 列表 → 新增/编辑/删除跑通；`curl` 断言 code 200/400/401 | T1 |
 
 ### 阶段 C：配套组件（约 1.5 周）
 
@@ -1197,3 +1198,140 @@ T1 的已知难点（先记下来，做的时候少踩一遍）：
    `SchemaReader::listColumns()` 生成（正好复用 B6 的能力，`@property` 直接从 `information_schema` 抄）。
 3. **生成物不能进编译**：`project.yml` 的 `sources` 只含 `vendor/typephp-skeleton-core`、`support`、`config`、`app`、`main.php`，
    `.phpstorm.meta.php` 放仓库根即可。
+
+---
+
+## 12 CMS 接口对齐（Z 阶段，排最后）
+
+用户要求：**先看 `zx-webman-cms` 的 CMS 接口，按它把接口补齐，并接通 `admin_ui`；这批任务放在最后。**
+
+| 项 | 值 |
+|---|---|
+| 参考实现（webman） | `D:\code\zx-webman-cms\webman-2.2.3`（webman 2.2.3 + 注解路由） |
+| 前端（已就位） | `C:\Users\zx\Desktop\phpmyadmin\admin_ui`（Vue3 + Vite + Element Plus，接口层在 `src/api/model/*.js`） |
+| 前端接口基址 | `VUE_APP_API_BASEURL`（当前 `http://127.0.0.1:8790` → 联调时改 `http://127.0.0.1:8080`），`VUE_APP_PROXY=false` 直连 |
+| 目标 | TypePHP 上新增 `/api/admin/**` **兼容层**，行为与 webman 版一致；现有 `/api/cms/*`（B8/B9）保留为原生风格 |
+
+### 12.1 统一契约（照抄，不能"改良"）
+
+| 项 | webman 版实际行为 | 说明 |
+|---|---|---|
+| 方法 | **全部 POST**（连 `getList` / `getOne` / `delete` 也是 POST） | 前端 `http.post(url, params)`；改成 REST 会全线 404 |
+| 路径 | `/api/admin/{resource}/{action}`，action ∈ `getList/getAll/getOne/add/save/delete` | 注解 `#[RouteGroup('/api/admin/news')] + #[Post('/getList')]` |
+| 响应体 | `{"code":200,"msg":"success","data":...}`；失败 `{"code":400,"msg":"<异常文案>","data":"<文案或栈>"}` | `ResponseTrait::success/fail` + `GlobalCode::{CODE,MSG,DATA}` |
+| HTTP 状态 | **成功失败都 200**（`fail($e)` 默认 status=200），只有 404 fallback 返回 code=404 | 前端只看 body.code；若按 HTTP 码判定会全军覆没 |
+| 分页入参 | `page` / `pageSize`；**0 或省略 = 不分页**（全量） | 不是 1 基分页的"必填" |
+| 分页出参 | `{"count": <总条数>, "list": [...]}`（**不是** `total/items/pages`） | 与现有 `Paginator` 出参不同，Z 层要转换 |
+| 排序 | 服务层固定 `ORDER BY id DESC`，**不接受前端排序字段** | 现有 B8 的 `sortBy` 白名单在这里用不上 |
+| 过滤 | 每个字段「**非空才生效 + 精确匹配 `=`**」（`title` 也是全等，不是 LIKE） | 复刻时别自作聪明改模糊，先一致再议 |
+| 关联 | `getList` 用 `with(['news_cate'])`，列表项里带嵌套关系 | TypePHP 侧对应 `News::cate()` 预加载，字段名要保留 `news_cate` |
+| getOne 缺记录 | 抛异常 → `code=400` + `msg` | **不是 404**，前端按 msg 提示 |
+| add | 带 `id` 直接报错（`ADD_ID`）；不存在即插入 | 事务包裹 |
+| save | `id` 必填、记录必须存在；只覆盖传入字段 | 事务包裹 |
+| delete | **硬删除**（`$model->delete()`），不是 `status=99` 软删 | 与 `GlobalCode::DELETE=99` 的软删约定不一致，按现状复刻，另记一条技术债 |
+
+### 12.2 鉴权与登录
+
+| 项 | 行为 |
+|---|---|
+| Token | 请求头 `X-Token`（`GlobalCode::API_TOKEN`），也兼容 body 参数 `X-Token`（文件下载场景） |
+| 存储 | `typephp_cms.admin.token` + `token_time`，有效期 `24 * 3600` 秒 |
+| 校验顺序 | token 空 → token 不存在 → `token_time + 24h < now` → `status != 10`（停用） |
+| 权限 | 通过后再调 `CommonService::permissionCheck($adminId, $path)`，按 `admin_permission.path` 判；`is_admin=99` 跳过 |
+| 密码算法 | `md5(md5($password . $salt))` —— 存量 9 行数据就是这个格式，**必须照抄**（另记技术债：后续单独迁移 bcrypt） |
+| 验证码 | `GET /api/admin/getCaptcha` → `{"img":"data:image/png;base64,...","key":"<随机key>"}`；答案存 **Redis**，校验后立即销毁 |
+| 登录入参 | `username` / `password` / `code` / `captchaKey` |
+
+### 12.3 端点清单
+
+**A. 24 个资源 × 6 个动作 = 144 条**（结构完全相同，可用一份基类 + 每资源薄子类）
+
+| 资源（路径段） | 表 | 备注 |
+|---|---|---|
+| `admin` | `admin` | 另接 `changePwd` |
+| `adminGroup` | `admin_group` | 树：`getGroupTree` |
+| `adminLog` | `admin_log` | 只读为主 |
+| `adminPermission` | `admin_permission` | 树：`getMenuTree` |
+| `banner` / `bannerCate` | `banner` / `banner_cate` | 树：`getBannerCateTree` |
+| `config` | `config` | 前端另用 `getAll` |
+| `download` / `downloadCate` | `download` / `download_cate` | 树：`getDownloadCateTree` |
+| `feedback` | `feedback` | |
+| `file` | `file` | 与上传落盘表同源 |
+| `friendLink` | `friend_link` | |
+| `jobOffers` | `job_offers` | |
+| `lang` | `lang` | |
+| `message` | `message` | |
+| `news` / `newsCate` | `news` / `news_cate` | 树：`getNewsCateTree`；关系 `news_cate`；**B8/B9 已实现业务逻辑，Z 层只做契约转换** |
+| `platform` | `platform` | |
+| `product` / `productCate` | `product` / `product_cate` | 树：`getProductCateTree` |
+| `requestLog` | `request_log` | 只读为主 |
+| `seo` | `seo` | |
+| `video` / `videoCate` | `video` / `video_cate` | 树：`getVideoCateTree` |
+
+每资源 6 条：`POST /api/admin/{res}/getList|getAll|getOne|add|save|delete`。
+
+**B. 公共接口 16 条**（`RouteGroup('/api/admin')`）
+
+| 端点 | 用途 |
+|---|---|
+| `GET /api/admin/getCaptcha` | 图形验证码（返回 base64 + key） |
+| `POST /api/admin/login` / `logout` | 登录 / 登出（登出清 token） |
+| `POST /api/admin/getInfo` | 当前用户信息 → `{name, avatar, introduction, roles:['admin']}` |
+| `POST /api/admin/getMenu` | 前端路由菜单 → `{dashboardGrid, permissions, menu:[...]}` |
+| `POST /api/admin/getVersion` | 版本信息 |
+| `POST /api/admin/changePwd` | 改密码（`userPassword/newPassword/confirmNewPassword`） |
+| `POST /api/admin/uploadPic` / `uploadFile` | 图片 / 附件上传 |
+| `POST /api/admin/getGroupTree` / `getMenuTree` / `getNewsCateTree` / `getVideoCateTree` / `getProductCateTree` / `getDownloadCateTree` / `getBannerCateTree` | 7 棵下拉树 |
+
+**C. 监控 4 条**：`POST /api/admin/monitor/{overview|tableStatus|slowList|cleanSlow}`（`tableStatus` 直接接 B6 的 `SchemaReader`）。
+
+**D. 前台开放接口 5 条**（不属于后台，Z 阶段可一并补，方便 CMS 前台回归）
+
+| 端点 | 用途 |
+|---|---|
+| `POST /open/uploadPic` / `/open/uploadFile` / `/open/messageUploadPic` | 前台留言/表单上传（走 `CrossDomain` + `ApiLog`，不校验 admin token） |
+| `POST /message/feedback` | 前台留言提交 |
+| `GET /open/test` | 联调健康检查 |
+
+合计 **164（后台）+ 5（前台）= 169**，与注解路由实际条数一致。
+
+### 12.4 admin_ui 实际调用面（这才是验收口径）
+
+`src/api/model/*.js` 里出现的 `config.API_URL + path` 去重后 **127** 条：
+
+- **113 条有后端对应**（24 资源主要用 `getList/add/save/delete`，`admin`/`config` 另用 `getOne`/`getAll`，加 16 条公共接口 + 4 条监控）。
+- **14 条无后端**：`/system/{app,dept,dic,log,role,table,tasks}/*`（10 条）、`/file/list`、`/file/menu`、`fileExport`、`fileImport`（4 条）——
+  这些是 Vue 后台模板自带页面留下的调用，webman 版**没有实现**，`config/route.php` 里也搜不到。Z 阶段先不实现，等确认前端是否保留这些页面。
+
+### 12.5 与现有 B8/B9 的关系（避免两套 SQL）
+
+| 维度 | B8/B9（已实现） | Z 兼容层（待做） |
+|---|---|---|
+| 风格 | REST：`GET/PUT/DELETE /api/cms/news[/{id}]` | 全 POST：`/api/admin/news/{action}` |
+| 出参 | `{code:0, data:{page:{page,pageSize,total,pages,items}}}` | `{code:200, msg, data:{count, list}}` |
+| 错误 | HTTP 400/404 + 中文 message | 恒 200，`code=400` + msg |
+| 排序 | `sortBy` 白名单 + `id DESC` | 固定 `id DESC` |
+| 底层 | `NewsQuery` / `NewsWrite` → `Builder` | **复用** `NewsQuery`/`NewsWrite`（只做参数映射与出参转换） |
+
+原则：**业务逻辑只有一份**（`NewsQuery` / `NewsWrite` / 后续同构的 `*Query` / `*Write`），Z 层是"契约适配器"，不写第二条查询路径。
+
+### 12.6 任务拆分（按依赖排序，全部排在 T1 之后）
+
+| # | 任务 | 交付物 | 验收 |
+|---|---|---|---|
+| Z1 | 契约层：`support/ApiResponse.php`（`code/msg/data`、失败恒 200）+ 全局异常兜底映射 | `support/ApiResponse.php`、`app/Controller/Admin/` 骨架 | `curl` 任意未实现端点返回 `{"code":400/404,...}` 且 HTTP 200 |
+| Z2 | 鉴权：`AdminAuth` 中间件（X-Token / token_time / status）+ `LoginService`（md5(md5+salt)）+ 验证码（Redis）+ `login/logout/getInfo/getMenu/changePwd` | `app/Middleware/AdminAuth.php`、`app/Service/Cms/AdminAuth*.php` | 登录拿 token、带 token 调 `getInfo` 200；错 token → `code=400`；过期 → `code=400 msg=token过期` |
+| Z3 | 通用 CRUD：抽象 `AdminResourceController`（六件套：分页/全量/单条/新增/保存/删除，事务、过滤非空精确、固定 id desc）+ 24 个薄子类 + 参数 schema | `app/Controller/Admin/*`、`app/Service/Cms/ResourceService.php` | 24 资源 `getList` 均返回 `{count,list}`；`add/save/delete` 与 webman 版响应一致 |
+| Z4 | 树与菜单：`getMenu`（按权限过滤 `admin_permission`）+ 7 棵 `get*Tree` | `app/Service/Cms/MenuService.php` | admin_ui 左侧菜单能渲染；`is_admin=99` 看到全部 |
+| Z5 | 上传：`uploadPic` / `uploadFile`（扩白名单 jpg/jpeg/png/gif、`public/upload/` 落盘、返回可访问 URL） | `app/Controller/Admin/UploadController.php` | 上传后 `curl` 能取回文件；非法扩展名 400 |
+| Z6 | 监控：`monitor/{overview,tableStatus,slowList,cleanSlow}`（`tableStatus` 接 `SchemaReader`，`slowList` 读 `request_log`/慢查询日志） | `app/Controller/Admin/MonitorController.php` | 四个端点均返回 code 200；tableStatus 与 `/api/server/tables` 数据一致 |
+| Z7 | admin_ui 联调：`VUE_APP_API_BASEURL` 指 `http://127.0.0.1:8080`，跑 登录 → 新闻列表 → 新增/编辑/删除 → 菜单 全链路 | 无代码，联调记录写进 `docs/测试与压测手册.md` | 浏览器无 4xx/5xx；列表分页 total 与库一致；写操作后刷新列表可见 |
+
+### 12.7 风险与待确认（做之前先定）
+
+1. **密码算法**：`md5(md5(pwd + salt))` 是既成事实，兼容期只能照抄；单独排一条技术债，后续加 bcrypt 并双写迁移。
+2. **硬删除**：`delete` 真删行，`GlobalCode::DELETE=99` 的软删约定在 webman 版没落地；照现状复刻，但要在文档里标明，避免以后误以为有回收站。
+3. **过滤是精确匹配**：`title` 传"秋叶原"只能命中标题完全等于"秋叶原"的记录。前端搜索框若依赖模糊，需要单独确认后再加 `LIKE`（B8 的 `whereAnyLike` 已具备能力）。
+4. **验证码依赖 Redis**：C0 的 `redis` 服务是硬前置；Redis 不可用时 `getCaptcha` 必须明确报错，不能静默降级。
+5. **14 条无后端的 `/system/*`、`/file*`**：需要确认前端是否保留这些页面，不保留就从 `admin_ui` 里删掉调用，别在 Z 阶段凭空实现。
+6. **关系命名**：webman 版 `with(['news_cate'])` 的键名会直接出现在接口里，TypePHP 侧 `News::cate()` 要映射成 `news_cate` 键，不能顺手改名。
