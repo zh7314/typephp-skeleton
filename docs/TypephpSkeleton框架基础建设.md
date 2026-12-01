@@ -172,7 +172,7 @@ contracts（值对象 + 接口，不依赖任何包）
 | B5.5 ✅ | support | AOT 兼容探针：把「语言级」差异做成可执行断言（12 必要 + 4 快照），编进二进制后由 `/api/test/aot` 输出；同时修掉 `func_num_args` 判参、`ceil` 上取整、多变量同名属性三处静默坑 | `support/AotCompat.php`、`app/Controller/TestController::aotCompat()`、`tests/AotCompatTest.php` | 每项必须分级并写 `why`；快照项不得参与门禁；探针不得引入 DB 依赖（要能在裸机二进制里跑） | 二进制内 `required_failed=0`；Zend 侧同一份断言全绿；分级缺失即单测失败 | B3, B4 |
 | B6 ✅ | schema | 把现有 `database` 包里的 `MetadataService` 迁到 `schema` 包，收敛为库/表/列/索引/引擎的读取 | `schema/src/*` | 兼容 MySQL 5.7/8.0 的 information_schema 差异 | 对 mysql80 输出与现状一致 | B1 |
 | B6.5 | 运维 | MySQL 9.x 接入：`config/Database.php` 追加 `3 => mysql90` profile、`docker-compose.yml` 补注释态 `mysql90` 服务（9.0 移除 `mysql_native_password`，不能再写 `--default-authentication-plugin`） | `config/Database.php`、`docker-compose.yml` | 9.x 元数据视图与 8.x 同构，差异只在认证插件；镜像需自行拉取 | `/api/server/database/3` 返回 200；9.x 实例上线后 `family=9.x` 且索引 `visible` 为布尔 | B6 |
-| B7 | 全仓 | `docker/mysql80-init/02_cms.sql`（admin / admin_group / admin_permission / admin_log / request_log，utf8mb4_general_ci，不建外键），并写出对应模型 | init SQL + `app/Model/*` | SQL 不建外键 | 全新 compose up 后模型 CRUD 可用 | B4 |
+| B7 ✅ | 全仓 | 真实 CMS 库接入：`.doubao/make-cms-init.php` 从 `docs/sql_bak/web_20261031_0205.sql` 生成 `docker/mysql80-init/02_cms.sql`（库 `typephp_cms`，24 表，utf8mb4_general_ci，不建外键），`app/Model/Cms/` 7 个模型 + `Model::$database` 跨库 | init SQL + `app/Model/Cms/*` + `tests/CmsModelTest.php` | SQL 不建外键；可空列必须声明成 `?T` | `/api/test/cms` 返回 total=24 + 分类名非空；模型属性集合 = 表列集合（7 张表逐张断言） | B4 |
 
 ### 阶段 C：配套组件（约 1.5 周）
 
@@ -373,6 +373,7 @@ F1 登录 → F2 鉴权 → F3 日志 → F4 三域 → F5 分类树 → F6–F1
 |---|---|---|
 | A0 工程基线 | 根 `composer.json` 加 `require-dev`（PHPUnit 11.5 / php-cs-fixer 3.x）、`version: 1.0.0` 与 `^1.0` 约束；`.php-cs-fixer.dist.php`（@PSR12 + `declare_strict_types`）；`phpunit.xml`（suites: app / contracts / database） | `composer dump-autoload -o --strict-psr` 零告警；`php-cs-fixer --dry-run` 零差异 |
 | A1 contracts 依赖倒置 | `Request`/`Response` 下沉 contracts；`MiddlewareInterface::process(Request, callable): Response`；新增 `SessionHandlerInterface`、`LoggerInterface`(PSR-3)、`CacheInterface`、`EventDispatcherInterface`、`EventListenerInterface` | contracts 19 用例（含反射锁方法集的 `ContractsTest`） |
+| B7 真实 CMS 库 | `.doubao/make-cms-init.php` 从 `docs/sql_bak/web_20261031_0205.sql` 生成 `docker/mysql80-init/02_cms.sql`（库 `typephp_cms`、24 表、`general_ci`、跳过 >60KB 的单条 INSERT）；`Model` 新增 `$database` + `qualify()` 三级回落；`app/Model/Cms/` 七个模型（含 `menuTree()`、`cate()`、`newsList()`）；新增 `/api/test/cms` | 全仓 304 用例 / 1279 断言 / 2 跳过（CmsModelTest 12 条，7 张表逐张断言「模型属性 = 表列」）；自检 13 checks；AOT 编译 91 文件；`/api/test/cms` 实测 total=24、分类名非空、`permission_roots=3`（详见 §10.18） |
 | B6 schema 包 | 新包 `schema`：`ServerVersion`（版本解析 + 4 个能力位）、`SchemaReader`（库/表/表概要/列/索引/引擎 + 字段裁剪 + 出参归一化 + 索引聚合）；**删除** `database/src/MetadataService.php`；`StatusController` 的 `databases()` 改用 `SchemaReader`，新增 `/api/server/tables`、`/api/server/table/{db}/{table}`；`config/Database.php` 加 `mysql90` profile、compose 加注释态 `mysql90` | schema 32 用例 / 138 断言（25 纯函数 + 7 集成）；全仓 292 用例 / 1245 断言；自检 13 checks；AOT 编译 86 文件；二进制实测 `/api/server/table/typephp_test/admin` = 5 列 + 2 索引，`no_such_table` 404（详见 §10.17） |
 | B5.5 AOT 兼容加固 | `support/AotCompat.php`（12 必要 + 4 快照，每项带 `level`/`why`）、`TestController::aotCompat()` + `/api/test/aot`、`tests/AotCompatTest.php`（分级校验 + 下限守卫）；修 `Builder::where/orWhere/having` 改变参（不再依赖 `func_num_args`）、`Paginator::pages` 改 `intdiv` 上取整、`EnvOverride::toBool` 更名 `parseBool`（保留关键词方法）；自检加第 13 项 | 二进制内 `summary={"ok":true,"total":16,"required":12,"required_failed":0}`；全仓 260 用例 / 1107 断言 / 2 跳过；自检 13 checks；AOT 编译 85 文件；探针第 13 项实测 `func_num_args()=3`、第 14 项实测 `16/15=1`（详见 §10.16） |
 | B1 连接池 | `ConnectionFactory`（profile 建连 + env 覆盖）、`ConnectionPool`（Channel 空闲队列、min/max、超时抛 `PoolTimeoutException`、非协程退化直连）、`DB`（`run`/`transaction`/`pool`）；**删除** `Connection`；`MetadataService` 改 `withServer()`；`TestController`、`StatusController` 改用 `DB::run` | database 7 用例（2 单测 + 4 集成 + 1 env 覆盖）；`/api/test/admin` c=100 达 20,584 rps、c=400 达 18,281 rps 零失败，容器 `RestartCount` 0 |
@@ -996,3 +997,74 @@ MariaDB 一律按不支持处理（10.x 起分叉，没有 `IS_VISIBLE / EXPRESS
 
 **下一步**：B7（CMS 表：admin / admin_group / admin_permission / admin_log / request_log + 模型）。
 `schema` 包的列读取正好可以用来校验建表 SQL 与模型属性一致（表结构一变，模型快照测试立刻红）。
+
+---
+
+### 10.18 B7 真实 CMS 库接入（已完成）
+
+**素材**：`docs/sql_bak/web_20261031_0205.sql`（mysqldump 8.0.46，库名 `web`，24 张表，
+db 级 `utf8mb4_unicode_ci`，多数表列是 `utf8mb4_general_ci`，`request_log` 是 unicode_ci，无外键）。
+
+**为什么不直接导 dump**
+
+| 冲突 | 后果 | 处理 |
+|---|---|---|
+| 库名是 `web` | `admin` 表会与 `typephp_test.admin` 抢名字 | 落到独立库 `typephp_cms` |
+| 编码是 `utf8mb4_unicode_ci` | 违反「统一 general_ci、兼容 5.7/8.0」的项目约定 | 文本替换成 `general_ci` |
+| `admin_log` 单条 INSERT 约 1MB / 5376 行 | 每次重建容器都要多导 1MB 日志数据 | 生成器跳过超过 60KB 的单条 INSERT |
+
+**生成器** `.doubao/make-cms-init.php`：读 dump → 抽 `CREATE TABLE` 块 + `^INSERT INTO` 行 →
+改排序规则 → 每表前置 `DROP TABLE IF EXISTS`（可重复执行）→ 写 `docker/mysql80-init/02_cms.sql`
+（163.7 KB / 24 表 / 24 条 INSERT / `admin` 9 行 / `news` 24 行 / `admin_permission` 33 行 / `admin_log` 48 行）。
+阈值单位是**字节**：第一版写成 20000「字符」，`news` 的 content 里全中文，判长偏大被整表跳过，改成 60000 字节后正常。
+
+**跨库模型**
+
+`orm/Model` 新增 `protected static string $database = ''`；`qualify()` 顺序变成「已写 `库.表` 直接用 →
+模型 `$database` → `database.default_database`」。这样 B4 的 `App\Model\Admin`（不声明 `$database`）
+行为完全不变，CMS 模型只需一行声明。中间表（belongsToMany 的 pivot）仍走 `Model::qualify()`，回落默认库。
+
+**`app/Model/Cms/` 七个模型**：`Admin`（`groupIds()`）、`AdminGroup`（`permissionIds()`）、
+`AdminPermission`（`menuTree()` 递归 + `children`）、`AdminLog`、`RequestLog`、
+`News`（`cate()` belongsTo `news_cate_id`）、`NewsCate`（`newsList()` hasMany）。
+
+**踩到的坑（B7 唯一的真缺陷）**
+
+第一版模型把可空列都写成 `string $x = ''`，`News::first()` 直接抛：
+
+```text
+TypeError: Cannot assign null to property App\Model\Cms\News::$start_time of type string
+```
+
+根因不是框架 bug，而是 B4 的既定设计：`Model::castTo()` 对 `null` **不做兜底**（「建模错误早暴露」）。
+真实 CMS 里 `news.start_time / end_time / content / seo_*`、`admin.email / avatar / token`、
+`admin_log.create_at`、`request_log.*` 大量列可空。结论：**可空性照 DDL 抄**，写成 `?string = null`，
+不要用空串假装非空——否则 `where('start_time', '=', null)` 与 `IS NULL` 的语义会在 ORM 层错位。
+（工具核对方式：`SELECT COLUMN_NAME FROM information_schema.COLUMNS WHERE IS_NULLABLE='YES'`。）
+
+**一致性用例 `tests/CmsModelTest.php`（12 用例 / 33 断言）**
+
+| 用例 | 断言内容 |
+|---|---|
+| `testQualifiedTableUsesModelDatabase` | 四个 CMS 模型补全成 `typephp_cms.*`；`App\Model\Admin` 仍回落到 `typephp_test.admin` |
+| `testModelColumnsMatchTable`（7 组数据提供者） | 模型 `toRow()` 键集合 **等于** `SchemaReader::listColumns()` 列集合，双向 |
+| `testNewsPaginationOnRealData` | total ≥ 20、每页 5、`pages = ceil(total/5)`（B5.5 整除坑回归）、`platform = PC` |
+| `testNewsBelongsToCate` | `news_cate_id > 0`、关联分类存在且 `name` 非空、`id` 对得上 |
+| `testPermissionMenuTree` | 33 行种子 → 顶级菜单非空、每节点带 `children`、第一层 `parent_id = 0` |
+| `testAdminGroupIdsParsing` | 种子管理员 `groupIds()` 非空且都是正整数 |
+
+**门禁实测**
+
+| 门禁 | 结果 |
+|---|---|
+| 单测 | 304 用例 / 1279 断言 / 2 跳过（新增 CmsModelTest 12 条） |
+| 自检 | 13 checks, 0 failed |
+| 风格 | 155 文件零差异 |
+| AOT 编译 | 91 文件，`Build successful` |
+| 镜像 | `typephp-skeleton/app:0.1.0`，`RestartCount` 0 |
+| 接口 | `/api/test/cms` 200（`table=typephp_cms.news`、total=24、pages=12、`first_news_cate.name=公司动态`、`permission_roots=3`）；`databases` / `tables` / `admin` / `aot` 均 200，aot 16 项全绿 |
+
+**判据**：B7 的价值不在「能查出行」，而在表结构漂移时立刻红。后续给 CMS 加列，先改 DDL 与模型，
+`CmsModelTest` 就是那道闸。
+
+**下一步**：B8（CMS 后台只读接口：列表筛选 / 排序 / 详情，全部走 `Builder`，禁止拼 SQL）。

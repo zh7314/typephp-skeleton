@@ -19,7 +19,7 @@ typephp-skeleton/              # 仓库根（编译产物同名）
 │   ├── Controller/           #   控制器：Server / Database / Table / Sql 域
 │   ├── Middleware/           #   中间件
 │   ├── Service/              #   业务服务
-│   ├── Model/                #   数据模型
+│   ├── Model/                #   数据模型（Admin.php 对应 typephp_test；Cms/ 下是真实 CMS 库）
 │   └── Util/                 #   工具
 ├── config/                   # 配置层 —— ⚠️ 与 webman 的关键差异
 │   ├── App.php               #   webman 的 config/*.php return 数组无法被
@@ -106,6 +106,7 @@ docker run --rm tinywan/typephp-builder:alpine doctor
 | `GET /api/test/aot` | AOT 兼容探针（12 项必要 + 4 项快照）：同一段代码编进二进制后执行，专抓「Zend 通过 / AOT 走样」 | 无 | `{"summary":{"ok":true,"required":12,"required_failed":0,...}}` |
 | `GET /api/server/tables?db=typephp_test` | 表列表（B6）：引擎 / 行数估算 / 排序规则 / 注释，行数已归一化成 int | mysql80 | `{"database":"typephp_test","tables":[{"name":"admin","engine":"InnoDB","rows":16,...}]}` |
 | `GET /api/server/table/{db}/{table}` | 单表详情（B6）：概要 + 列 + 索引（按名聚合，函数索引渲染成 `((expr))`，5.7 的 `visible` 为 null） | mysql80 | `{"info":{"engine":"InnoDB","auto_increment":91},"columns":[5 列],"indexes":[2 个]}`；表不存在 → 404 |
+| `GET /api/test/cms?page=1&pageSize=5` | 跨库 CMS 模型（B7）：`typephp_cms.news` 分页 + `news→news_cate` 关联 + 权限菜单树根数 | mysql80（已含 `typephp_cms`） | `{"table":"typephp_cms.news","page":{"total":24,"pages":5,...},"first_news_cate":{"name":"公司动态"},"permission_roots":3}` |
 
 ```bash
 curl http://localhost:8080/api/test/random   # 随机数
@@ -802,6 +803,55 @@ MariaDB 一律按「不支持」处理（10.x 起已与 MySQL 分叉，没有 `I
 
 表不存在时 `/api/server/table/typephp_test/nope` → **404**（不是 200 + 空数组，后者会被 UI 当成「表存在但没有列」）。
 
+## 真实 CMS 库接入（B7）
+
+B4/B5 的模型都挂在演示库 `typephp_test` 上。B7 换成真实素材：`docs/sql_bak/web_20261031_0205.sql`
+（mysqldump 8.0.46，库 `web`，**24 张表**），用来验证「模型层能不能直接吃一套第三方库的结构」。
+
+**不直接导 dump，而是生成一份受控初始化脚本**，理由三条：
+
+1. dump 里库名是 `web`，直接导会和 `typephp_test.admin` 抢表名；
+2. 原库是 `utf8mb4_unicode_ci`，与项目「统一 `utf8mb4_general_ci`」的约定冲突（全表列也不一致）；
+3. `admin_log` 有一段 5376 行的单条 INSERT（约 1MB），压进初始化脚本只会拖慢每次重建。
+
+生成器 `.doubao/make-cms-init.php` 读 dump → 只抽 `CREATE TABLE` 块与 `^INSERT INTO` 行 →
+`utf8mb4_unicode_ci` → `general_ci` → 每表前置 `DROP TABLE IF EXISTS` → 输出
+`docker/mysql80-init/02_cms.sql`（163.7 KB / 24 表 / 24 条 INSERT）。**阈值是字节**（当前 60000），
+调阈值改脚本后重跑，不要手改产物：
+
+```bash
+php .doubao/make-cms-init.php
+cmd /c "docker exec -i typephp-skeleton-mysql80 mysql -uroot -proot < docker\mysql80-init\02_cms.sql"
+```
+
+**跨库靠 `Model::$database`**（新增）：连接 DSN 不带 dbname（要支持跨库查询），所以「这张表在哪个库」
+必须显式化。模型声明 `protected static string $database = 'typephp_cms';`，`qualify()` 就补成
+`typephp_cms.news`；不声明则回落到 `database.default_database`——B4 的 `App\Model\Admin` 不受影响。
+
+**可空列必须如实声明成 `?T`**：`Model::castTo()` 对 `null` 不做兜底（B4 的设计意图是「建模错误早暴露」），
+但真实 CMS 里 `news.start_time / end_time / content / seo_*`、`admin.email / avatar / token` 等大量列可空。
+第一版模型把它们写成 `string $x = ''`，`News::first()` 立刻 `TypeError: Cannot assign null to property`。
+结论：**可空性照 DDL 抄**，不要用空串假装非空。
+
+`app/Model/Cms/` 七个模型：`Admin`（`groupIds()` 解析逗号串）、`AdminGroup`（`permissionIds()`）、
+`AdminPermission`（`menuTree()` 自引用递归 + `children`）、`AdminLog`、`RequestLog`、`News`（`cate()` belongsTo）、
+`NewsCate`（`newsList()` hasMany）。
+
+**一致性用例 `tests/CmsModelTest.php`** 是本阶段的重点，断言的是「结构对齐」而非「能查出行」：
+模型 `toRow()` 的键集合 **必须等于** `SchemaReader::listColumns()` 的列集合（7 张表逐张比），
+另加真实数据断言（24 条新闻分页、非整除页数上取整、`news_cate.name` 非空、菜单树第一层 `parent_id=0`、
+种子管理员 `groupIds()` 非空）。表结构一漂移，这里第一时间红。
+
+**二进制内实测**
+
+```text
+GET /api/test/cms?page=1&pageSize=2
+{"table":"typephp_cms.news","table_of_cate":"typephp_cms.news_cate",
+ "page":{"page":1,"pageSize":2,"total":24,"pages":12,"items":[{"title":"秋叶原集团亮相2026中国国际线缆工业展览会","platform":"PC","start_time":null,...}]},
+ "first_news_cate":{"id":6,"name":"公司动态"},
+ "permission_roots":3}
+```
+
 ## 路线图（对应总体规划）
 
 - [x] 骨架：目录 / vendor/typephp-skeleton-core 组件化 / 配置类 / 路由 / Docker 双构建路径
@@ -824,12 +874,13 @@ MariaDB 一律按「不支持」处理（10.x 起已与 MySQL 分叉，没有 `I
 - [x] B1 连接池（`ConnectionFactory` / `ConnectionPool` / `DB`），修复 PDO 并发崩溃
 - [x] B5.5 AOT 兼容加固（12 项必要探针 + 修掉 `func_num_args` / 整除上取整 / 属性符号冲突三个静默坑）
 - [x] B6 schema 包（`SchemaReader` + `ServerVersion`：库/表/列/索引/引擎，5.7 / 8.0 / 8.4 / 9.x 能力位裁剪字段）
+- [x] B7 真实 CMS 库（`typephp_cms` 24 表、7 个跨库模型、`Model::$database`、菜单树、模型↔表结构一致性用例）
 - [ ] M1 连接与导航 → M8 安全收尾（详见 `docs/TypephpSkeleton项目规划.md`）
 
 ## 验收基线
 
 1. `php tests/run.php` 全 PASS（13 项，断言逻辑在 `support/SelfCheck.php`，与 `tests/SelfCheckTest.php` 共用同一份）
-2. `php vendor/bin/phpunit` 全绿（contracts + database + orm + schema + http + server + route + kernel + log + config + cors 共 292 用例（含 SelfCheckTest / AotCompatTest）；连不到 MySQL 时 database / schema 集成用例自动 skip）
+2. `php vendor/bin/phpunit` 全绿（contracts + database + orm + schema + http + server + route + kernel + log + config + cors 共 304 用例（含 SelfCheckTest / AotCompatTest / CmsModelTest）；连不到 MySQL 时 database / schema / CmsModel 集成用例自动 skip）
 3. `php vendor/bin/php-cs-fixer fix --dry-run` 零差异
 4. `docker compose build app` 编译零报错、容器可启动
 5. `curl http://localhost:8080/` 返回 TypePhpSkeleton JSON
@@ -837,3 +888,4 @@ MariaDB 一律按「不支持」处理（10.x 起已与 MySQL 分叉，没有 `I
 7. `/api/test/admin` 在并发 100 下压测零失败，容器 `RestartCount` 保持 0
 8. `curl http://localhost:8080/api/test/aot` 的 `summary.required_failed` 为 0（必要项全绿，快照类允许与 Zend 不同）
 9. `curl http://localhost:8080/api/server/table/typephp_test/admin` 返回 5 列 + 2 索引，`info.engine=InnoDB`、`info.auto_increment>0`（B6）
+10. `curl "http://localhost:8080/api/test/cms?page=1&pageSize=5"` 返回 `table=typephp_cms.news`、`page.total=24`、`first_news_cate.name` 非空、`permission_roots=3`（B7）

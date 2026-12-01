@@ -34,6 +34,13 @@ abstract class Model
     /** 完整表名；DSN 不含 dbname，所以这里要带库名，如 `typephp_test.admin` */
     protected static string $table = '';
 
+    /**
+     * 模型专属库名；留空则回落到 `database.default_database`。
+     *
+     * 跨库模型（如 CMS 的 `typephp_cms.*`）用它声明归属，避免每个模型都写死 `库.表`。
+     */
+    protected static string $database = '';
+
     protected static string $primaryKey = 'id';
 
     /** 数据库 profile；-1 表示走 `database.default_server` */
@@ -66,17 +73,19 @@ abstract class Model
     }
 
     /**
-     * 通用表名补全：没写 `库.表` 时挂到 `database.default_database` 下。
+     * 通用表名补全：没写 `库.表` 时挂到「模型自己的库」或 `database.default_database` 下。
      *
-     * 中间表（belongsToMany 的 pivot）不是模型，也要走同一套规则，否则
-     * DSN 不带 dbname 时会直接报 `1046 No database selected`。
+     * 连接 DSN 不带 dbname（要支持跨库查询），所以「这张表在哪个库」必须显式化；
+     * 已经写了 `库.表` 的直接用，模型因此也能指向别的库。
      */
     public static function qualify(string $table): string
     {
         if (str_contains($table, '.')) {
             return $table;
         }
-        $database = (string) Repository::get('database.default_database', '');
+        $database = static::$database !== ''
+            ? static::$database
+            : (string) Repository::get('database.default_database', '');
 
         return $database === '' ? $table : $database . '.' . $table;
     }

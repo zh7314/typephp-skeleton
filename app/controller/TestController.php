@@ -260,4 +260,38 @@ final class TestController
             'checks' => $cases,
         ]);
     }
+
+    /**
+     * GET /api/test/cms?page=1&pageSize=5：B7 验收——跨库模型 + 真实 CMS 结构 + 关联。
+     *
+     * 三件事一次验完：
+     * 1. `News::$database = 'typephp_cms'` 生效（表名补成 `typephp_cms.news`，不依赖 default_database）；
+     * 2. 真实 CMS 字段能穿过 `fromRow`（`is_show` / `platform` / `lang` 这些不是演示表那种简单列）；
+     * 3. `news → news_cate` 关联拿到分类名（`News::cate()`，belongsTo 单条查询）。
+     */
+    public function cmsNews(Request $request): Response
+    {
+        $page = max(1, (int) $request->queryParam('page', '1'));
+        $pageSize = min(20, max(1, (int) $request->queryParam('pageSize', '5')));
+
+        $paginator = \App\Model\Cms\News::paginate($page, $pageSize);
+
+        $firstCate = null;
+        $first = \App\Model\Cms\News::first();
+        if ($first !== null) {
+            $cate = $first->cate()->getResults();
+            if ($cate !== null) {
+                $firstCate = $cate->toRow();
+            }
+        }
+
+        return Response::json([
+            'table' => \App\Model\Cms\News::qualifiedTable(),
+            'table_of_cate' => \App\Model\Cms\NewsCate::qualifiedTable(),
+            'page' => $paginator->toArray(),
+            'first_news' => $first === null ? null : $first->toRow(),
+            'first_news_cate' => $firstCate,
+            'permission_roots' => count(\App\Model\Cms\AdminPermission::menuTree()),
+        ]);
+    }
 }
