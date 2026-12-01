@@ -672,6 +672,53 @@ Admin::updateById($id, ['role' => 'auditor']);
 原因是早先导入种子时客户端字符集不是 utf8mb4。已备份到 `.doubao/admin-before-utf8-repair.sql` 后修复为
 `E8B685E7BAA7...`（5 字符 / 15 字节），并补了 `testChineseRoundTripStaysUtf8` 用例防止回归。
 **以后导入种子务必带** `mysql --default-character-set=utf8mb4`。
+## 关联与预加载（B5）
+
+四种关联，从 `orm/src/Relations/` 暴露：`belongsTo` / `hasOne` / `hasMany` / `belongsToMany`。
+
+```php
+final class RelUser extends Model
+{
+    public function group(): BelongsTo
+    {
+        return $this->belongsTo(new RelGroup(), 'group', 'group_id');   // 传实例，不传类名
+    }
+
+    public function roles(): BelongsToMany
+    {
+        return $this->belongsToMany(new RelRole(), 'roles', 'user_role', 'user_id', 'role_id');
+    }
+}
+
+// 懒加载（单条父记录）
+$group = RelUser::findOrFail(1)->group()->getResults();     // 1 条查询
+
+// 预加载（多条父记录，N+1 不出现）
+$users = RelUser::all();
+$users[0]->group()->eagerLoad($users);                      // 1 条查询覆盖全部
+$users[1]->relation('group');                               // 读预加载结果
+```
+
+**为什么关联传「实例」而不是类名**：`new $class()` 的类名在 AOT 编译期不可见，
+编译器无法把它链进二进制；而 `new RelGroup()` 写在模型方法体里是静态可见的。
+这一条直接决定了关联方法的写法，不是风格问题。
+
+**查询次数（这就是 B5 的验收标准）**
+
+| 关联 | 懒加载 | 预加载（N 条父记录） |
+|---|---|---|
+| `belongsTo` | 1 | **1**（与 N 无关） |
+| `hasMany` / `hasOne` | 1 | **1**（与 N 无关） |
+| `belongsToMany` | 2（中间表 + 关联表） | **2**（与 N 无关） |
+
+计数方式：`QueryLogger` 开「阈值 0 + 记录全部」，用 `countQueries()` 前后相减。
+**不用「清空日志再数」**——取父记录本身就是一条查询，手动 reset 很容易漏掉一半用例（本轮真漏过）。
+
+**中间表也要补库名**：`BelongsToMany` 的 pivot 不是模型，但走的仍是同一套 `Model::qualify()`，
+否则 DSN 不带 dbname 时直接 `1046 No database selected`。
+
+**关联结果不进列集合**：模型内部用私有 `array $relations` 缓存，`toRow()` 与 `fill()` 都会把它排除——
+否则它会被当成一个叫 `relations` 的列，`create()` 时直接插库。
 ## 路线图（对应总体规划）
 
 - [x] 骨架：目录 / vendor/typephp-skeleton-core 组件化 / 配置类 / 路由 / Docker 双构建路径
@@ -687,6 +734,7 @@ Admin::updateById($id, ['role' => 'auditor']);
 - [x] A7 config 层（Repository dot-key + Registry 静态表 + 环境变量覆盖 + 未知键告警 + 双向覆盖测试）
 - [x] A8 cors 层（CorsMiddleware + CorsPolicy：origin 白名单/子域通配/预检 204/凭据回显/Vary 合并），挂在路由前阶段
 - [x] A9 全仓迁移与回归（`Route::routes(collector)` 声明式注册、配置读取统一走 Repository、自检一份两用、`{id}` 示例接口）
+- [x] B5 关联与预加载（`belongsTo` / `hasOne` / `hasMany` / `belongsToMany`，预加载固定查询条数）
 - [x] B4 模型与分页（`Model` + `Paginator`：typed property、LSB、表名补全、未知键抛错）
 - [x] B3 查询构造器（`Builder` + `Identifier`：参数绑定、标识符白名单、结构化 JOIN、无 `__call`）
 - [x] B2 SQL 日志与慢查询（`QueryLogger` + `DB::select/execute`，阈值与全量开关走 Repository，敏感绑定打码）
@@ -696,7 +744,7 @@ Admin::updateById($id, ['role' => 'auditor']);
 ## 验收基线
 
 1. `php tests/run.php` 全 PASS（12 项，断言逻辑在 `support/SelfCheck.php`，与 `tests/SelfCheckTest.php` 共用同一份）
-2. `php vendor/bin/phpunit` 全绿（contracts + database + orm + http + server + route + kernel + log + config + cors 共 247 用例（含 SelfCheckTest）；连不到 MySQL 时 database 集成用例自动 skip）
+2. `php vendor/bin/phpunit` 全绿（contracts + database + orm + http + server + route + kernel + log + config + cors 共 255 用例（含 SelfCheckTest）；连不到 MySQL 时 database 集成用例自动 skip）
 3. `php vendor/bin/php-cs-fixer fix --dry-run` 零差异
 4. `docker compose build app` 编译零报错、容器可启动
 5. `curl http://localhost:8080/` 返回 TypePhpSkeleton JSON

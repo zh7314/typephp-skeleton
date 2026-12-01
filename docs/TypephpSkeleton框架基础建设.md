@@ -168,7 +168,7 @@ contracts（值对象 + 接口，不依赖任何包）
 | B2 ✅ | database | SQL 执行日志与慢查询：通过 contracts 的 Logger 接口输出，带耗时与绑定参数 | `database/src/QueryLogger.php` | 不在 database 包里直接依赖 log 包的具体类 | 慢查询阈值可配置，日志可见 | B1 |
 | B3 ✅ | orm | `QueryBuilder`：table/select/where/whereOr/whereIn/whereNotIn/whereNull/whereNotNull/between/join/groupBy/having/orderBy/limit/offset/insert/update/delete/increment/decrement/first/get/value/count/exists | `orm/src/Query/Builder.php` + 单测 | 值一律参数绑定，列名走白名单转义；每个方法显式返回类型，不使用 `__call` | 生成的 SQL 与绑定值逐条单测快照；注入用例被拒 | B1 |
 | B4 ✅ | orm | `Model` 基类：静态 `query()/find/findOrFail/first/all/paginate/create/updateById/deleteById`，`fromRow(array): static`、`toRow(): array`；`Paginator`（数组出参：page/pageSize/total/pages/items） | `orm/src/Model.php`、`orm/src/Paginator.php` + 单测 | 属性显式声明为 typed property，不做属性魔术方法；模型属性名与列名一致，不做 snake/camel 自动转换；`static::` 依赖 late static binding——**Model 及其子类不得标 `#[Native]`**（官方：Native Class 无运行时 `zend_class_entry`，不支持 LSB 与 `new static()`） | 每表一个模型类，CRUD + 分页单测全绿；tpc 编译零报错 | B3 |
-| B5 | orm | 关联：belongsTo/hasOne/hasMany/belongsToMany，支持预加载 | `orm/src/Relations/*` | 关联方法在子类显式声明并返回 Relation 对象 | 预加载 SQL 条数断言（N+1 不出现） | B4 |
+| B5 ✅ | orm | 关联：belongsTo/hasOne/hasMany/belongsToMany，支持预加载 | `orm/src/Relations/*` | 关联方法在子类显式声明并返回 Relation 对象 | 预加载 SQL 条数断言（N+1 不出现） | B4 |
 | B6 | schema | 把现有 `database` 包里的 `MetadataService` 迁到 `schema` 包，收敛为库/表/列/索引/引擎的读取 | `schema/src/*` | 兼容 MySQL 5.7/8.0 的 information_schema 差异 | 对 mysql80 输出与现状一致 | B1 |
 | B7 | 全仓 | `docker/mysql80-init/02_cms.sql`（admin / admin_group / admin_permission / admin_log / request_log，utf8mb4_general_ci，不建外键），并写出对应模型 | init SQL + `app/Model/*` | SQL 不建外键 | 全新 compose up 后模型 CRUD 可用 | B4 |
 
@@ -374,6 +374,7 @@ F1 登录 → F2 鉴权 → F3 日志 → F4 三域 → F5 分类树 → F6–F1
 | B1 连接池 | `ConnectionFactory`（profile 建连 + env 覆盖）、`ConnectionPool`（Channel 空闲队列、min/max、超时抛 `PoolTimeoutException`、非协程退化直连）、`DB`（`run`/`transaction`/`pool`）；**删除** `Connection`；`MetadataService` 改 `withServer()`；`TestController`、`StatusController` 改用 `DB::run` | database 7 用例（2 单测 + 4 集成 + 1 env 覆盖）；`/api/test/admin` c=100 达 20,584 rps、c=400 达 18,281 rps 零失败，容器 `RestartCount` 0 |
 | A4 route 层 | 新包 `route`：`RouteCompiler` / `Route` / `RouteCollector` / `Dispatcher` / `DispatchResult` / `UrlGenerator`；`Kernel\Router` 改为薄封装；`support/Autoload.php` 补 `TypePhpSkeleton\Route\` | route 39 用例 / 291 断言；全仓 97 用例绿；AOT 编译 41 文件；镜像后 `POST /doctor` → 405 + `Allow: GET, HEAD`、`HEAD /doctor` → 200；random c=100 88,528 rps（详见 §10.6） |
 | A5 kernel 管道 | `App` 管道 ①–⑩、`MiddlewareChain`/`NextHandler`（非闭包洋葱）、`MiddlewareResolver`、`ControllerInvoker`（参数注入）、`ResponseNormalizer`、`StaticFile`（304/穿越防护）、`ExceptionHandler`；新增 `config/Middleware.php` | kernel 15 用例 / 47 断言；全仓 112 用例绿；AOT 编译 51 文件；`/api/test/param/42` 注入成 `int 42`、静态 304 与穿越 404 实测通过（详见 §10.7） |
+| B5 关联与预加载 | `orm/src/Relations/`：`Relation`（基类）+ `BelongsTo`/`HasOne`/`HasMany`/`BelongsToMany`；`Model` 增加 `newQuery()/hydrateRows()/setRelation()/relation()/hasRelation()` 与四个 protected 工厂；`Model::qualify()` 统一表名补全（中间表也走它）；关联结果存私有 `relations` 数组并在 `toRow()/fill()` 中排除 | orm 61 用例 / 150 断言（关联 8 条集成，核心断言是查询条数：belongsTo/hasMany/hasOne 预加载 1 条、belongsToMany 预加载 2 条，与父记录数无关）；全仓 255 用例 / 1049 断言；AOT 编译 84 文件；15 路由回归通过、`RestartCount` 0（详见 §10.15） |
 | B4 模型与分页 | `orm` 再补 `Model`（抽象基类：find/findOrFail/first/all/paginate/create/updateById/deleteById + fromRow/toRow + qualifiedTable）、`Paginator`、`ModelNotFoundException`；`Model::query()` 支持「只写表名、库名由 `database.default_database` 补全」；`Builder::paginate()` 先 count 再取页（不改动原 limit/offset）；新增 `Config\Database::DEFAULT_DATABASE`（Registry 38 键）与 `/api/test/model` 验收路由；新增 `app/Model/Admin.php` | orm 53 用例 / 121 断言（10 条无库单测 + 7 条集成，含中文往返）；全仓 247 用例 / 1020 断言；AOT 编译 79 文件、`/api/test/model` 实测返回分页；顺带修复 admin 种子 16 行 `display_name` 双重编码（详见 §10.14） |
 | B3 查询构造器 | 新增 `orm` 包：`Query\Builder`（where/orWhere/whereIn/whereNotIn/whereNull/whereNotNull/between/join/leftJoin/groupBy/having/orderBy/limit/offset/insert/update/delete/increment/decrement/first/get/value/count/exists）+ `Query\Identifier`（标识符白名单）+ `Query\Compiled`（SQL 与绑定同体）；`DB` 增加 `insert()` 取 `lastInsertId()` | orm 32 用例（30 编译期快照 + 2 集成，含 12 条注入拒绝）；全仓 226 用例 / 951 断言；AOT 编译 76 文件；14 条路由回归通过、`RestartCount` 0（详见 §10.13） |
 | B2 SQL 日志 | 新增 `QueryLogger`（阈值/全量开关、SQL 压行与按字符截断、敏感绑定打码）+ `DB::select()`/`DB::execute()` 计时；`Config\Database` 加 `SLOW_QUERY_MS`/`LOG_QUERIES`，kernel 启动注入 `LoggerFactory::make('sql')`；新增 `/api/test/slow-sql` | database 14 用例（新增 7 条 QueryLogger 用例）；全仓 194 用例绿；AOT 编译 72 文件；实测慢查询落 `sql` channel、快查询不记、阈值/全量开关可被环境变量覆盖（详见 §10.12） |
@@ -813,3 +814,43 @@ AOT 编译 70 文件；镜像后全部路由 200、预检 204、`RestartCount` 0
 1. 拆解写 `paginate` 在 Model 上，实际把「count + 取页」下沉到 `Builder::paginate()`，`Model::paginate()` 只做行→模型映射：这样带条件的查询（B5 关联、后续列表页）也能直接用分页，不必绕回 Model。
 2. 拆解未提「默认库」，实现新增 `database.default_database`：DSN 不带 dbname 是既定设计，模型必须能自己补全库名，否则每个模型都得硬编码测试库名。
 3. 多做了一条 `app/Model/Admin.php` 与 `/api/test/model`：拆解把模型类放在 B7，但 B4 的验收项「tpc 编译零报错」不足以证明 LSB 在二进制里成立，必须有可跑的入口。
+
+### 10.15 B5 关联与预加载（已完成）
+
+| 交付 | 说明 |
+|---|---|
+| `orm/src/Relations/Relation` | 基类：持有 `parent`/`related`（**实例**）、`name`、`foreignKey`、`ownerKey`；`distinctValues()` 做 IN 键去重与空值过滤 |
+| `BelongsTo` / `HasOne` / `HasMany` | 懒加载 1 条查询；`eagerLoad()` 1 条查询 + 内存分组回填 |
+| `BelongsToMany` | 中间表直查（不建中间模型）；懒加载 2 条、预加载 2 条，与父记录数无关 |
+| `Model` 增补 | `newQuery()`（实例级，避免 `new $class()`）、`hydrateRows()`、`setRelation()/relation()/hasRelation()`、四个 protected 工厂、`qualify()` |
+| 数据隔离 | 关联结果存私有 `array $relations`，`toRow()` 与列白名单都排除它 |
+
+**关键设计：关联传实例，不传类名。** `new $class()` 的动态类名在 AOT 编译期不可见，
+编译器不会把目标类链进二进制；`new RelGroup()` 写在模型方法体里才是静态可见的。
+这条不是风格偏好，是 AOT 的硬约束，也决定了子类关联方法的写法。
+
+**本轮踩到并记录的坑**
+
+| 坑 | 现象 | 解法 |
+|---|---|---|
+| 中间表没补库名 | `belongsToMany` 报 `1046 No database selected` | pivot 也走 `Model::qualify()`；`qualifiedTable()` 重构成调用 `qualify()`，一处规则两处用 |
+| 计数起点算错 | 7 条关联用例集体「多一条查询」 | 取父记录本身也是一条查询；改用 `countQueries()` 前后相减，而不是清空 records（手动 reset 漏掉了 5 个用例） |
+| PowerShell 批量替换改坏源码 | `RelGroup.php` 的 `HasOne` 被替换成命名空间内不存在的类，`TypeError` | 这类改写一律用 Edit 逐处改，改完 `php -l` + 回读 |
+| 关联缓存混进列集合 | `get_object_vars($this)` 带出 `relations`，会被当成一列 | `toRow()`/`ownColumns()` 显式排除，并加用例 `testRelationStorageIsNotAColumn` 锁住 |
+
+**实测**
+
+| 项 | 结果 |
+|---|---|
+| `phpunit --testsuite orm` | 61 用例 / 150 断言，0 跳过 |
+| 全仓 `phpunit` | 255 用例 / 1049 断言，2 跳过 |
+| 自检 / 风格 | 12 checks 0 failed；141 文件零差异 |
+| AOT 编译 | 84 文件（+Relations 5 个类） |
+| 接口 | 15 条路由全 200，`/api/test/model` 中文正常，`RestartCount` 0 |
+
+**偏离（相对原拆解）**
+
+1. 拆解只要求「关联 + 预加载」，未定 API 形态。这里把预加载放在 `Relation::eagerLoad($models)` 而不是 `Builder::with()`：
+   `with()` 需要 Builder 反过来知道模型与关联声明，会把 orm 的依赖绕成环；`eagerLoad` 由调用方显式触发，链路单向。
+2. 关联结果用 `relation('name')` 读，而不是把关联做成同名属性：模型坚持 typed property，不做属性魔术（B4 的约定延续）。
+3. 中间表用 Builder 直查，未建中间模型：两个整数列不值得一层映射，且中间表通常还要带额外列（时间、排序），后续真需要再加。

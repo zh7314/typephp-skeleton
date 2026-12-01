@@ -8,6 +8,10 @@ use InvalidArgumentException;
 use TypePhpSkeleton\Config\Repository;
 use TypePhpSkeleton\Orm\Exception\ModelNotFoundException;
 use TypePhpSkeleton\Orm\Query\Builder;
+use TypePhpSkeleton\Orm\Relations\BelongsTo;
+use TypePhpSkeleton\Orm\Relations\BelongsToMany;
+use TypePhpSkeleton\Orm\Relations\HasMany;
+use TypePhpSkeleton\Orm\Relations\HasOne;
 
 /**
  * 模型基类。
@@ -35,6 +39,16 @@ abstract class Model
     /** 数据库 profile；-1 表示走 `database.default_server` */
     protected static int $serverId = -1;
 
+    /**
+     * 已加载的关联结果（懒加载/预加载都写这里）。
+     *
+     * 不用动态属性存：动态属性既过不了 `strict_types` 下的类型检查，也没法在 AOT 里可靠创建。
+     * 这个字段必须从 `toRow()` 与列白名单里排除，见 `ownColumns()`。
+     *
+     * @var array<string, mixed>
+     */
+    private array $relations = [];
+
     public static function query(): Builder
     {
         return (new Builder())->table(static::qualifiedTable())->onServer(static::$serverId);
@@ -48,7 +62,17 @@ abstract class Model
      */
     public static function qualifiedTable(): string
     {
-        $table = static::$table;
+        return static::qualify(static::$table);
+    }
+
+    /**
+     * 通用表名补全：没写 `库.表` 时挂到 `database.default_database` 下。
+     *
+     * 中间表（belongsToMany 的 pivot）不是模型，也要走同一套规则，否则
+     * DSN 不带 dbname 时会直接报 `1046 No database selected`。
+     */
+    public static function qualify(string $table): string
+    {
         if (str_contains($table, '.')) {
             return $table;
         }
@@ -85,7 +109,111 @@ abstract class Model
      */
     public function toRow(): array
     {
-        return get_object_vars($this);
+        $row = get_object_vars($this);
+        unset($row['relations']);
+
+        return $row;
+    }
+
+    /**
+     * 实例级查询入口：与 `static::query()` 等价，但可以从关联里拿到的实例上调用，
+     * 不必在关联类里写 `new $class()`（AOT 编译期看不见动态类名）。
+     */
+    public function newQuery(): Builder
+    {
+        return static::query();
+    }
+
+    /**
+     * 把原始行批量转成模型（列表/关联用）。
+     *
+     * @param list<array<string, mixed>> $rows
+     * @return list<static>
+     */
+    public function hydrateRows(array $rows): array
+    {
+        $models = [];
+        foreach ($rows as $row) {
+            $models[] = static::fromRow($row);
+        }
+
+        return $models;
+    }
+
+    /** 关联结果写入（懒加载/预加载统一入口） */
+    public function setRelation(string $name, mixed $value): void
+    {
+        $this->relations[$name] = $value;
+    }
+
+    public function relation(string $name, mixed $default = null): mixed
+    {
+        return $this->relations[$name] ?? $default;
+    }
+
+    public function hasRelation(string $name): bool
+    {
+        return array_key_exists($name, $this->relations);
+    }
+
+    // ---------------------------------------------------------------- 关联声明
+
+    /**
+     * 子类里这样写（`$related` 传 new 出来的实例，供编译器看见类）：
+     *   `return $this->hasMany(new AdminLog(), 'logs', 'admin_id');`
+     */
+    protected function hasMany(Model $related, string $name, string $foreignKey, string $localKey = ''): HasMany
+    {
+        return new HasMany(
+            $this,
+            $related,
+            $name,
+            $foreignKey,
+            $localKey === '' ? static::$primaryKey : $localKey
+        );
+    }
+
+    protected function hasOne(Model $related, string $name, string $foreignKey, string $localKey = ''): HasOne
+    {
+        return new HasOne(
+            $this,
+            $related,
+            $name,
+            $foreignKey,
+            $localKey === '' ? static::$primaryKey : $localKey
+        );
+    }
+
+    protected function belongsTo(Model $related, string $name, string $foreignKey, string $ownerKey = ''): BelongsTo
+    {
+        return new BelongsTo(
+            $this,
+            $related,
+            $name,
+            $foreignKey,
+            $ownerKey === '' ? $related->primaryKey() : $ownerKey
+        );
+    }
+
+    protected function belongsToMany(
+        Model $related,
+        string $name,
+        string $pivotTable,
+        string $foreignPivotKey,
+        string $relatedPivotKey,
+        string $parentKey = '',
+        string $relatedKey = ''
+    ): BelongsToMany {
+        return new BelongsToMany(
+            $this,
+            $related,
+            $name,
+            $pivotTable,
+            $foreignPivotKey,
+            $relatedPivotKey,
+            $parentKey === '' ? static::$primaryKey : $parentKey,
+            $relatedKey === '' ? $related->primaryKey() : $relatedKey
+        );
     }
 
     public function getKey(): mixed
@@ -195,8 +323,7 @@ abstract class Model
      */
     protected function fill(array $row): void
     {
-        // get_object_vars 在类作用域内返回「含 protected 的实例属性」，正好是模型的列集合
-        $columns = get_object_vars($this);
+        $columns = $this->ownColumns();
         foreach ($row as $column => $value) {
             if (!array_key_exists($column, $columns)) {
                 continue;
@@ -206,12 +333,28 @@ abstract class Model
     }
 
     /**
+     * 模型声明的列集合（属性名 => 当前值）。
+     *
+     * `get_object_vars` 会带出内部字段 `relations`，必须排除，否则它会被当成一个列。
+     *
+     * @return array<string, mixed>
+     */
+    private function ownColumns(): array
+    {
+        $columns = get_object_vars($this);
+        unset($columns['relations']);
+
+        return $columns;
+    }
+
+    /**
      * @param array<string, mixed> $attributes
      * @return array<string, mixed>
      */
     private static function filterAttributes(array $attributes): array
     {
-        $columns = get_object_vars(new static());
+        $model = new static();
+        $columns = $model->ownColumns();
         $data = [];
         foreach ($attributes as $column => $value) {
             if (!array_key_exists($column, $columns)) {
