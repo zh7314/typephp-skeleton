@@ -36,7 +36,7 @@
 | ID | 任务 | 状态 | 产物 |
 |---|---|---|---|
 | T-M0-01 | TypePHP 铁律梳理 + 双 skill（typephp-aot / internals） | ✅ | docs/ 双 skill |
-| T-M0-02 | webman 式骨架（vendor/typephp-skeleton 三组件包） | ✅ | 骨架仓库 |
+| T-M0-02 | webman 式骨架（vendor/typephp-skeleton-core 三组件包） | ✅ | 骨架仓库 |
 | T-M0-03 | docker 编译引擎 + compose + 定制 builder 镜像（swoole 6.3.0） | ✅ | docker/builder/Dockerfile |
 | T-M0-04 | Spike-A Fiber 穿越 native 栈帧 / Spike-B AOT+Swoole 协程 HTTP | ✅ | /parallel 10 协程 501ms |
 

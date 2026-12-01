@@ -1,5 +1,5 @@
 {
-  "name": "typephp-skeleton/kernel",
+  "name": "typephp-skeleton-core/kernel",
   "type": "library",
   "description": "TypePhpSkeleton HTTP kernel skeleton (Router/Request/Response/Kernel) for TypePHP",
   "license": "GPL-3.0-or-later",

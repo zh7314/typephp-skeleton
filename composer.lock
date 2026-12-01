@@ -1,0 +1,103 @@
+{
+    "_readme": [
+        "This file locks the dependencies of your project to a known state",
+        "Read more about it at https://getcomposer.org/doc/01-basic-usage.md#installing-dependencies",
+        "This file is @generated automatically"
+    ],
+    "content-hash": "e394d903eeba2ba024cc908ee9794a80",
+    "packages": [
+        {
+            "name": "typephp-skeleton-core/contracts",
+            "version": "dev-master",
+            "dist": {
+                "type": "path",
+                "url": "vendor/typephp-skeleton-core/contracts",
+                "reference": "0a0c8a7193d1c994fa0cd2eed2fe94ae601072a0"
+            },
+            "require": {
+                "php": ">=8.4"
+            },
+            "type": "library",
+            "autoload": {
+                "psr-4": {
+                    "TypePhpSkeleton\\Contracts\\": "src/"
+                }
+            },
+            "license": [
+                "GPL-3.0-or-later"
+            ],
+            "description": "TypePhpSkeleton shared interfaces and contracts",
+            "transport-options": {
+                "symlink": false,
+                "relative": true
+            }
+        },
+        {
+            "name": "typephp-skeleton-core/database",
+            "version": "dev-master",
+            "dist": {
+                "type": "path",
+                "url": "vendor/typephp-skeleton-core/database",
+                "reference": "2780c508a0c9bda8e03dcd1488f04552479f18af"
+            },
+            "require": {
+                "ext-pdo_mysql": "*",
+                "php": ">=8.4"
+            },
+            "type": "library",
+            "autoload": {
+                "psr-4": {
+                    "TypePhpSkeleton\\Database\\": "src/"
+                }
+            },
+            "license": [
+                "GPL-3.0-or-later"
+            ],
+            "description": "TypePhpSkeleton database layer: PDO connection + information_schema metadata service",
+            "transport-options": {
+                "symlink": false,
+                "relative": true
+            }
+        },
+        {
+            "name": "typephp-skeleton-core/kernel",
+            "version": "dev-master",
+            "dist": {
+                "type": "path",
+                "url": "vendor/typephp-skeleton-core/kernel",
+                "reference": "efede807fe6c8d808f94cf60e419de3aff65cd01"
+            },
+            "require": {
+                "ext-json": "*",
+                "php": ">=8.4"
+            },
+            "type": "library",
+            "autoload": {
+                "psr-4": {
+                    "TypePhpSkeleton\\Kernel\\": "src/"
+                }
+            },
+            "license": [
+                "GPL-3.0-or-later"
+            ],
+            "description": "TypePhpSkeleton HTTP kernel skeleton (Router/Request/Response/Kernel) for TypePHP",
+            "transport-options": {
+                "symlink": false,
+                "relative": true
+            }
+        }
+    ],
+    "packages-dev": [],
+    "aliases": [],
+    "minimum-stability": "dev",
+    "stability-flags": {},
+    "prefer-stable": true,
+    "prefer-lowest": false,
+    "platform": {
+        "php": ">=8.4",
+        "ext-pdo_mysql": "*",
+        "ext-json": "*"
+    },
+    "platform-dev": {},
+    "plugin-api-version": "2.9.0"
+}

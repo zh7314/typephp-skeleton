@@ -1,7 +1,7 @@
 # TypephpSkeleton 框架基础建设文档
 
 > 版本：2.1（2026-12-01）。2.1 修订：新增前提 4 与任务 A0（PSR 编码规范），SP6 增加纯接口包编译验证，G1 门禁并入 PSR-12 风格检查。逐条结论见《开发与组件规范》第九节。
-> 定位：以 **TypePHP + Swoole** 为底座、参考 **webman 2.2.3** 的组件划分与官方手册接口形态，重写一套可被 AOT 编译成二进制的框架。基础能力（orm、路由、中间件、session 等）全部按 Composer 包标准开发，放在 `vendor/typephp-skeleton/<包名>/`，命名空间 `TypePhpSkeleton\<包名>`。
+> 定位：以 **TypePHP + Swoole** 为底座、参考 **webman 2.2.3** 的组件划分与官方手册接口形态，重写一套可被 AOT 编译成二进制的框架。基础能力（orm、路由、中间件、session 等）全部按 Composer 包标准开发，放在 `vendor/typephp-skeleton-core/<包名>/`，命名空间 `TypePhpSkeleton\<包名>`。
 > 本文是任务拆解的唯一依据；《CMS骨架任务拆解.md》《TypephpSkeleton项目规划.md》已被本文取代，仅留档。
 > 配套文档：`docs/开发与组件规范.md`（包规范）、`docs/Docker运行说明.md`（构建与运行）。
 > **TypePHP 规则以官方文档为准**：`docs/skill/typephp-skill/SKILL.md`（官方文档提炼的规范）及其权威清单 `references/zh-cn/INCOMPATIBLE_PHP_FEATURES.md`。写代码一律照官方文档，本文第二节只说明每条官方规则在框架里的落点，不新增也不放宽规则。
@@ -13,7 +13,7 @@
 
 1. **可编译才算完成**：每个包的每次合并都要通过 builder 容器内 `tpc` 编译，并在编译出的二进制上跑通集成测试。只在解释器下能跑的代码不算交付。
 2. **不复用 Eloquent**（已定）：ORM 由本项目的 `orm` 包重写，保留 webman 的调用习惯（`Model::find`、`Db::table()->where()`、`paginate`）。不直接引入 `illuminate/database` 的依据是官方规则：魔术方法、宏、动态属性属于动态调用，只能走 Zend 运行时回退，没有原生优化；参数按静态签名校验，不允许多传或少传；需要覆盖的继承关系必须在同一次编译内。
-3. **包名锁定**：`vendor/typephp-skeleton/`、`TypePhpSkeleton\`、环境变量前缀 `TYPEPHP_SKELETON_`，不再更改。
+3. **包名锁定**：`vendor/typephp-skeleton-core/`、`TypePhpSkeleton\`、环境变量前缀 `TYPEPHP_SKELETON_`，不再更改。
 4. **代码遵循 PSR 基础规范**：PSR-1、PSR-4、PSR-12 必须遵守；接口类 PSR（3/7/11/14/15/16）逐个决定是否采用，结论和依据见《开发与组件规范》第九节。
 
 ---

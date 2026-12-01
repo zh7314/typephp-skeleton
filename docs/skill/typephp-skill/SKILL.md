@@ -9,7 +9,7 @@ description: TypePHP（Swoole 官方 PHP AOT 编译器）开发规范与工具�
 
 ## 1. 何时使用本技能
 
-- 编写、修改会被 `tpc` 编译的 PHP 代码（typephp-skeleton 的 `app/` `config/` `support/` `vendor/typephp-skeleton/`）
+- 编写、修改会被 `tpc` 编译的 PHP 代码（typephp-skeleton 的 `app/` `config/` `support/` `vendor/typephp-skeleton-core/`）
 - 排查 "tpc 编译报错"、"编译产物运行异常"、"ABI / libphp / libphpx 不一致"
 - 决策某个 PHP 语法/特性在 TypePHP 下能否使用
 - 需要编译期代码生成属性（#[Getter]/#[Constructor] 等）、强类型容器、C++ 互操作、php-builder 私有运行时（含 Swoole 扩展）
@@ -71,7 +71,7 @@ php tests/run.php
 # 3. AOT 编译预检（只生成 C++ 不链接，秒级验证可编译性）
 tpc project.yml --dry
 #   或 Docker 化：
-docker compose -f typephp-skeleton/docker-compose.yml run --rm builder-static
+docker compose -f typephp-skeleton-core/docker-compose.yml run --rm builder-static
 
 # 4. 完整编译
 tpc project.yml -O2 -o typephp-skeleton
@@ -117,7 +117,7 @@ job: 8
 build-dir: build
 cxx-std: c++17
 sources:                  # 只放"类+静态方法"的目录，禁止顶层可执行语句
-  - vendor/typephp-skeleton
+  - vendor/typephp-skeleton-core
   - support
   - config
   - app
@@ -181,5 +181,5 @@ ignore: [build, dist, tests, web]
 `php run-tests.php -q -j8 --compiler ./tpc tests/compiler`
 
 ### 8.4 项目内配套文档
-- `typephp-skeleton/docs/开发与组件规范.md` —— 分层/Composer 包/配置路由/质量门禁（本 skill 的工程落地规范）
-- `typephp-skeleton/README.md` —— 常用命令与路线图
+- `typephp-skeleton-core/docs/开发与组件规范.md` —— 分层/Composer 包/配置路由/质量门禁（本 skill 的工程落地规范）
+- `typephp-skeleton-core/README.md` —— 常用命令与路线图

@@ -18,9 +18,9 @@ final class Autoload
         'App\\' => 'app/',
         'Support\\' => 'support/',
         'Config\\' => 'config/',
-        'TypePhpSkeleton\\Kernel\\' => 'vendor/typephp-skeleton/kernel/src/',
-        'TypePhpSkeleton\\Database\\' => 'vendor/typephp-skeleton/database/src/',
-        'TypePhpSkeleton\\Contracts\\' => 'vendor/typephp-skeleton/contracts/src/',
+        'TypePhpSkeleton\\Kernel\\' => 'vendor/typephp-skeleton-core/kernel/src/',
+        'TypePhpSkeleton\\Database\\' => 'vendor/typephp-skeleton-core/database/src/',
+        'TypePhpSkeleton\\Contracts\\' => 'vendor/typephp-skeleton-core/contracts/src/',
     ];
 
     public static function boot(): void

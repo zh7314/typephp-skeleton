@@ -4,9 +4,9 @@ dist/
 bin/
 
 # Composer：第三方依赖由 composer install 生成，不入库；
-# vendor/typephp-skeleton/* 是第一方组件包，源码必须入库（见下方白名单例外）
+# vendor/typephp-skeleton-core/* 是第一方组件包，源码必须入库（见下方白名单例外）
 vendor/*
-!vendor/typephp-skeleton/
+!vendor/typephp-skeleton-core/
 
 # 前端
 web/node_modules/

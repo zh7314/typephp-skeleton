@@ -4,15 +4,15 @@
 代码骨架参考 `webman-2.2.3`，编译底座复用 `docker-typephp-builder`（tinywan/typephp-builder）。
 
 - 项目总体规划见上级目录 `../TypeAdmin项目规划.md`
-- **开发与组件规范（vendor/typephp-skeleton Composer 包标准 / TypePHP 编码铁律）：`docs/开发与组件规范.md`**
+- **开发与组件规范（vendor/typephp-skeleton-core Composer 包标准 / TypePHP 编码铁律）：`docs/开发与组件规范.md`**
 - TypePHP 兼容性边界：`../typephp/docs/zh-cn/INCOMPATIBLE_PHP_FEATURES.md`
 
 ---
 
-## 目录结构（webman 风格 + vendor→vendor/typephp-skeleton 改造）
+## 目录结构（webman 风格 + vendor→vendor/typephp-skeleton-core 改造）
 
 ```
-typephp-skeleton/
+typephp-skeleton-core/
 ├── app/                      # 业务层（webman 同构）
 │   ├── controller/           #   控制器：Server / Database / Table / Sql 域
 │   ├── middleware/           #   中间件
@@ -24,11 +24,11 @@ typephp-skeleton/
 │   ├── Database.php          #   TypePHP 编译（全局作用域只允许声明），
 │   ├── Server.php            #   故改为「类常量 + 静态方法」
 │   └── Route.php             #   路由表："GET /path" => [Class, method]
-├── vendor/typephp-skeleton/                      # ⚠️ vendor→vendor/typephp-skeleton：第一方组件库（原 vendor 位置）
+├── vendor/typephp-skeleton-core/                      # ⚠️ vendor→vendor/typephp-skeleton-core：第一方组件库（原 vendor 位置）
 │   ├── kernel/               #   HTTP 内核：Kernel/Router/Request/Response
 │   ├── database/             #   PDO 连接 + information_schema 元数据服务
 │   └── contracts/            #   接口契约（MiddlewareInterface 等）
-│   （每个 vendor/typephp-skeleton/* 自带 composer.json，可独立发布成 Composer 包；根 composer.json
+│   （每个 vendor/typephp-skeleton-core/* 自带 composer.json，可独立发布成 Composer 包；根 composer.json
 │     以 path repository 引用，随时可拆包发版，发布后换回正常 vendor 依赖）
 ├── support/                  # 引导层（webman support 对应物）
 │   ├── Autoload.php          #   零依赖 PSR-4 自动加载（仅开发期用；bin 模式静态编译无需）
@@ -47,7 +47,7 @@ typephp-skeleton/
 |---|---|---|
 | `config/*.php` return 数组 | `Config\Xxx` 类常量 + 静态方法 | bin 模式全局作用域禁止可执行语句 |
 | `start.php` require autoload | dev 专用，不进 tpc sources | require 动态加载受限 |
-| Composer vendor 运行时加载 | `vendor/typephp-skeleton/` 第一方包直接进 sources 编译；第三方依赖尽量归零 | embedded-files 打包限制多、体积大 |
+| Composer vendor 运行时加载 | `vendor/typephp-skeleton-core/` 第一方包直接进 sources 编译；第三方依赖尽量归零 | embedded-files 打包限制多、体积大 |
 | 弱类型随处可用 | 全量 `declare(strict_types=1)` + 属性强类型 + readonly | TypePHP 恒开严格类型，native 类型直映 C++ |
 
 ## 常用命令
@@ -82,7 +82,7 @@ docker run --rm tinywan/typephp-builder:alpine doctor
 
 ## 路线图（对应总体规划）
 
-- [x] 骨架：目录 / vendor/typephp-skeleton 组件化 / 配置类 / 路由 / Docker 双构建路径
+- [x] 骨架：目录 / vendor/typephp-skeleton-core 组件化 / 配置类 / 路由 / Docker 双构建路径
 - [x] M0 spike 前半（容器基线）：Swoole 6 协程 HTTP + PDO（SWOOLE_HOOK_ALL）在 Docker 容器内验证通过，
   10 协程并发 SELECT SLEEP(0.5) 实测 502ms（串行基线 5000ms）→ `Kernel::serve()` 确定采用协程常驻骨架
 - [ ] M0 spike 后半：`tpc --php-builder='extensions: [swoole]; zts: on'` 编译验证协程穿越 AOT native 栈帧

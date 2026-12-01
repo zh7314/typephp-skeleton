@@ -20,10 +20,10 @@ job: 8
 build-dir: build
 cxx-std: c++17
 
-# 全部第一方源码目录：app（业务）/ config（配置类）/ vendor/typephp-skeleton（组件库）/ support（引导）
+# 全部第一方源码目录：app（业务）/ config（配置类）/ vendor/typephp-skeleton-core（组件库）/ support（引导）
 # config 与 support 是"类 + 静态方法"设计，无顶层可执行语句，可直接编译
 sources:
-  - vendor/typephp-skeleton
+  - vendor/typephp-skeleton-core
   - support
   - config
   - app

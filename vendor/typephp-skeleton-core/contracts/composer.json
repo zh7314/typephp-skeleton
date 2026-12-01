@@ -1,5 +1,5 @@
 {
-  "name": "typephp-skeleton/contracts",
+  "name": "typephp-skeleton-core/contracts",
   "type": "library",
   "description": "TypePhpSkeleton shared interfaces and contracts",
   "license": "GPL-3.0-or-later",

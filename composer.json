@@ -7,14 +7,14 @@
     "php": ">=8.4",
     "ext-pdo_mysql": "*",
     "ext-json": "*",
-    "typephp-skeleton/kernel": "*",
-    "typephp-skeleton/database": "*",
-    "typephp-skeleton/contracts": "*"
+    "typephp-skeleton-core/kernel": "*",
+    "typephp-skeleton-core/database": "*",
+    "typephp-skeleton-core/contracts": "*"
   },
   "repositories": [
     {
       "type": "path",
-      "url": "vendor/typephp-skeleton/*",
+      "url": "vendor/typephp-skeleton-core/*",
       "options": {
         "symlink": false
       }
