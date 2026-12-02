@@ -6,6 +6,7 @@ namespace TypePhpSkeleton\Server;
 
 use TypePhpSkeleton\Contracts\HttpHandlerInterface;
 use TypePhpSkeleton\Contracts\Response;
+use TypePhpSkeleton\Contracts\TcpHandlerInterface;
 use TypePhpSkeleton\Contracts\WebSocketHandlerInterface;
 use TypePhpSkeleton\Http\SwooleRequestAdapter;
 use TypePhpSkeleton\Http\SwooleResponseWriter;
@@ -14,6 +15,8 @@ use TypePhpSkeleton\Server\Connection\RegistryHolder;
 use TypePhpSkeleton\Server\Listener\SseListener;
 use TypePhpSkeleton\Server\Listener\WebSocketListener;
 use TypePhpSkeleton\Server\Relay\SseRelay;
+use TypePhpSkeleton\Server\Tcp\TcpConfig;
+use TypePhpSkeleton\Server\Tcp\TcpListener;
 use TypePhpSkeleton\Server\Timer\TimerService;
 
 /**
@@ -31,6 +34,8 @@ final class HttpServer
 
     private ?SseListener $sse = null;
 
+    private ?TcpListener $tcp = null;
+
     public function __construct(
         private readonly ListenConfig $config,
         private readonly HttpHandlerInterface $handler,
@@ -40,6 +45,8 @@ final class HttpServer
         private readonly ?TimerService $timers = null,
         private readonly ?SseConfig $sseConfig = null,
         private readonly ?SseRelay $relay = null,
+        private readonly ?TcpConfig $tcpConfig = null,
+        private readonly ?TcpHandlerInterface $tcpHandler = null,
     ) {
     }
 
@@ -95,6 +102,14 @@ final class HttpServer
             );
             echo 'serve: sse on ' . $this->sseConfig->path . ' (heartbeat='
                 . $this->sseConfig->heartbeatSeconds . "s)\n";
+        }
+
+        if ($this->tcpConfig !== null && $this->tcpConfig->isEnabled() && $this->tcpHandler !== null) {
+            $this->tcp = new TcpListener($this->tcpConfig, $this->tcpHandler);
+            $tcp = $this->tcp;
+            \Swoole\Coroutine::create(static function () use ($tcp): void {
+                $tcp->start();
+            });
         }
 
         $server->handle('/', static function (\Swoole\Http\Request $req, \Swoole\Http\Response $res) use ($self, $inflight): void {
@@ -181,6 +196,8 @@ final class HttpServer
         if ($this->relay !== null) {
             $this->relay->stop();
         }
+        // TCP 独立端口：先停 accept 再关在连，连接协程自己退出
+        $this->tcp?->stop();
         $drained = $inflight->waitUntilIdle(
             (float) $this->config->gracefulTimeout,
             static function (float $seconds): void {

@@ -127,6 +127,7 @@ docker exec -i typephp-skeleton-mysql80 mysql -uroot -proot < docker/mysql80-ini
 | GET | `/api/test/timer` | **测试 API**：定时任务观测（ticks / once_ran / boom_runs / uptime） |
 | GET | `/api/test/sse/push?channel=room&msg=hi` | **测试 API**：往 SSE 频道推一条，返回 `pid` / `sent`（本副本命中）/ `relayed`（是否已发中继） |
 | SSE | `/events?channel=room&uid=` | SSE 事件流（与 HTTP 同端口，不进路由表）：先发 `: connected`，空闲按心跳 `: ping` |
+| TCP | `9502`（独立端口） | 原生 TCP：默认 `line` 协议（`\n` 分帧），`TYPEPHP_SKELETON_TCP_PROTOCOL=length_prefix` 切 4 字节长度头；`ping`→`pong`、其它→`echo:` |
 
 示例：
 

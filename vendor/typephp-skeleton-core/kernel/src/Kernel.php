@@ -106,15 +106,19 @@ final class Kernel
             }
         }
 
+        $listen = \TypePhpSkeleton\Server\ListenConfig::fromConfig();
+
         \TypePhpSkeleton\Server\ServerManager::run(
             RouterHandler::make(),
-            \TypePhpSkeleton\Server\ListenConfig::fromConfig(),
+            $listen,
             (bool) \TypePhpSkeleton\Config\Repository::get('server.http_compression', true),
             $wsPath === '' ? null : new \App\WebSocket\EchoHandler(),
             $wsPath,
             $timers,
             $sse,
             $relay,
+            \TypePhpSkeleton\Server\Tcp\TcpConfig::fromConfig($listen->reusePort),
+            new \App\Tcp\EchoHandler(),
         );
     }
 

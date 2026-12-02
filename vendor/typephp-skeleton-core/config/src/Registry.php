@@ -57,6 +57,13 @@ final class Registry
             'sse.relay_enabled' => static fn (): bool => \Config\Sse::RELAY_ENABLED,
             'sse.relay_channel' => static fn (): string => \Config\Sse::RELAY_CHANNEL,
 
+            // config/Tcp.php
+            'tcp.enabled' => static fn (): bool => \Config\Tcp::ENABLED,
+            'tcp.host' => static fn (): string => \Config\Tcp::HOST,
+            'tcp.port' => static fn (): int => \Config\Tcp::PORT,
+            'tcp.protocol' => static fn (): string => \Config\Tcp::PROTOCOL,
+            'tcp.max_frame' => static fn (): int => \Config\Tcp::MAX_FRAME,
+
             // config/Database.php
             'database.servers' => static fn (): array => \Config\Database::SERVERS,
             'database.default_server' => static fn (): int => \Config\Database::DEFAULT_SERVER,

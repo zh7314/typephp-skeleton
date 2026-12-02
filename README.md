@@ -1144,6 +1144,28 @@ curl "http://localhost:8080/api/test/sse/push?channel=room&msg=hello"
 - **跨副本（D5.1）**：每条推送先投本副本、再发 Redis pub/sub（`sse:relay`），各副本订阅后转发给本地连接并跳过自己发的；
   Redis 不可用时自动降级为「只投本副本」，推送接口返回 `relayed:false`。实测 4 副本 8 个客户端，一次推送 8/8 全收到。
 
+## 原生 TCP（D3）
+
+独立端口 `9502`（`Config\Tcp::PORT`，`TYPEPHP_SKELETON_TCP_PORT=0` 可关），协议二选一：
+
+| 协议 | 帧格式 | 适用 |
+|---|---|---|
+| `line`（默认） | `\n` 分隔，兼容 `\r\n` | telnet / 手写脚本调试 |
+| `length_prefix` | 4 字节大端长度 + 负载 | 二进制、定长解析 |
+
+```bash
+# 容器内冒烟：ping→pong、hello→echo:hello、quit→不回包
+docker run --rm --network typephp-skeleton_default -v "${PWD}:/app" -w /app \
+  phpswoole/swoole:php8.4-alpine php scripts/tcp-client.php --host=app --port=9502
+# 换协议：TYPEPHP_SKELETON_TCP_PROTOCOL=length_prefix 重启 app，再加 --protocol=length_prefix
+```
+
+- 业务只实现 `Contracts\TcpHandlerInterface`（`handle(string $frame, string $connectionId): ?string`，返回 null 不回包），
+  示例 `App\Tcp\EchoHandler`；拆帧在 `Server\Tcp\FrameDecoder`（半包留存、粘包一次切多帧、超 `MAX_FRAME` 断连）；
+- **多副本必须 `SO_REUSEPORT`**（由 `ListenConfig::reusePort` 透传）：否则第 2 个进程 bind 失败、直接少副本；
+- 收帧用**阻塞 `recv()`**：带超时版空闲 1s 就返回 `false`，与「对端关闭」无法区分，会把空闲连接误断（实测踩过）；
+- 停机：`TcpListener::stop()` 先 `shutdown()` 再逐个 `close()`，连接协程收到 `false` 自行退出（实测 433ms）。
+
 ## 路线图（对应总体规划）
 
 - [x] 骨架：目录 / vendor/typephp-skeleton-core 组件化 / 配置类 / 路由 / Docker 双构建路径
@@ -1184,7 +1206,8 @@ curl "http://localhost:8080/api/test/sse/push?channel=room&msg=hello"
 - [x] D4 定时任务（`TimerService`：tick/after/取消/异常隔离/不补跑积压；`/api/test/timer` 实测 ticks≈uptime）
 - [x] D5 SSE（`/events` 分流 + 每连接队列收敛写 + 心跳 + 停机 `closeAll()`；双客户端收推送、`docker stop` 444ms 实测）
 - [x] D5.1 SSE 跨副本中继（Redis pub/sub，origin 去重；4 副本 8 客户端一次推送 8/8 收到）
-- [ ] D3 原生 TCP（Line/LengthPrefix 协议 + 粘包/半包单测）、E2/E4 工程化（CI 收尾、验收包）
+- [x] D3 原生 TCP（`line` / `length_prefix` 拆帧 + `FrameDecoder` 半包/粘包/超限单测 + 多副本 REUSEPORT；9502 实测 ping/echo）
+- [ ] E2/E4 工程化（CI 收尾、验收包）
 - [x] G3 AOT 编译（161 文件）+ G6 镜像重建与端点冒烟（2026-12-02，`/api/test/cache`、`/api/test/redis` 全绿，`RestartCount` 0）
 - [ ] T1 **TypePHP IDE Helper**（用户要求排到最后）：为框架类生成 `.phpstorm.meta.php` + 模型属性 docblock，
       让 IDE 认识 `Config\*` 常量、`Model` 的动态列、`Response::json()` 返回类型；详见

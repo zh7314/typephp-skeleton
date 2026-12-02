@@ -6,6 +6,7 @@ namespace TypePhpSkeleton\Server;
 
 use TypePhpSkeleton\Contracts\HttpHandlerInterface;
 use TypePhpSkeleton\Contracts\WebSocketHandlerInterface;
+use TypePhpSkeleton\Server\Tcp\TcpConfig;
 use TypePhpSkeleton\Server\Timer\TimerService;
 
 /**
@@ -24,12 +25,14 @@ final class ServerManager
         ?TimerService $timers = null,
         ?SseConfig $sse = null,
         ?\TypePhpSkeleton\Server\Relay\SseRelay $relay = null,
+        ?TcpConfig $tcp = null,
+        ?\TypePhpSkeleton\Contracts\TcpHandlerInterface $tcpHandler = null,
     ): void {
         if (!$config->isValid()) {
             echo 'serve: 监听配置非法（port=' . $config->port . ', max_conn=' . $config->maxConn
                 . ', graceful_timeout=' . $config->gracefulTimeout . "）\n";
             return;
         }
-        (new HttpServer($config, $handler, $compression, $webSocket, $webSocketPath, $timers, $sse, $relay))->run();
+        (new HttpServer($config, $handler, $compression, $webSocket, $webSocketPath, $timers, $sse, $relay, $tcp, $tcpHandler))->run();
     }
 }

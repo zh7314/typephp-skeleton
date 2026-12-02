@@ -50,6 +50,8 @@ services:
     container_name: typephp-skeleton-app
     ports:
       - "8080:8080"
+      # D3 原生 TCP（line / length_prefix 协议）
+      - "9502:9502"
     environment:
       # 配置覆盖只认 TYPEPHP_SKELETON_<KEY> 这套名字（见 .env.example 与 TypePhpSkeleton\Config\Repository::envName）
       # 想把本地 .env 整体注入，把下面两行换成： env_file: [.env]
@@ -64,6 +66,9 @@ services:
       - TYPEPHP_SKELETON_SSE_HEARTBEAT_SECONDS=${TYPEPHP_SKELETON_SSE_HEARTBEAT_SECONDS:-15}
       # 跨副本推送中继（Redis pub/sub）：0 = 只投本副本
       - TYPEPHP_SKELETON_SSE_RELAY_ENABLED=${TYPEPHP_SKELETON_SSE_RELAY_ENABLED:-1}
+      # 原生 TCP（D3）：port=0 关闭；protocol=line|length_prefix
+      - TYPEPHP_SKELETON_TCP_PORT=${TYPEPHP_SKELETON_TCP_PORT:-9502}
+      - TYPEPHP_SKELETON_TCP_PROTOCOL=${TYPEPHP_SKELETON_TCP_PROTOCOL:-line}
     depends_on:
       - mysql80
       - redis

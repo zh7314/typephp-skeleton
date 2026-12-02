@@ -1,5 +1,6 @@
 # TypephpSkeleton 框架基础建设文档
 
+> 版本：3.7（2026-12-02）。3.7 修订：①D3 原生 TCP 落地（独立端口 9502、`line`/`length_prefix` 两套拆帧、`TcpHandlerInterface` 业务契约、`FrameDecoder` 半包/粘包/超限），见 §10.36；②多副本踩坑两条：TCP 端口必须透传 `SO_REUSEPORT`（否则只剩 1 个副本）、`Connection::recv` 带超时会把空闲连接当断开（改阻塞 recv）；③实测 line/length_prefix 各跑 ping→pong / hello→echo、空闲 6s 不断、`docker stop` 433ms 关连接。
 > 版本：3.6（2026-12-02）。3.6 修订：①D5.1 SSE 跨副本中继落地（Redis pub/sub + origin 去重 + 断线重连 + 停机静默退出），见 §10.35；②新增 `Redis\RedisSubscriber`（订阅端独占连接、增量 RESP 解析）与 `Redis::publish()`；③实测 4 副本 8 客户端一次推送 8/8 收到、推送响应 `sent=0/relayed=true` 也能穿透到别的副本；④`RegistryHolder::broadcast()` 统一「本副本直投 + 中继」，`/api/test/sse/push` 增加 `relayed` 字段。
 > 版本：3.5（2026-12-02）。3.5 修订：①D5 SSE 落地（`/events` 不经路由直接分流、每连接队列收敛写、心跳注释帧、停机 `closeAll()`），见 §10.34；②AOT 二进制实测双客户端收推送（`sent=2`）、无人频道 `sent=0`、心跳 2s、`docker stop` 444ms；③删除死配置 `Config\Server::WORKER_COUNT` 与 `server.worker_count`（副本数只由 shell 层 `TYPEPHP_SERVER_WORKERS[_MAX]` 决定）；④`gate.ps1 -DualDb` 自动拉起并等待 mysql57 healthy，不足时给可执行提示。
 > 版本：3.4（2026-12-02）。3.4 修订：①D4 `TimerService` 落地（tick/after/命名取消/异常隔离/慢任务不补跑积压），9 用例 34 断言；②AOT 二进制实测：`/api/test/timer` 的 ticks 随 uptime 增长、`once_ran=1`、`boom_runs` 增长且不影响 ticks；③`Config\Timer`（ENABLED / SWEEP_SECONDS）与 `timer.*` 注册表键；④持连接下 `docker stop` 0.37s / exit 0。
@@ -1793,6 +1794,41 @@ docker stop：376ms，long connections closed=1，无 relay 报错
 **边界**：中继是「尽力送达」——订阅端断线重连的 1s 窗口内会丢消息，不补发；
 Redis 本身不做持久化（compose 里 `--save "" --appendonly no`），重启即丢，适合通知类不适合事件溯源；
 WS 还没接中继（`sendToGroup` 仍单副本），要接时复用 `RedisSubscriber` 即可。
+
+### 10.36 D3 原生 TCP（已完成）
+
+**定位**：给「非 HTTP 长连接」留一个正式入口（设备接入、内网 RPC、telnet 调试），
+与 HTTP/WS/SSE 共进程、独立端口，业务只需实现一帧进一帧出的契约。
+
+| 部件 | 职责 |
+|---|---|
+| `Config\Tcp` | ENABLED / HOST / PORT(9502) / PROTOCOL(line) / MAX_FRAME(64KB) |
+| `Server\Tcp\TcpConfig` | 值对象 + `fromConfig(reusePort)`；port=0 或 enabled=false 即关闭 |
+| `Server\Tcp\FrameDecoder` | `line`：`\n` 分帧、容忍 `\r\n`；`length_prefix`：4 字节大端长度头；半包留存、粘包一次切多帧、超限抛 `FrameTooLargeException`；`encode()` 按同协议回包 |
+| `Server\Tcp\TcpListener` | `Swoole\Coroutine\Server` accept 循环，每连接一个协程；阻塞 `recv()` → 拆帧 → handler → 同协议编码回写；`stop()` 关监听 + 逐个 close |
+| `Contracts\TcpHandlerInterface` | `handle(string $frame, string $connectionId): ?string`，null = 不回包 |
+| `App\Tcp\EchoHandler` | 示例：`ping`→`pong`、`quit`→不回、其它→`echo:<帧>` |
+
+**踩到的两个坑（都写进代码注释了）**：
+
+1. **多副本必须 `SO_REUSEPORT`**：`Swoole\Coroutine\Server` 默认独占端口，4 副本里只有第 1 个 bind 成功，
+   其余进程异常退出——日志只看到 1 条 `tcp: open`、`ps` 只剩 1 个进程。修法：`TcpConfig::fromConfig($listen->reusePort)`，
+   构造时第 4 个参数透传；bind 失败也补了明确日志，不再静默少副本。
+2. **`Connection::recv(1.0)` 超时返回 `false`**，与「对端关闭」不可区分，导致空闲连接 1s 后被误断。
+   改成阻塞 `recv()`：空闲连接一直等，`stop()` 从别的协程 `close()` 能把它唤醒（探针实测 1.5s 时 false 返回）。
+
+**实测**：
+
+```
+line:            ping -> pong / hello -> echo:hello / quit -> (no reply)
+length_prefix:   同上（--protocol=length_prefix）
+空闲连接：6s 不断（改阻塞 recv 之前 1s 就断）
+停机：433ms，日志 tcp: stop (connections=1) → tcp: close total=0
+```
+
+**边界**：没有心跳/超时踢人（空闲连接会一直占一个协程），要的话在 handler 层加；
+不做 TLS（需要时套 `Swoole\Coroutine\Server` 的 ssl 选项，或前面挂四层代理）；
+帧上限 64KB，大报文分片协议得自己在上层定义。
 
 ---
 
