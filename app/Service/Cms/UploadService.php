@@ -33,7 +33,7 @@ final class UploadService
 
     /**
      * @param array{exts: list<string>, max: int, image: bool, adminId?: int, field?: string} $options
-     * @return array{url: string, name: string, size: int}
+     * @return array{id: string, src: string, fileName: string, path: string, url: string, name: string, size: int}
      * @throws InvalidArgumentException 任一步校验失败（文案直接给前端）
      */
     public static function store(Request $request, array $options): array
@@ -80,6 +80,16 @@ final class UploadService
             error_log('[upload] file log ' . get_class($e) . ': ' . $e->getMessage());
         }
 
-        return ['url' => '/' . $relative, 'name' => $original, 'size' => $upload->getSize()];
+        // 出参形状以 admin_ui `config/upload.js#parseData` 为准：它读 `data.src` 与 `data.fileName`；
+        // 同时保留 `url/name/size`（accept 脚本、日志与前台都按这两个键取用）。
+        return [
+            'id' => uniqid('', false),
+            'src' => '/' . $relative,
+            'fileName' => $original,
+            'path' => '/' . $relative,
+            'url' => '/' . $relative,
+            'name' => $original,
+            'size' => $upload->getSize(),
+        ];
     }
 }

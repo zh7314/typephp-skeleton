@@ -2454,6 +2454,62 @@ HTTP 还能用是因为忙的是 TCP 协程所在的副本事件循环之外的�
 
 **实测**：54 项全绿，跑完 `docker stats` 仍 0.9%（顺带验证 §10.49 的修复）。
 
+### 10.51 真实 admin_ui 前端联调：25 页 + 3 处出参契约修正
+
+前面的验收都是「按 docs §12 推断出来的契约」，只能证明「我们自己和自己一致」。这一节换成真实前端
+`zx-webman-cms/admin_ui`（Vue 3 + Element Plus + Vite），在浏览器里逐页点。结果很直接：**24 页一次通过，
+监控页崩了**——推断的契约和前端实际消费方式不一致，这才是联调的价值。
+
+**联调方式**：`omni_device_use` 的 CU 虚拟桌面在本机不可用（PiP 不可用、主桌面授权被拒），改用
+**headless Edge + CDP**（`--remote-debugging-port=9222`）。脚本放 `.doubao/ui/`（已 gitignore）：
+`login.mjs`（验证码 → 登录 → 校验跳转）、`pages.mjs`（遍历 25 个菜单路由，收表行数/分页 total/失败请求/console 错误）、
+`write-news.mjs`（新增 → 列表出现 → 删除 → 列表消失）、`upload-ui.mjs`（DOM.setFileInputFiles 真上传）。
+前端 dev server 跑 9030，`.env.development.local` 把 `VUE_APP_API_BASEURL` 指到 8080。
+
+**第一处：CORS 预检漏了 `X-Token`**。浏览器对所有带 `X-Token` 的请求先发 OPTIONS，`Access-Control-Allow-Headers`
+不含它就会被拦。`config/Cors.php::HEADERS` 补上后预检通过。这个问题纯 HTTP 验收永远发现不了。
+
+**第二处：监控页三个出参形状**
+
+| 端点 | 我们原来 | 前端实际要的 | 现象 |
+|---|---|---|---|
+| `overview` | 扁平字段（`php_version`/`table_count`…） | **嵌套**：`checked_at` + `app/mysql/redis/disk/business/slow` 六个块 | 页面 `Cannot read properties of undefined (reading 'news_today')` |
+| `tableStatus` | `{count,list}` | **裸数组**（`this.tables = t.data` 直接喂 el-table） | 表容量面板空白 |
+| `cleanSlow` | `{rows:n}` | `{deleted:n}` | 清理成功但提示「已清理 undefined 条」 |
+
+`slowList` 反而是对的：前端 `scTable` 读 `parseData` 映射的 `data.list`/`data.count`，与我们的 `{count,list}` 一致；
+但行字段要按表格列给（`create_at/method/path/duration_ms/level/ip/return_at`），`level` 由耗时算
+（≥2×阈值「慢」、≥阈值「偏慢」、否则「正常」）。
+
+重写 `MonitorService` 时顺带把数据来源补齐（照原版 webman 实现的口径）：MySQL 走 `SHOW GLOBAL STATUS` +
+`SHOW VARIABLES`（QPS=Questions/Uptime、缓冲池命中率、慢查询开关），Redis 走 `INFO`（自研 RESP 客户端返回
+bulk string，需自己按 `key:value` 解析）+ `DBSIZE`，磁盘走 `disk_total_space` + `runtime/{backup,logs}` 文件统计，
+业务计数用**一条**带 11 个子查询的 SELECT（监控页每 30 秒自动刷新，不值得发 11 条）。任何一路异常只降级默认值，
+页面必须能继续渲染。
+
+**第三处：上传出参**。`scUpload` 的 `parseData` 读 `data.src` 与 `data.fileName`，我们原来只给 `url/name/size`，
+上传成功后 `v-model` 拿到空、预览是占位图。`UploadService::store()` 现在同时返回
+`id/src/fileName/path/url/name/size`，两套键各取所需。
+
+**25 页遍历结果**（登录态有效、数据与库一致）：lang 2、platform 3、bannerCate 3、banner 8、downloadCate 5、
+download 10/12、feedback 8、friendLink 8、jobOffers 6、newsCate 7、news 10/24、productCate 7、product 10/20、
+seo 10/18、videoCate 3、video 9、message 10/12、monitor（修复后 22 行）、admin 9、permission 33、group 5、
+config 4、log 10/48、apiLog 10/16——**25/25 全部 0 失败请求、0 console 错误**。
+
+**写操作也在浏览器里点过**：新增新闻（真实 input 事件填标题 + 校验通过 + `POST news/add`）→ 列表首行出现 →
+行内「删除」→ popconfirm 确认 → `POST news/delete` → 列表消失；封面上传走 `DOM.setFileInputFiles`，
+后端 `200` 且 `form.pic` 拿到 `/upload/pic/202612/...png`（8080/9030 双端口实测 200）。
+
+**两个联调坑**（比后端 bug 更容易浪费时间）：
+
+1. `AdminAuthService::login` 每次登录覆盖 `admin.token`（单 token 设计）。如果先用 PowerShell 登一次、
+   再用浏览器登一次，浏览器 cookie 里的旧 token 立刻失效，所有列表 `total=0`。正确顺序是「先浏览器登录，
+   期间不要用别的客户端登」。
+2. 操作 Vue 3 组件时要用 **`instance.proxy`**，不是 `instance.ctx`：`ctx.form` 与 `v-model`/el-form
+   校验实际用的对象不是同一个，写进去看着值变了，`validate()` 依然报「请选择所属分类」。
+
+改完 `accept-cms.ps1` 的监控 3 条断言（嵌套字段、裸数组、分页行字段），仍是 54 项全绿。
+
 ---
 
 ## 11 后续任务

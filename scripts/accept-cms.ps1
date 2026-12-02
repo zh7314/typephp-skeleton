@@ -224,21 +224,44 @@ Test-Step 'open uploadFile 拒绝 .php' {
 
 # ---------------------------------------------------------------- 7. 监控
 Write-Host "`n==> 6. 监控 4 条" -ForegroundColor Cyan
-Test-Step 'monitor overview' {
+Test-Step 'monitor overview（嵌套结构对齐 admin_ui）' {
     $r = Invoke-Api -Path '/api/admin/monitor/overview' -Body @{} -Token $token
     if ($r.code -ne 200) { throw "code=$($r.code)" }
-    "php=$($r.data.php_version) tables=$($r.data.table_count)"
+    foreach ($key in 'checked_at', 'app', 'mysql', 'redis', 'disk', 'business', 'slow') {
+        if ($null -eq $r.data.$key) { throw "缺少 data.$key" }
+    }
+    foreach ($key in 'php_version', 'framework_version', 'route_total', 'memory_usage') {
+        if ($null -eq $r.data.app.$key) { throw "缺少 data.app.$key" }
+    }
+    foreach ($key in 'threshold_ms', 'count_24h', 'top_paths') {
+        if ($null -eq $r.data.slow.$key) { throw "缺少 data.slow.$key" }
+    }
+    if ($r.data.mysql.tables -lt 1) { throw "mysql.tables=$($r.data.mysql.tables)" }
+    "php=$($r.data.app.php_version) tables=$($r.data.mysql.tables) news=$($r.data.business.news_total)"
 }
-Test-Step 'monitor tableStatus' {
-    $r = Invoke-Api -Path '/api/admin/monitor/tableStatus' -Body @{} -Token $token
+Test-Step 'monitor tableStatus（裸数组）' {
+    $r = Invoke-Api -Path '/api/admin/monitor/tableStatus' -Body @{ limit = 5 } -Token $token
     if ($r.code -ne 200) { throw "code=$($r.code)" }
-    "tables=$($r.data.count)"
+    if ($r.data -isnot [System.Array]) { throw "data 不是数组：$($r.data.GetType().Name)" }
+    if ($r.data.Count -lt 1 -or $r.data.Count -gt 5) { throw "count=$($r.data.Count)" }
+    foreach ($key in 'table_name', 'table_rows', 'data_length', 'size_text') {
+        if ($null -eq $r.data[0].$key) { throw "缺少 $key" }
+    }
+    "tables=$($r.data.Count) top=$($r.data[0].table_name)/$($r.data[0].size_text)"
 }
-Test-Step 'monitor slowList（minMs 抬到 100）' {
-    $r = Invoke-Api -Path '/api/admin/monitor/slowList' -Body @{ minMs = 1 } -Token $token
+Test-Step 'monitor slowList（分页 + 行字段）' {
+    $r = Invoke-Api -Path '/api/admin/monitor/slowList' -Body @{ page = 1; pageSize = 5; min_ms = 100 } -Token $token
     if ($r.code -ne 200) { throw "code=$($r.code)" }
-    if ($r.data.min_ms -lt 100) { throw "min_ms=$($r.data.min_ms) 未抬高" }
-    "min_ms=$($r.data.min_ms) count=$($r.data.count)"
+    if ($null -eq $r.data.count) { throw '缺少 count' }
+    if ($null -eq $r.data.list) { throw '缺少 list' }
+    if ($r.data.list.Count -gt 5) { throw "pageSize 未生效：$($r.data.list.Count)" }
+    if ($r.data.list.Count -gt 0) {
+        foreach ($key in 'create_at', 'method', 'path', 'duration_ms', 'level', 'ip', 'return_at') {
+            if ($null -eq $r.data.list[0].$key) { throw "缺少行字段 $key" }
+        }
+        if ($r.data.list[0].duration_ms -lt 100) { throw "min_ms 未过滤：$($r.data.list[0].duration_ms)" }
+    }
+    "count=$($r.data.count) rows=$($r.data.list.Count)"
 }
 Test-Step 'monitor cleanSlow（非法阈值拒绝）' {
     $r = Invoke-Api -Path '/api/admin/monitor/cleanSlow' -Body @{ minMs = 1; days = 1 } -Token $token

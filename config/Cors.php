@@ -32,7 +32,7 @@ final class Cors
     public const METHODS = ['GET', 'HEAD', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS'];
 
     /** @var array<int, string> 允许的请求头；写 `['*']` 表示回显浏览器请求的头 */
-    public const HEADERS = ['Content-Type', 'Authorization', 'X-Requested-With', 'X-CSRF-Token', 'Accept', 'Origin'];
+    public const HEADERS = ['Content-Type', 'Authorization', 'X-Requested-With', 'X-CSRF-Token', 'Accept', 'Origin', 'X-Token'];
 
     /** @var array<int, string> 允许前端读取的响应头 */
     public const EXPOSE_HEADERS = ['X-Request-Id', 'Content-Disposition'];
