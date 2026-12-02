@@ -2586,6 +2586,81 @@ config 4、log 10/48、apiLog 10/16——**25/25 全部 0 失败请求、0 conso
 脚本改成「先把 `(salt, password)` 备份，改完核对新 hash，最后用 SQL 写回原 hash」，`finally` 里无条件恢复，
 不依赖「再用新密码改回去」。跑完 `restored=true`，登录态未受影响。
 
+### 10.54 搜索、正文回显：三处「HTTP 200 但功能是坏的」
+
+**先纠正一个前提：webman 后端源码就在本机**，`D:\php_code_finsh\zx-webman-cms\webman-2.2.3`
+（`app/service/Admin/NewsService.php` 等）。Z 阶段一直只拿 `admin_ui` 当前端用、靠猜契约，
+其实可以直接读参考实现逐字段核对。这一节的三处缺陷，全都能在对照 `NewsService` 时一眼看出来。
+
+**缺陷 1：列表搜索完全失效（传 `title`，后端只认 `keyword`）**
+
+`admin_ui` 各列表页的搜索框把字段名直接并进表格请求：`scTable.upData(this.search)` →
+`Object.assign(reqData, this.tableParams)` → 请求体里是 `{page, pageSize, prop, order, title}`。
+而兼容层 `filtered()` 只把 `filters` 白名单里的列当精确过滤、`search` 白名单只配合 `keyword` 做 LIKE，
+**`title` 既不在 `filters` 里、也没有 `keyword`，于是被整个忽略**。
+
+表现极其隐蔽：点搜索 → 请求发出 → HTTP 200 → 列表纹丝不动。`accept-cms.ps1` 测的是 `keyword`，
+永远绿。同一个坑还有 `short_title`、`name`、`url`、`mobile` 等 20 多个搜索框。
+
+修法：`filtered()` 改成三类条件——`filters` 精确、`search` 单列 LIKE、`keyword` 整组 OR LIKE。
+`news` 的 `title` 因此变成模糊搜索。**这是相对原版的一处主动偏离**：原版
+`NewsService::getList` 是 `where('title', $where['title'])` 精确匹配，前端搜「秋叶原」只能命中
+标题恰好等于「秋叶原」的记录，实际不可用。兼容层按 LIKE 实现，精确值必然命中，不破坏旧调用方。
+
+**缺陷 2：编辑弹窗正文一片空白（列表把 `content` 裁掉了）**
+
+`news/save.vue` 不请求详情，`index.vue` 直接把列表行灌进去：`dialog.setData(row)` →
+`Object.assign(this.form, data)`。原版 `getList` 返回整行（`get()->toArray()`，无字段裁剪），
+我为了减包在 `AdminResource` 里给 `news`/`product`/`jobOffers` 写了 `list` 白名单，
+把 `content`、`pics`、`seo_*`、`video_url` 裁了 → **编辑时正文和附图全是空的**，
+用户以为内容丢了，实际是没给他看。
+
+修法：删掉三处 `list` 裁剪，恢复「列表返回整行」。代价是每页多带几百字节到几 KB 的 longtext，
+比「编辑看不见正文」划算得多。测试断言也跟着反过来：`testGetListShapeAndCateNesting`
+从「不应返回 content」改成「必须返回 content」。
+
+**缺陷 3：`select('*')` 把口令和登录态一起吐给前端**
+
+`admin` 资源没有 `list` 白名单，一直走 `select(['*'])`，于是列表每行都带着
+`password`（md5 双层）、`salt`、`token`、`token_time`。前端不显示，但它们就躺在响应体里，
+任何人打开 devtools 都能拿到超管的 token。原版 `AdminService` 同样是整行返回（照抄的后果）。
+
+修法：`ResourceService::stripSecret()` 在出参前统一 unset 这四列（`getList`/`getAll`/`getOne` 都过）。
+副作用是编辑管理员时表单里没有 password → 提交空串 → 命中「空串不写入」→ 不改密码，正是想要的行为。
+
+**顺手修掉的一处前端崩溃：`pics: null`**
+
+`scUpload/multiple.vue` 的 `toArr()` 直接 `str.split(',')`，没有任何空值保护。库里
+`news.pics` 是 `varchar(500) DEFAULT NULL`，种子数据这批全是 NULL，于是编辑弹窗一挂载就抛
+`Cannot read properties of null (reading 'split')`。原版能跑，是因为它的库里 `pics` 恰好都写了空串。
+
+修法在兼容层：`stripSecret()` 顺手把行内所有 NULL 抹成空串。数字列变 `''` 对 Element 表格/输入框
+没有区别（都是空），但字符串列不再给前端塞 null。
+
+**这轮的联合验收**（`search-editor.mjs`，一个脚本串完）：
+
+| 步骤 | 结果 |
+|---|---|
+| 新增弹窗里用 TinyMCE API 写正文（`setContent` + `fire('input')`） | `form.content` 同步到 `<p>正文…</p>` |
+| 保存 → 回查列表 | 新行出现，`content` 落库且含正文（接口侧 18 字符） |
+| 搜索完整标题 | `共 1 条`（精确值） |
+| 搜索标题前 4 字 | `共 1 条`（证明是 LIKE 不是精确） |
+| 搜索不存在的词 | `共 0 条` |
+| 清空搜索 | 恢复全量 |
+| 点「编辑」 | 富文本编辑器回显 `<p>正文…</p>`（缺陷 2 修复的直接证据） |
+| 删除 | 列表消失，`news` 回到 24 条基线 |
+| 网络失败 / console 错误 | 0 / 0 |
+
+**脚本自己的两个坑，记下来免得重复踩**：
+
+1. `docker exec mysql -e "...WHERE title='中文'"` 在 Windows 上会因控制台编码把中文变成 `?`，
+   查不到就以为「没落库」。换成 `CONVERT(0x<hex> USING utf8mb4)` 又撞上
+   `1267 Illegal mix of collations (utf8mb4_general_ci vs utf8mb4_0900_ai_ci)`，还得补 `COLLATE`。
+   最后一句话解决：**列表现在返回 content，直接用接口读**，根本不需要摸库。
+2. 新开的 CDP target 未必带着有效 token。`accept-cms.ps1` 跑一次就会重新登录并覆盖
+   `admin.token`（单 token 设计），浏览器里的旧 cookie 立刻失效，页面表现是「表格永远暂无数据」。
+   顺序必须是：先跑接口验收，再跑 `login.mjs` 刷新浏览器登录态，最后跑 UI 脚本。
+
 ---
 
 ## 11 后续任务

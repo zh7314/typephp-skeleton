@@ -52,7 +52,7 @@ final class ResourceService
         if ($pageSize <= 0) {
             $rows = $query->get();
 
-            return ['count' => count($rows), 'list' => self::attachCate($rows, $meta)];
+            return ['count' => count($rows), 'list' => array_map(self::stripSecret(...), self::attachCate($rows, $meta))];
         }
 
         $page = (int) ($params['page'] ?? 1);
@@ -61,7 +61,10 @@ final class ResourceService
         /** @var list<array<string, mixed>> $rows */
         $rows = $paginator->items;
 
-        return ['count' => $paginator->total, 'list' => self::attachCate($rows, $meta)];
+        return [
+            'count' => $paginator->total,
+            'list' => array_map(self::stripSecret(...), self::attachCate($rows, $meta)),
+        ];
     }
 
     /** @param array<string, string> $params @return array{count: int, list: list<array<string, mixed>>} */
@@ -72,7 +75,7 @@ final class ResourceService
             ->orderBy('id', 'desc')
             ->get();
 
-        return ['count' => count($rows), 'list' => self::attachCate($rows, $meta)];
+        return ['count' => count($rows), 'list' => array_map(self::stripSecret(...), self::attachCate($rows, $meta))];
     }
 
     /** @param array<string, string> $params @return array<string, mixed> */
@@ -91,7 +94,7 @@ final class ResourceService
 
         $rows = self::attachCate([$row], $meta);
 
-        return $rows[0];
+        return self::stripSecret($rows[0]);
     }
 
     /** @param array<string, string> $params */
@@ -167,7 +170,14 @@ final class ResourceService
         return (new Builder())->table((string) $meta['table']);
     }
 
-    /** @param array<string, mixed> $meta @return list<string> */
+    /**
+     * 列表/详情一律返回整行（个别资源可用 `list` 收窄）。**不要**手工裁掉 `content` 这类长字段：
+     * admin_ui 的编辑弹窗不请求详情，而是 `setData(row)` 把列表行灌进表单，
+     * 裁掉等于编辑时正文/多图一片空白。真要减包，交给前端分页。
+     *
+     * @param array<string, mixed> $meta
+     * @return list<string>
+     */
     private static function listColumns(array $meta): array
     {
         /** @var list<string> $columns */
@@ -177,8 +187,46 @@ final class ResourceService
     }
 
     /**
-     * 把请求里的过滤值取出来：同时接受顶层键（`?title=x`）与 `where[title]=x`，
-     * 只保留该资源 `filters` 白名单里的列，空值跳过。
+     * 永远不返回给前端的列：登录态与口令材料。
+     *
+     * `select('*')` 会把 `password`（md5 双层）、`salt`、`token` 一起吐出来，
+     * 前端列表虽不显示，但它们就躺在 HTTP 响应里。
+     *
+     * 同时把 NULL 抹成空串：admin_ui 里 `scUpload/multiple.vue` 的 `toArr()` 直接
+     * `str.split(',')`，拿到 `pics: null` 就当编辑弹窗挂载时抛错
+     * （`Cannot read properties of null (reading 'split')`）。种子数据这批 `pics` 全是 NULL，
+     * 原版 webman 靠「库里都写空串」蒙过去，兼容层统一转成 '' 更稳。
+     *
+     * @param array<string, mixed> $row
+     * @return array<string, mixed>
+     */
+    private static function stripSecret(array $row): array
+    {
+        foreach (['password', 'salt', 'token', 'token_time'] as $key) {
+            unset($row[$key]);
+        }
+
+        foreach ($row as $key => $value) {
+            if ($value === null) {
+                $row[$key] = '';
+            }
+        }
+
+        return $row;
+    }
+
+    /**
+     * 把请求里的过滤值取出来：同时接受顶层键（`?title=x`）与 `where[title]=x`。
+     *
+     * 三类条件：
+     * - `filters` 白名单的列 → 精确匹配（空值跳过）；
+     * - `search` 白名单的列 → 该列 LIKE `%值%`（前端各列表页是「按字段搜索」，
+     *   例如 news 列表把 `search.title` 直接并进表格请求，不是 `keyword`）；
+     * - `keyword` → 对整组 `search` 列做 OR LIKE（老契约）。
+     *
+     * 为什么必须补第二条：Z8 之前只认 `keyword`，而 admin_ui 的搜索框传的是
+     * `title` / `short_title`，于是搜索请求发出、HTTP 200、列表纹丝不动——
+     * 纯接口验收（传 keyword）永远发现不了。
      *
      * @param array<string, mixed> $meta
      * @param array<string, string> $params
@@ -187,27 +235,42 @@ final class ResourceService
     {
         /** @var list<string> $filters */
         $filters = $meta['filters'] ?? [];
+        /** @var list<string> $search */
+        $search = $meta['search'] ?? [];
 
-        $values = [];
+        $exact = [];
+        $fuzzy = [];
         foreach ($params as $key => $value) {
             $name = $key;
             if (str_starts_with($key, 'where[') && str_ends_with($key, ']')) {
                 $name = substr($key, 6, -1);
             }
-            if (!in_array($name, $filters, true) || $value === '') {
+            if ($value === '' || is_array($value)) {
                 continue;
             }
-            $values[$name] = $value;
+            // search 列优先走模糊：同一列不会既在 filters 又在 search（注册表里互不重叠）
+            if (in_array($name, $search, true)) {
+                $fuzzy[$name] = (string) $value;
+
+                continue;
+            }
+            if (in_array($name, $filters, true)) {
+                $exact[$name] = $value;
+            }
         }
 
         foreach ($filters as $column) {
-            if (isset($values[$column])) {
-                $query = $query->where($column, $values[$column]);
+            if (isset($exact[$column])) {
+                $query = $query->where($column, $exact[$column]);
             }
         }
 
-        /** @var list<string> $search */
-        $search = $meta['search'] ?? [];
+        foreach ($search as $column) {
+            if (isset($fuzzy[$column])) {
+                $query = $query->whereAnyLike([$column], $fuzzy[$column]);
+            }
+        }
+
         $keyword = trim((string) ($params['keyword'] ?? ''));
         if ($keyword !== '' && $search !== []) {
             $query = $query->whereAnyLike($search, $keyword);

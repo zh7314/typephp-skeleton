@@ -107,7 +107,6 @@ final class AdminResource
             'jobOffers' => [
                 'table' => 'typephp_cms.job_offers',
                 'columns' => ['title', 'url', 'content', 'is_show', 'sort', 'salary_range', 'place', 'number', 'platform', 'lang'],
-                'list' => ['id', 'title', 'url', 'is_show', 'sort', 'salary_range', 'place', 'number', 'create_at', 'update_at', 'platform', 'lang'],
                 'filters' => ['is_show', 'place', 'platform', 'lang'],
                 'search' => ['title', 'place', 'salary_range'],
             ],
@@ -126,8 +125,7 @@ final class AdminResource
             'news' => [
                 'table' => 'typephp_cms.news',
                 'columns' => ['news_cate_id', 'title', 'short_title', 'content', 'admin_id', 'is_show', 'sort', 'start_time', 'end_time', 'pic', 'pics', 'seo_title', 'seo_keyword', 'seo_description', 'platform', 'lang'],
-                // 列表不拖 content / pics / seo_*（longtext），详情才整行
-                'list' => ['id', 'news_cate_id', 'title', 'short_title', 'admin_id', 'count', 'is_show', 'sort', 'start_time', 'end_time', 'create_at', 'update_at', 'pic', 'platform', 'lang'],
+                // 不要裁 content / pics / seo_*：编辑弹窗靠列表行回填（setData(row)），裁了正文就空
                 'filters' => ['news_cate_id', 'admin_id', 'is_show', 'platform', 'lang'],
                 'search' => ['title', 'short_title'],
                 'cate' => ['table' => 'typephp_cms.news_cate', 'foreign' => 'news_cate_id', 'key' => 'news_cate'],
@@ -147,7 +145,6 @@ final class AdminResource
             'product' => [
                 'table' => 'typephp_cms.product',
                 'columns' => ['product_cate_id', 'title', 'short_title', 'content', 'admin_id', 'is_show', 'sort', 'url', 'start_time', 'end_time', 'pic', 'pics', 'video_url', 'platform', 'lang'],
-                'list' => ['id', 'product_cate_id', 'title', 'short_title', 'admin_id', 'view_count', 'is_show', 'sort', 'url', 'start_time', 'end_time', 'pic', 'create_at', 'update_at', 'platform', 'lang'],
                 'filters' => ['product_cate_id', 'admin_id', 'is_show', 'platform', 'lang'],
                 'search' => ['title', 'short_title'],
                 'cate' => ['table' => 'typephp_cms.product_cate', 'foreign' => 'product_cate_id', 'key' => 'product_cate'],

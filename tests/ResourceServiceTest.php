@@ -54,7 +54,8 @@ final class ResourceServiceTest extends TestCase
 
         $row = $page['list'][0];
         self::assertArrayHasKey('news_cate', $row);
-        self::assertArrayNotHasKey('content', $row, '列表不应返回 content');
+        // 编辑弹窗靠列表行回填（setData(row)），content 必须在列表里，否则编辑时正文空白
+        self::assertArrayHasKey('content', $row, '列表必须带 content，编辑弹窗靠它回显');
     }
 
     public function testGetListWithoutPageSizeReturnsAll(): void
@@ -70,6 +71,45 @@ final class ResourceServiceTest extends TestCase
         $filtered = ResourceService::getList('newsCate', ['is_show' => '']);
 
         self::assertSame($all['count'], $filtered['count']);
+    }
+
+    /**
+     * admin_ui 的列表搜索框传的是「列名」（news 列表传 `title`），不是 `keyword`。
+     * 只认 keyword 会静默失效：请求 200、列表不动，纯接口验收测不出来。
+     */
+    public function testSearchColumnNameIsFuzzy(): void
+    {
+        $all = ResourceService::getList('news', []);
+        $first = $all['list'][0];
+        $title = (string) $first['title'];
+
+        // 整串命中
+        $exact = ResourceService::getList('news', ['title' => $title]);
+        self::assertSame(1, $exact['count'], 'title 精确值应命中 1 条');
+        self::assertSame((int) $first['id'], (int) $exact['list'][0]['id']);
+
+        // 前缀命中（证明是 LIKE 而不是精确匹配）
+        $prefix = mb_substr($title, 0, 4);
+        $fuzzy = ResourceService::getList('news', ['title' => $prefix]);
+        self::assertSame(1, $fuzzy['count'], 'title 前缀应模糊命中同一条：' . $prefix);
+
+        // 不存在的前缀 → 0
+        $none = ResourceService::getList('news', ['title' => 'zz-不存在的标题-zz']);
+        self::assertSame(0, $none['count']);
+    }
+
+    /**
+     * 精确过滤仍然精确：`is_show` 之类枚举列不能被当成 LIKE 用。
+     */
+    public function testFilterStaysExactWhileSearchIsFuzzy(): void
+    {
+        $exact = ResourceService::getList('news', ['is_show' => '1']);
+        foreach ($exact['list'] as $row) {
+            self::assertSame(1, (int) $row['is_show']);
+        }
+
+        $all = ResourceService::getList('news', []);
+        self::assertLessThan($all['count'], $exact['count']);
     }
 
     public function testGetOneMissingThrows(): void
@@ -157,8 +197,15 @@ final class ResourceServiceTest extends TestCase
 
         try {
             $row = ResourceService::getOne('admin', ['id' => (string) $id]);
-            self::assertSame(md5(md5('secret' . 'zzzz')), $row['password']);
-            self::assertSame('zzzz', $row['salt']);
+            // 口令材料不外发：前端编辑弹窗不需要它，泄露只是风险
+            self::assertArrayNotHasKey('password', $row);
+            self::assertArrayNotHasKey('salt', $row);
+
+            $pdo = ConnectionFactory::make((int) \TypePhpSkeleton\Config\Repository::get('database.default_server', 1));
+            $stored = $pdo->query('SELECT password, salt FROM typephp_cms.admin WHERE id = ' . $id)->fetch(\PDO::FETCH_ASSOC);
+            self::assertSame(md5(md5('secret' . 'zzzz')), (string) ($stored['password'] ?? ''));
+            self::assertSame('zzzz', (string) ($stored['salt'] ?? ''));
+            unset($pdo);
         } finally {
             ResourceService::remove('admin', ['id' => (string) $id]);
         }
