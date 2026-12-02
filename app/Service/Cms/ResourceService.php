@@ -248,11 +248,14 @@ final class ResourceService
     {
         /** @var list<string> $stamps */
         $stamps = $meta['stamp'] ?? ['create_at', 'update_at'];
+        /** @var list<string> $intColumns 这几列是 int unsigned 时间戳（`file.create_at` 就是），不能写 datetime 串 */
+        $intColumns = $meta['stamp_int'] ?? [];
         $now = date('Y-m-d H:i:s');
+        $nowTs = (string) time();
 
         foreach ($stamps as $column) {
             if ($create) {
-                $data[$column] = $now;
+                $data[$column] = in_array($column, $intColumns, true) ? $nowTs : $now;
                 continue;
             }
             if ($column === 'update_at') {

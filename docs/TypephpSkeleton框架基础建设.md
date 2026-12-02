@@ -2199,6 +2199,50 @@ curl -s -X POST http://127.0.0.1:8080/api/admin/noSuch/action
 
 ---
 
+### 10.45 Z5 上传：uploadPic / uploadFile（已完成）
+
+**动机**：后台几乎每个表单都有图片/附件字段（新闻封面、banner 图、下载包）。上传不通，
+所有带图的模块都只能手填路径。
+
+**交付物**：
+
+| 交付物 | 内容 |
+|---|---|
+| `app/controller/Admin/UploadController.php` | `pic` / `file` 两个动作；鉴权、扩展名白名单、图片内容嗅探、大小分档、随机重命名、写 `file` 台账 |
+| `config/Route.php` | `POST /api/admin/uploadPic`、`POST /api/admin/uploadFile` |
+
+**落盘与访问**：`public/upload/{pic|file}/YYYYMM/<YmdHis>_<8hex>.<ext>`，返回 `{url:"/upload/...", name, size}`。
+`StaticFile` 本来就以 `Config\Server::PUBLIC_PATH` 为根，所以 URL 直接可访问，**不需要额外路由**；
+4 副本共享同一容器内的 public 目录，上传完立刻能读到。
+
+**四条安全边界**：
+
+1. 扩展名白名单从**客户端文件名**取（不是 MIME）：图片 `jpg/jpeg/png/gif`，附件 `zip/rar/7z/tar/gz/doc(x)/xls(x)/ppt(x)/pdf/txt/csv/md/mp4/mp3/wav`；
+2. 图片额外 `getimagesize()` 嗅探一次——`.jpg` 里装脚本会被这一层拦住（扩展名白名单挡不住改名）；
+3. 大小分档：图片 5MB、附件 20MB；
+4. 文件名完全重写（时间戳 + 随机串），客户端文件名只进 `file.file_name` 字段，不进路径，杜绝 `../` 与覆盖。
+
+**踩到的一个 schema 坑（已修）**：`file.create_at` 是 `int unsigned` 时间戳，而其余 23 张表都是 `datetime`。
+按统一逻辑写 `datetime` 串时 MySQL 抛 `Warning: 1265 Data truncated for column 'create_at'`（PDO 转异常），
+台账写入失败但**上传本身成功**——因为台账写在 try/catch 里，只记 error_log。
+修法：注册表新增 `stamp_int` 声明，`ResourceService::stamp()` 对这类列写 `time()`。
+这是 T1 第二阶段（模型属性 ↔ 表结构一致性）要自动发现的问题类型，先手工记一笔。
+
+**实测（AOT 镜像）**：
+
+| 场景 | 结果 |
+|---|---|
+| 上传 png（70B） | `code=200`，`url=/upload/pic/202612/20261202234537_ed3406db.png` |
+| 取回该 URL | `http=200 type=image/png size=70` |
+| 用 txt 打 uploadPic | `code=400 不支持的文件类型：txt` |
+| 用 txt 打 uploadFile | `code=200`，落 `/upload/file/...` |
+| 无 token | `code=400 未登录或登录已过期` |
+| `file` 台账 | 新增一行（`file_size=70`、`admin_id=5`、`create_at=1796226337` 为 unix 时间戳） |
+
+**验收**：门禁七道全绿 **550 用例 / 2,577 断言**（较 Z4 增 1 条：`file` 时间戳类型回归）；`accept.ps1` 27 项全绿。
+
+---
+
 ## 11 后续任务
 
 | # | 任务 | 为什么排最后 | 交付物 | 验收 |
@@ -2338,7 +2382,7 @@ T1 的已知难点（先记下来，做的时候少踩一遍）：
 | Z2 | **已完成（§10.42）** 鉴权：`support/AdminInput.php`（表单/JSON 双通道）+ `AdminAuthService`（md5(md5+salt)、token 24h、status 校验）+ 验证码（一次性、有尝试上限）+ `login/logout/getInfo/changePwd` | `app/service/Cms/AdminAuthService.php`、`app/controller/Admin/AdminAuthController.php`、`support/AdminInput.php` | 登录拿 token、带 token 调 `getInfo` 200；错 token → `code=400`；改密码全链路实测通过 |
 | Z3 | **已完成（§10.43）** 通用 CRUD：`Support\AdminResource` 注册表（24 资源：表/列白名单/过滤列/搜索列/分类关联）+ `ResourceService`（分页/全量/详情/新增/保存/删除、空串不生效、固定 id desc、分类批量嵌套、admin 密码哈希）+ 鉴权上移到通配入口 | `support/AdminResource.php`、`app/Service/Cms/ResourceService.php`、`app/controller/Admin/AdminResourceController.php` | 24 资源 `getList` 均返回 `{count,list}`；`add/save/delete` 与 webman 版响应一致 |
 | Z4 | **已完成（§10.44）** 树与菜单：`getMenu`（`admin_permission` → `{dashboardGrid,permissions,menu}`，按 `admin_group.permission_ids` 过滤）+ 7 棵 `get*Tree`；超管判定按数据改为 `is_admin=10`（文档原写 99） | `app/Service/Cms/MenuService.php`、`app/controller/Admin/AdminMenuController.php` | admin_ui 左侧菜单能渲染；受限组看不到越权菜单 |
-| Z5 | 上传：`uploadPic` / `uploadFile`（扩白名单 jpg/jpeg/png/gif、`public/upload/` 落盘、返回可访问 URL） | `app/Controller/Admin/UploadController.php` | 上传后 `curl` 能取回文件；非法扩展名 400 |
+| Z5 | **已完成（§10.45）** 上传：`uploadPic` / `uploadFile`（白名单 jpg/jpeg/png/gif + 附件白名单、`public/upload/` 落盘、随机重命名、`file` 台账、图片内容嗅探）+ 修 `file.create_at` 为 int 时间戳 | `app/controller/Admin/UploadController.php` | 上传后 `curl` 能取回文件；非法扩展名 400 |
 | Z6 | 监控：`monitor/{overview,tableStatus,slowList,cleanSlow}`（`tableStatus` 接 `SchemaReader`，`slowList` 读 `request_log`/慢查询日志） | `app/Controller/Admin/MonitorController.php` | 四个端点均返回 code 200；tableStatus 与 `/api/server/tables` 数据一致 |
 | Z7 | admin_ui 联调：`VUE_APP_API_BASEURL` 指 `http://127.0.0.1:8080`，跑 登录 → 新闻列表 → 新增/编辑/删除 → 菜单 全链路 | 无代码，联调记录写进 `docs/测试与压测手册.md` | 浏览器无 4xx/5xx；列表分页 total 与库一致；写操作后刷新列表可见 |
 

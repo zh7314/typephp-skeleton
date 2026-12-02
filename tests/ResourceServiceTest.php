@@ -147,4 +147,27 @@ final class ResourceServiceTest extends TestCase
         $this->expectException(InvalidArgumentException::class);
         ResourceService::add('admin', ['name' => 'z3-tmp-no-pwd']);
     }
+
+    /**
+     * `file.create_at` 是 int unsigned 时间戳，不是 datetime；
+     * 写 datetime 串会被 MySQL 静默截断成 0（`Data truncated`），上传台账全是 1970 年。
+     */
+    public function testFileResourceUsesUnixTimestamp(): void
+    {
+        $id = ResourceService::add('file', [
+            'file_name' => 'z3-tmp.txt',
+            'file_path' => '/upload/file/z3-tmp.txt',
+            'file_size' => '12',
+        ]);
+        self::assertGreaterThan(0, $id);
+
+        try {
+            $row = ResourceService::getOne('file', ['id' => (string) $id]);
+            self::assertSame(12, (int) $row['file_size']);
+            $stamp = (int) $row['create_at'];
+            self::assertGreaterThan(1700000000, $stamp, 'file.create_at 必须是 unix 时间戳');
+        } finally {
+            ResourceService::remove('file', ['id' => (string) $id]);
+        }
+    }
 }

@@ -94,8 +94,9 @@ final class AdminResource
                 'columns' => ['file_name', 'file_path', 'file_size', 'admin_id'],
                 'filters' => ['admin_id'],
                 'search' => ['file_name', 'file_path'],
-                // 这张表没有 update_at
+                // 这张表没有 update_at，且 create_at 是 int unsigned 时间戳（不是 datetime）
                 'stamp' => ['create_at'],
+                'stamp_int' => ['create_at'],
             ],
             'friendLink' => [
                 'table' => 'typephp_cms.friend_link',

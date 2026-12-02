@@ -1243,6 +1243,9 @@ docker run --rm --network typephp-skeleton_default -v "${PWD}:/app" -w /app \
       `admin_group.permission_ids` 过滤；7 棵 `get*Tree` 共用一套 `parent_id` 折树逻辑；
       实测 3 个根菜单 / 33 条权限 / 7 棵树全部 200。注意超管判定按数据改为 `is_admin=10`
       ——文档原写 99，但库里 99 是普通账号，见 docs §10.44）
+- [x] Z5 上传（`uploadPic` / `uploadFile`：扩展名白名单 + 图片内容嗅探 + 5MB/20MB 分档 +
+      随机重命名落 `public/upload/`，返回可直接访问的 `/upload/...`；同时写 `file` 台账；
+      顺带修掉 `file.create_at` 是 int 时间戳、写 datetime 会被 MySQL 截断的问题，见 docs §10.45）
 - [ ] **Z 阶段：CMS 接口对齐（最后一批，排在 T1 之后）**：把 `D:\code\zx-webman-cms`（webman 2.2.3）的
       **164 条 `/api/admin/**`** 接口在 TypePHP 上复刻为兼容层（全 POST、`{code,msg,data}`、HTTP 恒 200、
       `X-Token` 鉴权、`md5(md5(pwd+salt))` 密码），并接通前端 `C:\Users\zx\Desktop\phpmyadmin\admin_ui`。
@@ -1256,7 +1259,7 @@ docker run --rm --network typephp-skeleton_default -v "${PWD}:/app" -w /app \
    20 个 HTTP 端点 → `/events` 收 `: connected` → WS 冒烟 → TCP `ping→pong`，共 27 项；
    改过源码用 `-Rebuild`，模拟全新环境用 `-Fresh`（会清数据卷）
 1. `php tests/run.php` 全 PASS（23 项，断言逻辑在 `support/SelfCheck.php`，与 `tests/SelfCheckTest.php` 共用同一份）
-2. `php vendor/bin/phpunit` 全绿（549 用例 / 2,574 断言，mysql80 与 mysql57 各一遍；连不到 MySQL 时 database / schema / Cms* 集成用例自动 skip）
+2. `php vendor/bin/phpunit` 全绿（550 用例 / 2,577 断言，mysql80 与 mysql57 各一遍；连不到 MySQL 时 database / schema / Cms* 集成用例自动 skip）
 3. `php vendor/bin/php-cs-fixer fix --dry-run` 零差异
 4. `docker compose build app` 编译零报错、容器可启动
 5. `curl http://localhost:8080/` 返回 TypePhpSkeleton JSON

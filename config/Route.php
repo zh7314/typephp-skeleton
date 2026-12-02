@@ -7,6 +7,7 @@ namespace Config;
 use App\Controller\Admin\AdminAuthController;
 use App\Controller\Admin\AdminDispatchController;
 use App\Controller\Admin\AdminMenuController;
+use App\Controller\Admin\UploadController;
 use App\Controller\Cms\NewsController;
 use App\Controller\IndexController;
 use App\Controller\Server\StatusController;
@@ -75,6 +76,10 @@ final class Route
         $routes->get('/api/test/sse/push', [TestController::class, 'ssePush']);
         // E 验收：往 WS 连接推一条（?uid=u1 定向，缺省广播；跨副本走 Redis 中继）
         $routes->get('/api/test/ws/push', [TestController::class, 'wsPush']);
+
+        // Z5 上传（单段路径）
+        $routes->post('/api/admin/uploadPic', [UploadController::class, 'pic']);
+        $routes->post('/api/admin/uploadFile', [UploadController::class, 'file']);
 
         // Z4 菜单与下拉树（单段路径，进不了通配形态）
         $routes->post('/api/admin/getMenu', [AdminMenuController::class, 'getMenu']);
