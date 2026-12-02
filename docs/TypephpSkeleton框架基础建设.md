@@ -2798,8 +2798,17 @@ public static function controllers(): array
 浏览器里以 zhangwei 登录后直接访问 `#/system/admin/index`，前端守卫显示「无权限或找不到页面」，
 与后端返回一致 —— 菜单过滤和接口拒绝用的是同一份权限数据。
 
-测试脚本要临时给 zhangwei 设一个已知密码（种子账号密码未知），跑完 `finally` 里按旧 hash 写回，
-`restored=True` 已验证。单测 `PermissionServiceTest`（10 项 37 断言）覆盖超管、白名单、
+**固化进验收**：`accept-cms.ps1` 从 54 项涨到 58 项，新增一节「接口级权限」：
+超管 `admin/add` 建临时账号（组 4）→ 该账号登录 → `download`/`message` 放行、
+`news`/`admin`/`monitor` 一律 400 → `finally` 里删账号。
+**不用改种子账号的密码**（早先 `perm-check.ps1` 是直接改 zhangwei 的 hash 再写回，
+一旦脚本中途被杀密码就留在临时值上；建号路线没有这个风险，且顺带验证了 `admin/add` 的密码 hash）。
+
+**顺手修掉一个长期脏数据**：`accept-cms.ps1` 的上传测试只删了盘上的文件，没删 `file` 表记录，
+从最早那版跑到今天，`file` 表从 8 条种子攒成 53 条（全是 `tmp-test.png/txt`）。
+清理段补上按 `file_path` 删记录后，跑一遍验收前后都是 8 条。
+
+单测 `PermissionServiceTest`（10 项 37 断言）覆盖超管、白名单、
 逗号串解析、最长前缀、种子数据的两类账号；`MenuServiceTest` 等 11 项无回归。
 
 **一个附带好处**：`permissionIds()` 每次请求直接查库（两条小结果集），没有进程内缓存，
@@ -2955,7 +2964,7 @@ T1 的已知难点（先记下来，做的时候少踩一遍）：
 | Z8.3 | **已完成（§10.54）** 对照 webman 参考实现修三处「HTTP 200 但功能坏了」：列表搜索（前端传列名，后端只认 keyword）、编辑弹窗正文空白（列表裁了 content）、`select('*')` 泄露 password/salt/token + `pics:null` 崩前端 | `ResourceService::filtered()/stripSecret()`、`AdminResource`（去掉 3 处 list 裁剪） | 搜索 exact/prefix/miss/clear 四态正确；TinyMCE 正文落库并在编辑弹窗回显；admin 行不再带口令列 |
 | Z8.4 | **已完成（§10.55）** 后台操作日志 `admin_log`（对齐 AdminLog 中间件） | `app/Service/Cms/AdminLogService.php`、`AdminDispatchController`/`AdminAuthController` 接入 | `/system/log/index` 显示 101 条、登录行 password 打码、日志页自身不自激；100 次请求平均 11.5 ms |
 | Z8.5 | **已完成（§10.56）** 前台请求日志 `request_log`（`monitor/slowList` 的数据源） | `app/middleware/ApiLogMiddleware.php`、`config/Middleware.php` | `/open/test` + `/message/feedback` 写入两行且 `return_at` 有值；门禁 567 tests 双绿 |
-| Z9 | **已完成（§10.57）** 接口级权限：`is_admin=10` 超管 / 登录态白名单 / 组→权限 id→path（直接命中或模块前缀映射） | `app/Service/Cms/PermissionService.php`、`AdminDispatchController` 接入、`MenuService` 复用解析 | 11 项接口实测全过：普通管理员碰 `/system/*` 与 `monitor/slowList` 一律 code=400，website 模块照常；UI 直接访问 `#/system/admin/index` 被守卫拦 |
+| Z9 | **已完成（§10.57）** 接口级权限：`is_admin=10` 超管 / 登录态白名单 / 组→权限 id→path（直接命中或模块前缀映射） | `app/Service/Cms/PermissionService.php`、`AdminDispatchController` 接入、`MenuService` 复用解析、`accept-cms.ps1` 新增 4 项 | 验收 58/58：临时低权账号（组 4）download/message 200、news/admin/monitor 全 400；UI 直接访问 `#/system/admin/index` 被守卫拦 |
 
 ### 12.7 风险与待确认（做之前先定）
 

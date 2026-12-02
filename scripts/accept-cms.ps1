@@ -304,7 +304,63 @@ Test-Step 'rate limit 3/4' {
     '200,200,200,400'
 }
 
-# ---------------------------------------------------------------- 10. 登出
+# ---------------------------------------------------------------- 10. 接口级权限（Z9）
+Write-Host "`n==> 10. 接口级权限（临时低权限账号，组 4）" -ForegroundColor Cyan
+$script:permAdminId = 0
+$script:permToken = ''
+try {
+    Test-Step '超管建临时管理员（组 4）' {
+        docker exec $MysqlContainer mysql -uroot -proot -e "DELETE FROM typephp_cms.admin WHERE name='accept_perm';" 2>$null | Out-Null
+        $r = Invoke-Api -Path '/api/admin/admin/add' -Token $token -Body @{
+            name = 'accept_perm'; password = 'test1234'; real_name = '验收临时账号'
+            admin_group_ids = '4'; is_admin = 99; status = 10; sex = 10; sort = 255
+        }
+        if ($r.code -ne 200) { throw "code=$($r.code) msg=$($r.msg)" }
+        $script:permAdminId = [int]$r.data.id
+        "id=$($script:permAdminId)"
+    }
+
+    Test-Step '临时账号登录' {
+        $cap = Invoke-Api -Path '/api/admin/getCaptcha' -Method 'Get'
+        if ($cap.code -ne 200) { throw "getCaptcha code=$($cap.code)" }
+        $sha1 = [System.Security.Cryptography.SHA1]::Create()
+        $bytes = [System.Text.Encoding]::UTF8.GetBytes("cache:captcha:$($cap.data.key)")
+        $file = (($sha1.ComputeHash($bytes) | ForEach-Object { $_.ToString('x2') }) -join '') + '.cache'
+        $raw = docker exec $Container sh -c "cat runtime/cache/$file" 2>&1 | Out-String
+        if ($raw -notmatch '"answer":"([^"]+)"') { throw '验证码答案没找到' }
+        $l = Invoke-Api -Path '/api/admin/login' -Body @{
+            name = 'accept_perm'; password = 'test1234'; captchaKey = $cap.data.key; code = $Matches[1]
+        }
+        if ($l.code -ne 200) { throw "login code=$($l.code) msg=$($l.msg)" }
+        $script:permToken = $l.data.token
+        "token=$($script:permToken.Substring(0, 8))…"
+    }
+
+    Test-Step '低权：组 4 内的模块放行' {
+        $a = Invoke-Api -Path '/api/admin/download/getList' -Body @{ page = 1; pageSize = 2 } -Token $script:permToken
+        $b = Invoke-Api -Path '/api/admin/message/getList' -Body @{ page = 1; pageSize = 2 } -Token $script:permToken
+        if ($a.code -ne 200 -or $b.code -ne 200) { throw "download=$($a.code) message=$($b.code)" }
+        "download=$($a.code) message=$($b.code)"
+    }
+
+    Test-Step '低权：组外的模块一律拒绝' {
+        $bad = @()
+        foreach ($p in @('/api/admin/news/getList', '/api/admin/admin/getList', '/api/admin/monitor/slowList')) {
+            $r = Invoke-Api -Path $p -Body @{ page = 1; pageSize = 2 } -Token $script:permToken
+            if ($r.code -eq 200) { $bad += $p }
+        }
+        if ($bad.Count -gt 0) { throw "竟然放行：$($bad -join ', ')" }
+        'news/admin/monitor 均 code=400'
+    }
+} finally {
+    # 无论上面哪一项炸了都要把临时账号清掉，否则下次名称冲突
+    if ($script:permAdminId -gt 0) {
+        Invoke-Api -Path '/api/admin/admin/delete' -Body @{ id = $script:permAdminId } -Token $token | Out-Null
+    }
+    docker exec $MysqlContainer mysql -uroot -proot -e "DELETE FROM typephp_cms.admin WHERE name='accept_perm';" 2>$null | Out-Null
+}
+
+# ---------------------------------------------------------------- 11. 登出
 Test-Step 'logout 后 token 失效' {
     $r = Invoke-Api -Path '/api/admin/logout' -Body @{} -Token $token
     if ($r.code -ne 200) { throw "logout code=$($r.code)" }
@@ -315,7 +371,7 @@ Test-Step 'logout 后 token 失效' {
 
 # ---------------------------------------------------------------- 清理
 if (-not $SkipCleanup) {
-    Write-Host "`n==> 9. 清理测试数据" -ForegroundColor Cyan
+    Write-Host "`n==> 12. 清理测试数据" -ForegroundColor Cyan
     docker exec $MysqlContainer mysql -uroot -proot -e "DELETE FROM typephp_cms.feedback WHERE content LIKE 'ACCEPT-CMS%';" 2>$null | Out-Null
     if ($script:newsId -gt 0) {
         docker exec $MysqlContainer mysql -uroot -proot -e "DELETE FROM typephp_cms.news WHERE id=$($script:newsId);" 2>$null | Out-Null
@@ -323,6 +379,8 @@ if (-not $SkipCleanup) {
     foreach ($url in $uploaded) {
         $rel = $url.TrimStart('/')
         docker exec $Container sh -c "rm -f public/$rel" 2>$null | Out-Null
+        # 只删盘不够：`file` 表是上传记录的唯一出处，历史上漏删把 8 条种子攒成了 53 条
+        docker exec $MysqlContainer mysql -uroot -proot -e "DELETE FROM typephp_cms.file WHERE file_path='$url';" 2>$null | Out-Null
     }
     docker exec $RedisContainer redis-cli --scan --pattern 'rate:*' 2>$null |
         ForEach-Object { docker exec $RedisContainer redis-cli DEL $_ 2>$null | Out-Null }
