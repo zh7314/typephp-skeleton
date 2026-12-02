@@ -4,7 +4,7 @@
         "Read more about it at https://getcomposer.org/doc/01-basic-usage.md#installing-dependencies",
         "This file is @generated automatically"
     ],
-    "content-hash": "437e5d3a57d93239850e69fb0efa7d2f",
+    "content-hash": "c3791c15f9c16c44aa0e585c799861a6",
     "packages": [
         {
             "name": "typephp-skeleton-core/cache",
@@ -30,6 +30,33 @@
                 "GPL-3.0-or-later"
             ],
             "description": "TypePhpSkeleton cache layer: Array / File / Redis stores behind contracts CacheInterface",
+            "transport-options": {
+                "symlink": false,
+                "relative": true
+            }
+        },
+        {
+            "name": "typephp-skeleton-core/captcha",
+            "version": "1.0.0",
+            "dist": {
+                "type": "path",
+                "url": "vendor/typephp-skeleton-core/captcha",
+                "reference": "2dbac75e956e4201815e0ed511507f4177f080b8"
+            },
+            "require": {
+                "php": ">=8.4",
+                "typephp-skeleton-core/contracts": "^1.0"
+            },
+            "type": "library",
+            "autoload": {
+                "psr-4": {
+                    "TypePhpSkeleton\\Captcha\\": "src/"
+                }
+            },
+            "license": [
+                "GPL-3.0-or-later"
+            ],
+            "description": "TypePhpSkeleton captcha: pure-PHP SVG glyph renderer, arithmetic challenge, one-shot verification over the Cache contract",
             "transport-options": {
                 "symlink": false,
                 "relative": true

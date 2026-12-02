@@ -106,6 +106,15 @@ final class Registry
             'rate_limiter.limit' => static fn (): int => \Config\RateLimiter::LIMIT,
             'rate_limiter.window' => static fn (): int => \Config\RateLimiter::WINDOW,
             'rate_limiter.prefix' => static fn (): string => \Config\RateLimiter::PREFIX,
+
+            // config/Captcha.php（C7）
+            'captcha.length' => static fn (): int => \Config\Captcha::LENGTH,
+            'captcha.ttl' => static fn (): int => \Config\Captcha::TTL,
+            'captcha.max_attempts' => static fn (): int => \Config\Captcha::MAX_ATTEMPTS,
+            'captcha.prefix' => static fn (): string => \Config\Captcha::PREFIX,
+            'captcha.charset' => static fn (): string => \Config\Captcha::CHARSET,
+            'captcha.width' => static fn (): int => \Config\Captcha::WIDTH,
+            'captcha.height' => static fn (): int => \Config\Captcha::HEIGHT,
         ];
     }
 
@@ -125,6 +134,7 @@ final class Registry
             'session' => \Config\Session::class,
             'event' => \Config\Event::class,
             'rate_limiter' => \Config\RateLimiter::class,
+            'captcha' => \Config\Captcha::class,
         ];
     }
 }

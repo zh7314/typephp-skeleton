@@ -1,5 +1,7 @@
 # TypephpSkeleton 框架基础建设文档
 
+> 版本：2.9（2026-12-02）。2.9 修订：①C7 `captcha` 包（纯 PHP SVG 位图字形、算术验证码、一次性校验、状态经 `Contracts\CacheInterface`）落地，见 §10.28；②§10.1 补 C7 完成记录；③全仓 468 用例 / 2011 断言、自检 20 checks、AOT 155 文件，`/api/test/captcha` 生成→校验→重放 200/200/422 实测通过；④C 阶段组件包全部收口（18 个）。
+> 版本：2.8（2026-12-02）。2.8 修订：①C 阶段三接口压测（5 档 × 2 轮）落地并记录基线，见 §10.27；②确认服务端为单进程单事件循环，random/admin 卡在 1.1 核、宿主 16 核闲置，`WORKER_COUNT` 未参与运行；③新增文档《Swoole多核与进程模型.md》，给出 `Swoole\Http\Server` + `worker_num` 的落地清单与 AOT + fork 验证项。
 > 版本：2.7（2026-12-02）。2.7 修订：①C6 `rate-limiter` 包（固定窗口、进程内 + Redis 存储、429 语义）落地，见 §10.26；②§10.1 补 C6 完成记录；③全仓 448 用例 / 1909 断言、自检 19 checks、AOT 147 文件，`/api/test/ratelimit` 连打 4 次 200/200/200/429 实测通过。
 > 版本：2.6（2026-12-02）。2.6 修订：①C5 `event` 包（类型化事件、类监听器、停止传播、实例缓存）落地，见 §10.25；②§10.1 补 C5 完成记录；③全仓 434 用例 / 1842 断言、自检 18 checks、AOT 142 文件，`/api/test/event` 与 `?blocked=1` 两条链路实测通过。
 > 版本：2.5（2026-12-02）。2.5 修订：①C4 `validation` 包（18 条内置规则、点号字段、ValidationException）落地，见 §10.24；②§10.1 补 C4 完成记录；③二进制实测抓到 3 个新 AOT 缺陷（引用变量重绑、游标变量类型锁死、联合类型实参分派），修复方式进 §10.24 与《开发与组件规范》T17；④全仓 422 用例 / 1814 断言、自检 17 checks、AOT 134 文件、`/api/test/validation` 实测通过。
@@ -384,6 +386,7 @@ F1 登录 → F2 鉴权 → F3 日志 → F4 三域 → F5 分类树 → F6–F1
 |---|---|---|
 | A0 工程基线 | 根 `composer.json` 加 `require-dev`（PHPUnit 11.5 / php-cs-fixer 3.x）、`version: 1.0.0` 与 `^1.0` 约束；`.php-cs-fixer.dist.php`（@PSR12 + `declare_strict_types`）；`phpunit.xml`（suites: app / contracts / database） | `composer dump-autoload -o --strict-psr` 零告警；`php-cs-fixer --dry-run` 零差异 |
 | A1 contracts 依赖倒置 | `Request`/`Response` 下沉 contracts；`MiddlewareInterface::process(Request, callable): Response`；新增 `SessionHandlerInterface`、`LoggerInterface`(PSR-3)、`CacheInterface`、`EventDispatcherInterface`、`EventListenerInterface` | contracts 19 用例（含反射锁方法集的 `ContractsTest`） |
+| C7 captcha 包 | 新包 `captcha`：`Captcha`（generate/verify/discard，一次性消费、答错计次、可注入时钟）、`SvgRenderer`（5×7 位图逐格画 `<rect>`，无 `<text>`、无 GD）、`Glyphs`（40 字形表）、`CaptchaChallenge` / `CaptchaVerdict`；`config/Captcha.php` 7 常量 + Registry + `support/Captchas.php` 门面；`/api/test/captcha` 与 `/api/test/captcha/verify`、phpunit `captcha` suite、自检第 20 项 | captcha 19 用例 / 59 断言；全仓 468 用例 / 2011 断言 / 0 跳过；自检 20 checks；AOT 编译 155 文件；二进制实测 SVG 6.1KB、答对 200、重放 422、算术题通过（详见 §10.28） |
 | C6 rate-limiter 包 | 新包 `rate-limiter`：`RateLimiter`（attempt/check/reset）、`RateLimitResult`、`InProcessStore`（可注入时钟）、`RedisStore`（INCR + EXPIRE）；`config/RateLimiter.php` 4 常量 + Registry + `support/RateLimits.php` 门面；`/api/test/ratelimit`（超限 429）、phpunit `rate-limiter` suite、自检第 19 项 | rate-limiter 13 用例 / 42 断言；全仓 448 用例 / 1909 断言 / 0 跳过；自检 19 checks；AOT 编译 147 文件；连打 4 次 200/200/200/429、retry_after=10（详见 §10.26） |
 | C5 event 包 | 新包 `event`：`Event` 基类（stopPropagation）、`Dispatcher`（按事件类名索引、注册幂等、实例按类缓存、按序执行）、`InvalidListener`；`config/Event.php::LISTENERS` + Registry `event.listeners` + `support/Events.php` 门面；示例 `App\Event\UserRegistered` + 3 个监听器、`/api/test/event`、phpunit `event` suite、自检第 18 项 | event 11 用例 / 21 断言；全仓 434 用例 / 1842 断言 / 0 跳过；自检 18 checks；AOT 编译 142 文件；二进制实测顺序链路与 `?blocked=1` 停止传播（详见 §10.25） |
 | C4 validation 包 | 新包 `validation`：`Validator`（规则串/数组解析、nullable/sometimes、点号字段、只回第一条错误）、`RuleRegistry`（18 条规则 `match` 显式分发）、`Rules/*` 18 个规则类、`Arr` 点号读写、`ValidationException`；新增 `/api/test/validation`、phpunit `validation` suite、自检第 17 项 | validation 19 用例 / 96 断言；全仓 422 用例 / 1814 断言 / 0 跳过；自检 17 checks；AOT 编译 134 文件；二进制实测合法子集裁剪 + 5 条中文错误文案（详见 §10.24） |
@@ -1440,6 +1443,60 @@ docker run --rm --network typephp-skeleton_default `
 | AOT 编译 | 147 文件，`Build successful` |
 | 镜像 | 重建后 `RestartCount` 0 |
 | 接口 | 同一 key 连打 4 次：`200 / 200 / 200 / 429`，`count` 1→4、`remaining` 2→0，第 4 次 `retry_after=10`、耗时 <0.1ms |
+
+---
+
+### 10.27 C 阶段接口压测与容量结论（已完成）
+
+**方法**：自研协程压测器 `.doubao/perf/loadgen.php` + 阶梯跑批 `run.ps1`，1/10/50/100/200 五档并发、每档 2 轮（预热 2s + 计时 10s）取中位数；每轮读 app 容器 cgroup `usage_usec` 差分算服务端实际核数。客户端与服务端同机。
+
+**结果**（2026-12-02，已暂停同宿主的 laravel-rust-demo 两容器）
+
+| 接口 | 峰值 QPS | 档位 | 拐点 | 服务端核 |
+|---|---|---|---|---|
+| `/api/test/random` | 35,919 | c=100 | c≈20–50 | 1.12 |
+| `/api/test/admin` | 13,640 | c=10 | c≈10–20 | 1.08 |
+| `/api/test/static` | 12,261 | c=100 | c≈20–50 | 1.85 |
+
+全部档位 `errors=0` / `non200=0`，`RestartCount=0`，内存稳定 ~125MiB。
+
+**关键结论**：服务端只有**一个进程**（`Swoole\Coroutine\Http\Server` + `Co\run`，不派生 worker），三个接口都卡在 1 核天花板，宿主 16 核基本闲置；`Config\Server::WORKER_COUNT` 未参与运行。admin 的瓶颈不是 MySQL（其 CPU 仅 1.6–1.8 核），而是 app 单进程。过拐点后 QPS 不再涨、p50 线性抬升（admin 0.63ms → 16ms）。
+
+**待办**：换 `Swoole\Http\Server` + `worker_num`（或多副本 + `SO_REUSEPORT`）；扩 worker 前先核 MySQL `max_connections`；限流/会话等进程内状态需改 Redis 或 `Swoole\Table`。原理与落地清单见 [`Swoole多核与进程模型.md`](./Swoole多核与进程模型.md)，数据见 [`测试与压测手册.md`](./测试与压测手册.md) §4.5。
+
+---
+
+### 10.28 C7 captcha 包（已完成）
+
+**为什么不画 `<text>`**：SVG 里的文字节点能被 DOM 直接读走，等于把验证码明文放进响应。这里用 5×7 位图字形（40 个 `A–Z / 0–9 / + - = ?`），逐格画 `<rect>`，再叠干扰线与噪点；响应里没有可解析的语义。
+
+**为什么不用 GD**：运行时只链了 `pdo_mysql / curl / mbstring / zlib / pcntl`，没有 gd，也不该为了验证码往二进制里塞字体。纯字符串拼 SVG，零依赖、零字体。
+
+**一次性校验的语义**
+
+| 情形 | 行为 | `reason` |
+|---|---|---|
+| 答对 | 立即删状态 | `ok` |
+| 答错且未超次 | 计数 +1，按剩余 TTL 回写 | `mismatch` |
+| 答错达到 `MAX_ATTEMPTS` | 删状态，后续一律失败 | `attempts_exhausted` |
+| 超过 TTL | 删状态（读回时也由服务层复查 `expires_at`） | `expired` |
+| 键不存在 / 已用过 | 直接失败（重放走这里） | `not_found_or_used` |
+
+状态只经 `Contracts\CacheInterface` 存取，包内不认识 `FileStore`/`RedisStore`；`support/Captchas.php` 用 cache 包当前默认存储装配，所以 `TYPEPHP_SKELETON_CACHE_STORE=redis` 一开，验证码自然跟着多实例共享。
+
+**接线**：`config/Captcha.php` 7 常量（LENGTH / TTL / MAX_ATTEMPTS / PREFIX / CHARSET / WIDTH / HEIGHT）→ Registry 7 键 → `Support\Captchas` 门面 → `GET /api/test/captcha`（`?type=arithmetic`、`?debug=1` 回填答案）与 `GET /api/test/captcha/verify`（失败统一 422）。第一方包累计 **18 个**。
+
+**验收**
+
+| 门禁 | 结果 |
+|---|---|
+| 单测 | captcha 19 用例 / 59 断言（生成 6 + 校验 8 + 渲染 5） |
+| 全仓单测 | compose 网络内 **468 用例 / 2011 断言全绿、0 跳过** |
+| 自检 | 20 checks, 0 failed（新增「SVG 出图 + 算术题 + 重放拒绝」） |
+| 风格 | 259 文件零差异 |
+| AOT 编译 | 155 文件，`Build successful` |
+| 镜像 | 重建后 `RestartCount` 0，`/api/test/aot` 16 项 0 失败 |
+| 接口 | SVG 6,114B、`answer=G9BB` → 校验 200 `ok` → 重放 422 `not_found_or_used`；算术题 `5` → 200 |
 
 ---
 

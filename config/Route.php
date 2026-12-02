@@ -63,6 +63,9 @@ final class Route
         $routes->get('/api/test/event', [TestController::class, 'event']);
         // C6 验收用：默认 3 次 / 10 秒，超限返回 429
         $routes->get('/api/test/ratelimit', [TestController::class, 'ratelimit']);
+        // C7 验收用：生成 SVG/算术验证码（?type=arithmetic，?debug=1 回填答案），校验一次性
+        $routes->get('/api/test/captcha', [TestController::class, 'captcha']);
+        $routes->get('/api/test/captcha/verify', [TestController::class, 'captchaVerify']);
 
         // B8 后台只读接口：筛选 / 排序 / 详情 / 分类树（全部走 Builder，排序字段走白名单）
         $routes->get('/api/cms/news', [NewsController::class, 'index']);

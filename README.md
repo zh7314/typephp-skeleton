@@ -1030,6 +1030,30 @@ $result->retryAfter;   // 窗口剩余秒数（放行时为 0）
 
 验收：`GET /api/test/ratelimit` 连打 4 次 → 200 / 200 / 200 / 429。
 
+## 验证码（C7）
+
+`vendor/typephp-skeleton-core/captcha`：纯 PHP 生成 SVG，不依赖 GD、不依赖字体文件。
+每个字符按 5×7 位图逐格画 `<rect>`，**响应里没有 `<text>`**——文字节点能被直接复制，等于明文。
+
+```php
+$challenge = Support\Captchas::make()->generate('svg');       // 或 'arithmetic'
+$challenge->key;          // 32 位 hex，随表单回传
+$challenge->svg;          // '<svg ...>...</svg>'，可直接内联或转 data URI
+$challenge->expiresIn;    // 120 秒
+
+Support\Captchas::make()->verify($key, $userInput);           // CaptchaVerdict
+// ->valid / ->reason / ->remainingAttempts
+```
+
+一次性的语义：答对**立即删除**状态；答错累计到 `MAX_ATTEMPTS` 也删除；重放只会得到
+`not_found_or_used`。状态只经 `Contracts\CacheInterface` 存取，所以把
+`TYPEPHP_SKELETON_CACHE_STORE=redis` 打开，验证码就跟着 cache 一起多实例共享。
+
+配置在 `config/Captcha.php`（LENGTH / TTL / MAX_ATTEMPTS / PREFIX / CHARSET / WIDTH / HEIGHT）。
+
+验收：`GET /api/test/captcha?debug=1` 拿 key + answer → `/api/test/captcha/verify` 200 `ok` →
+再打一次 422 `not_found_or_used`；`?type=arithmetic` 走算术题。
+
 ## 路线图（对应总体规划）
 
 - [x] 骨架：目录 / vendor/typephp-skeleton-core 组件化 / 配置类 / 路由 / Docker 双构建路径
@@ -1061,7 +1085,7 @@ $result->retryAfter;   // 窗口剩余秒数（放行时为 0）
 - [x] C4 validation 包（18 条内置规则、点号字段、ValidationException；`/api/test/validation`）
 - [x] C5 event 包（类型化事件、类监听器、停止传播；`/api/test/event`）
 - [x] C6 rate-limiter 包（固定窗口、进程内 + Redis、429 语义；`/api/test/ratelimit`）
-- [ ] C7 captcha（C 阶段剩余）
+- [x] C7 captcha 包（纯 PHP SVG 位图字形 / 算术题、一次性校验走 Cache 契约；`/api/test/captcha`）
 - [ ] D1–D5 通讯基建（WebSocket / TCP / Timer / SSE）、E1–E4 工程化（CI 六道门禁、双库矩阵、验收包）
 - [x] G3 AOT 编译（107 文件）+ G6 镜像重建与端点冒烟（2026-12-02，`/api/test/cache`、`/api/test/redis` 全绿，`RestartCount` 0）
 - [ ] T1 **TypePHP IDE Helper**（用户要求排到最后）：为框架类生成 `.phpstorm.meta.php` + 模型属性 docblock，

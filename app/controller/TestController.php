@@ -465,6 +465,54 @@ final class TestController
     }
 
     /**
+     * GET /api/test/captcha：C7 验收——生成验证码。
+     *
+     * 默认 SVG 字符验证码（`?type=arithmetic` 切算术题）；`?debug=1` 会把答案一并回填，
+     * 只为了让 curl 冒烟能自动校验，业务侧永远不要带这个参数。
+     */
+    public function captcha(Request $request): Response
+    {
+        $started = microtime(true);
+        $type = (string) ($request->query['type'] ?? 'svg');
+        $debug = (string) ($request->query['debug'] ?? '') === '1';
+
+        $challenge = \Support\Captchas::make()->generate($type, $debug);
+        $payload = ['probe' => 'captcha'] + $challenge->toArray();
+        $payload['svg_bytes'] = strlen($challenge->svg);
+        $payload['elapsed_ms'] = round((microtime(true) - $started) * 1000, 3);
+
+        return Response::json($payload);
+    }
+
+    /**
+     * GET /api/test/captcha/verify：C7 验收——一次性校验。
+     *
+     * 正确返回 200；错误/过期/重放统一 422，`reason` 区分具体原因。
+     */
+    public function captchaVerify(Request $request): Response
+    {
+        $started = microtime(true);
+        $key = (string) ($request->query['key'] ?? '');
+        $code = (string) ($request->query['code'] ?? '');
+
+        if ($key === '' || $code === '') {
+            return Response::json([
+                'probe' => 'captcha.verify',
+                'error' => 'key and code are required',
+                'elapsed_ms' => round((microtime(true) - $started) * 1000, 3),
+            ], 422);
+        }
+
+        $verdict = \Support\Captchas::make()->verify($key, $code);
+
+        return Response::json([
+            'probe' => 'captcha.verify',
+            'verdict' => $verdict->toArray(),
+            'elapsed_ms' => round((microtime(true) - $started) * 1000, 3),
+        ], $verdict->valid ? 200 : 422);
+    }
+
+    /**
      * GET /api/test/event：C5 验收——类型化事件 + 3 个监听器，`?blocked=1` 演示停止传播。
      */
     public function event(Request $request): Response

@@ -225,6 +225,26 @@ final class SelfCheck
             'allowed=' . $allowed . ' 4th=' . var_export($denied->allowed, true) . ' retry=' . $denied->retryAfter
         );
 
+        // 17. 验证码（C7）：SVG 出图 + 算术题，答对即消费，重放被拒
+        \Support\Captchas::reset();
+        $captcha = \Support\Captchas::make();
+        $svgChallenge = $captcha->generate('svg', true);
+        $svgFirst = $captcha->verify($svgChallenge->key, (string) $svgChallenge->answer);
+        $svgReplay = $captcha->verify($svgChallenge->key, (string) $svgChallenge->answer);
+        $mathChallenge = $captcha->generate('arithmetic', true);
+        $mathVerdict = $captcha->verify($mathChallenge->key, (string) $mathChallenge->answer);
+        $check(
+            'captcha (svg + arithmetic, one-shot verify, replay rejected)',
+            str_starts_with($svgChallenge->svg, '<svg')
+                && !str_contains($svgChallenge->svg, '<text')
+                && $svgFirst->valid
+                && !$svgReplay->valid
+                && $svgReplay->reason === 'not_found_or_used'
+                && $mathVerdict->valid,
+            'svg=' . strlen($svgChallenge->svg) . 'B replay=' . $svgReplay->reason
+        );
+        \Support\Captchas::reset();
+
         return $cases;
     }
 

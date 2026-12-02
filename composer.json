@@ -14,6 +14,7 @@
     "typephp-skeleton-core/validation": "^1.0",
     "typephp-skeleton-core/event": "^1.0",
     "typephp-skeleton-core/rate-limiter": "^1.0",
+    "typephp-skeleton-core/captcha": "^1.0",
     "typephp-skeleton-core/cors": "^1.0",
     "typephp-skeleton-core/http": "^1.0",
     "typephp-skeleton-core/route": "^1.0",
@@ -60,7 +61,8 @@
       "TypePhpSkeleton\\Session\\Tests\\": "vendor/typephp-skeleton-core/session/tests/",
       "TypePhpSkeleton\\Validation\\Tests\\": "vendor/typephp-skeleton-core/validation/tests/",
       "TypePhpSkeleton\\Event\\Tests\\": "vendor/typephp-skeleton-core/event/tests/",
-      "TypePhpSkeleton\\RateLimiter\\Tests\\": "vendor/typephp-skeleton-core/rate-limiter/tests/"
+      "TypePhpSkeleton\\RateLimiter\\Tests\\": "vendor/typephp-skeleton-core/rate-limiter/tests/",
+      "TypePhpSkeleton\\Captcha\\Tests\\": "vendor/typephp-skeleton-core/captcha/tests/"
     }
   },
   "scripts": {
@@ -76,3 +78,4 @@
   "minimum-stability": "dev",
   "prefer-stable": true
 }
+

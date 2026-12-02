@@ -63,6 +63,9 @@
         <testsuite name="rate-limiter">
             <directory suffix="Test.php">vendor/typephp-skeleton-core/rate-limiter/tests</directory>
         </testsuite>
+        <testsuite name="captcha">
+            <directory suffix="Test.php">vendor/typephp-skeleton-core/captcha/tests</directory>
+        </testsuite>
     </testsuites>
     <source>
         <include>
@@ -86,6 +89,7 @@
             <directory suffix=".php">vendor/typephp-skeleton-core/validation/src</directory>
             <directory suffix=".php">vendor/typephp-skeleton-core/event/src</directory>
             <directory suffix=".php">vendor/typephp-skeleton-core/rate-limiter/src</directory>
+            <directory suffix=".php">vendor/typephp-skeleton-core/captcha/src</directory>
         </include>
     </source>
 </phpunit>

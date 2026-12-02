@@ -34,6 +34,7 @@ final class Autoload
         'TypePhpSkeleton\\Validation\\' => 'vendor/typephp-skeleton-core/validation/src/',
         'TypePhpSkeleton\\Event\\' => 'vendor/typephp-skeleton-core/event/src/',
         'TypePhpSkeleton\\RateLimiter\\' => 'vendor/typephp-skeleton-core/rate-limiter/src/',
+        'TypePhpSkeleton\\Captcha\\' => 'vendor/typephp-skeleton-core/captcha/src/',
     ];
 
     public static function boot(): void
