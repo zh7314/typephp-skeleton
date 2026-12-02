@@ -33,7 +33,6 @@ final class Registry
             // config/Server.php
             'server.listen_host' => static fn (): string => \Config\Server::LISTEN_HOST,
             'server.listen_port' => static fn (): int => \Config\Server::LISTEN_PORT,
-            'server.worker_count' => static fn (): int => \Config\Server::WORKER_COUNT,
             'server.reuse_port' => static fn (): bool => \Config\Server::REUSE_PORT,
             'server.public_path' => static fn (): string => \Config\Server::PUBLIC_PATH,
             'server.runtime_path' => static fn (): string => \Config\Server::RUNTIME_PATH,
@@ -49,6 +48,12 @@ final class Registry
             // config/Timer.php
             'timer.enabled' => static fn (): bool => \Config\Timer::ENABLED,
             'timer.sweep_seconds' => static fn (): float => \Config\Timer::SWEEP_SECONDS,
+
+            // config/Sse.php
+            'sse.path' => static fn (): string => \Config\Sse::PATH,
+            'sse.heartbeat_seconds' => static fn (): float => \Config\Sse::HEARTBEAT_SECONDS,
+            'sse.queue_size' => static fn (): int => \Config\Sse::QUEUE_SIZE,
+            'sse.channel_prefix' => static fn (): string => \Config\Sse::CHANNEL_PREFIX,
 
             // config/Database.php
             'database.servers' => static fn (): array => \Config\Database::SERVERS,
@@ -142,6 +147,7 @@ final class Registry
             'rate_limiter' => \Config\RateLimiter::class,
             'captcha' => \Config\Captcha::class,
             'timer' => \Config\Timer::class,
+            'sse' => \Config\Sse::class,
         ];
     }
 }

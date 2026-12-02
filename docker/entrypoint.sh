@@ -12,7 +12,7 @@
 set -e
 
 FLAG="${TYPEPHP_DRAIN_FLAG:-./runtime/drain.flag}"
-# auto（默认）= 按容器可用核数取副本，上限 TYPEPHP_SERVER_WORKERS_MAX（默认 4，对应 Config\Server::WORKER_COUNT）
+# auto（默认）= 按容器可用核数取副本，上限 TYPEPHP_SERVER_WORKERS_MAX（默认 4；副本数只由这里决定，PHP 侧不再有 worker_count）
 WORKERS="${TYPEPHP_SERVER_WORKERS:-auto}"
 MAX_WORKERS="${TYPEPHP_SERVER_WORKERS_MAX:-4}"
 

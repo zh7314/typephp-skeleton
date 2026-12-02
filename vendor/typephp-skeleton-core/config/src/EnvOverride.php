@@ -12,7 +12,7 @@ namespace TypePhpSkeleton\Config;
  * - 数字值非数字时保留原值
  * - 数组值按 JSON 解析，解析失败保留原值
  *
- * 这样容器里 `TYPEPHP_SKELETON_SERVER_WORKER_COUNT=8` 就够用，不需要额外的类型标注。
+ * 这样容器里 `TYPEPHP_SKELETON_SERVER_MAX_CONN=4096` 就够用，不需要额外的类型标注。
  */
 final class EnvOverride
 {

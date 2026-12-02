@@ -62,17 +62,17 @@ final class RepositoryTest extends TestCase
 
     public function testEnvOverrideIsAppliedOnceAndCached(): void
     {
-        putenv('TYPEPHP_SKELETON_SERVER_WORKER_COUNT=16');
+        putenv('TYPEPHP_SKELETON_SERVER_MAX_CONN=4096');
         Repository::reset();
 
-        self::assertSame(16, Repository::get('server.worker_count'));
+        self::assertSame(4096, Repository::get('server.max_conn'));
 
         // 缓存后改环境变量不影响已算出的值（进程级快照）
-        putenv('TYPEPHP_SKELETON_SERVER_WORKER_COUNT=32');
-        self::assertSame(16, Repository::get('server.worker_count'));
+        putenv('TYPEPHP_SKELETON_SERVER_MAX_CONN=8192');
+        self::assertSame(4096, Repository::get('server.max_conn'));
 
         Repository::reset();
-        self::assertSame(32, Repository::get('server.worker_count'));
+        self::assertSame(8192, Repository::get('server.max_conn'));
     }
 
     public function testEnvNameMapping(): void

@@ -81,7 +81,23 @@ Invoke-Gate 'self-check' {
 
 # 4) 全量单测（容器内跑，才有 compose DNS 与 redis）
 $dbTargets = @(@{ Name = 'mysql80'; Server = 1 })
-if ($DualDb) { $dbTargets += @{ Name = 'mysql57'; Server = 2 } }
+if ($DualDb) {
+    # 预检 mysql57：没起 matrix profile 时先拉起并等 healthy，
+    # 否则下一步只会看到 PDO 连接错误，看不出「是没启动数据库」
+    $exists = (docker inspect -f '{{.State.Status}}' typephp-skeleton-mysql57 2>$null)
+    if ("$exists".Trim() -notin @('running', 'healthy')) {
+        Write-Host 'mysql57 未运行，启动 matrix profile...' -ForegroundColor Yellow
+        docker compose --profile matrix up -d mysql57 | Out-Null
+    }
+    $healthy = $false
+    for ($i = 0; $i -lt 60; $i++) {
+        $status = (docker inspect -f '{{if .State.Health}}{{.State.Health.Status}}{{else}}{{.State.Status}}{{end}}' typephp-skeleton-mysql57 2>$null)
+        if ("$status".Trim() -eq 'healthy') { $healthy = $true; break }
+        Start-Sleep -Seconds 1
+    }
+    Assert-True $healthy 'mysql57 60s 内未 healthy：手动跑 docker compose --profile matrix up -d mysql57 后重试'
+    $dbTargets += @{ Name = 'mysql57'; Server = 2 }
+}
 
 foreach ($target in $dbTargets) {
     $name = 'phpunit @ ' + $target.Name

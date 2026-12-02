@@ -384,7 +384,7 @@ Repository::misses();                           // 本进程查过的未知键�
 | 环境变量 | 效果 |
 |---|---|
 | `TYPEPHP_SKELETON_APP_DEBUG=1` | `bool` 认 `1/true/on/yes/y` 与 `0/false/off/no/n`；其他写法保留原值，不瞎猜 |
-| `TYPEPHP_SKELETON_SERVER_WORKER_COUNT=8` | 数字挡位按原值类型转换，非数字保留原值 |
+| `TYPEPHP_SKELETON_SERVER_MAX_CONN=8192` | 数字挡位按原值类型转换，非数字保留原值 |
 | `TYPEPHP_SKELETON_DATABASE_SERVERS='{"1":{...}}'` | 数组按 JSON 解析，失败保留原值 |
 
 **未知键的处理**：返回调用方默认值 + 记一次 miss + **同进程只向 `config` channel 告警一次**
@@ -403,7 +403,7 @@ Repository::misses();                           // 本进程查过的未知键�
 **关于 `.env`**：项目**不自动加载** `.env`（曾经有一份，但没人读，且变量名与下面规则全对不上，已删）。配置真源是 `config/*.php` 的类常量；部署差异用进程环境变量，容器里交给 `env_file:`/`environment:`。`.env.example` 是一份**覆盖清单**，不是被解析的文件。
 
 **AOT 实测**：`getenv()` 在编译后的二进制里可用（`docker run -e TYPEPHP_SKELETON_APP_DEBUG=1` → 接口返回 `true`、
-`server.worker_count=8`、`log.level=debug`）。缓存是**进程级快照**：改了环境变量必须重启进程。
+`server.max_conn=8192`、`log.level=debug`）。缓存是**进程级快照**：改了环境变量必须重启进程。
 
 ## 日志（A6）
 
@@ -457,7 +457,7 @@ A 阶段收口，把「历史写法」统一成「一套写法」，顺带把自
 run.php 打印、PHPUnit 断言，谁改了逻辑两边同时生效。
 
 **验收实测（AOT 镜像）**：14 条路由（含 `{id}` 示例）全部按预期返回——`/api/server/database/1`、`/2` → 200、
-`/9` → 404、`POST /api/test/echo` → 200；`RestartCount` 0；`server.worker_count` / `log.level` 这类
+`/9` → 404、`POST /api/test/echo` → 200；`RestartCount` 0；`server.max_conn` / `log.level` 这类
 环境变量覆盖在二进制里确实生效（`TYPEPHP_SKELETON_LOG_LEVEL=debug` 能让 debug 行落盘）。
 
 ```powershell
@@ -1122,6 +1122,27 @@ $timers->after('bootstrap.warmup', 3.0, fn () => Cache::warm());
 - `Config\Timer::ENABLED` 总开关（`TYPEPHP_SKELETON_TIMER_ENABLED=0` 可关），`SWEEP_SECONDS` 默认 0.05；
 - 验收：`curl http://localhost:8080/api/test/timer`，`ticks` 应≈`uptime`、`once_ran` 恒为 1、`boom_runs` 增长但 ticks 不受影响。
 
+## SSE 事件流（D5）
+
+与 HTTP 共用 8080 端口，路径 `/events`（`Config\Sse::PATH`，空串即关闭），只认 `GET`：
+
+```bash
+# 两个客户端订阅同一频道
+curl -N "http://localhost:8080/events?channel=room&uid=alice"
+curl -N "http://localhost:8080/events?channel=room"
+
+# 往频道推一条：响应里的 sent 是「本副本」命中数，pid 说明落在哪个副本
+curl "http://localhost:8080/api/test/sse/push?channel=room&msg=hello"
+# → {"probe":"sse","pid":10,"channel":"room","sent":2}
+```
+
+- 每连接一个 `Coroutine\Channel`（`QUEUE_SIZE` 默认 64）做收敛写：`send()` 非阻塞入队（0.05s 超时，队列满/已关返 `false`），
+  由连接自己的协程按序 `write()`，慢客户端不会拖住推送方；
+- 空闲超过 `HEARTBEAT_SECONDS`（默认 15s）写一条 `: ping <time>` 注释帧，防中间层掐连接；
+- 消息里的换行压成空格（`data:` 只占一行）；断连/停机时 `closeAll()` 统一写关闭哨兵并 `$response->close()`；
+- **不进路由表**：`HttpServer::dispatch()` 在 WS 之后直接分流，长连接不计入 `InFlight`，否则优雅停机会等满 10s；
+- 已知边界同 WS：注册表是进程内的，多副本下推送只覆盖本副本（`sent` 可能为 0），跨副本广播要接 Redis（D5.1）。
+
 ## 路线图（对应总体规划）
 
 - [x] 骨架：目录 / vendor/typephp-skeleton-core 组件化 / 配置类 / 路由 / Docker 双构建路径
@@ -1160,7 +1181,8 @@ $timers->after('bootstrap.warmup', 3.0, fn () => Cache::warm());
 - [x] D1 连接注册表（`ConnectionRegistry`：connectionId / uid / group、sendToUid/Group、断连摘索引、`closeAll`）
 - [x] D2 WebSocket（同端口 `/ws` 升级 + `recv()` 收帧循环 + 回声示例；AOT 实测 upgrade/ping/echo/close 全通）
 - [x] D4 定时任务（`TimerService`：tick/after/取消/异常隔离/不补跑积压；`/api/test/timer` 实测 ticks≈uptime）
-- [ ] D3 / D5 通讯基建（TCP 协议 / SSE）、E2/E4 工程化（CI 收尾、验收包）
+- [x] D5 SSE（`/events` 分流 + 每连接队列收敛写 + 心跳 + 停机 `closeAll()`；双客户端收推送、`docker stop` 444ms 实测）
+- [ ] D3 / D5.1 通讯基建（TCP 协议 / SSE 跨副本 Redis 中继）、E2/E4 工程化（CI 收尾、验收包）
 - [x] G3 AOT 编译（161 文件）+ G6 镜像重建与端点冒烟（2026-12-02，`/api/test/cache`、`/api/test/redis` 全绿，`RestartCount` 0）
 - [ ] T1 **TypePHP IDE Helper**（用户要求排到最后）：为框架类生成 `.phpstorm.meta.php` + 模型属性 docblock，
       让 IDE 认识 `Config\*` 常量、`Model` 的动态列、`Response::json()` 返回类型；详见

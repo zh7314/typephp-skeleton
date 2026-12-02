@@ -10,6 +10,8 @@ use TypePhpSkeleton\Contracts\WebSocketHandlerInterface;
 use TypePhpSkeleton\Http\SwooleRequestAdapter;
 use TypePhpSkeleton\Http\SwooleResponseWriter;
 use TypePhpSkeleton\Server\Connection\ConnectionRegistry;
+use TypePhpSkeleton\Server\Connection\RegistryHolder;
+use TypePhpSkeleton\Server\Listener\SseListener;
 use TypePhpSkeleton\Server\Listener\WebSocketListener;
 use TypePhpSkeleton\Server\Timer\TimerService;
 
@@ -26,6 +28,8 @@ final class HttpServer
 
     private ?WebSocketListener $webSocket = null;
 
+    private ?SseListener $sse = null;
+
     public function __construct(
         private readonly ListenConfig $config,
         private readonly HttpHandlerInterface $handler,
@@ -33,6 +37,7 @@ final class HttpServer
         private readonly ?WebSocketHandlerInterface $webSocketHandler = null,
         private readonly string $webSocketPath = '/ws',
         private readonly ?TimerService $timers = null,
+        private readonly ?SseConfig $sseConfig = null,
     ) {
     }
 
@@ -60,10 +65,25 @@ final class HttpServer
         $inflight = new InFlight();
         $self = $this;
 
+        // 一个进程一份注册表：WS 与 SSE 共用，普通 HTTP 控制器通过 RegistryHolder 拿到它
+        $this->registry = new ConnectionRegistry();
+        RegistryHolder::set($this->registry);
+
         if ($this->webSocketHandler !== null) {
-            $this->registry = new ConnectionRegistry();
             $this->webSocket = new WebSocketListener($this->webSocketPath, $this->webSocketHandler, $this->registry);
             echo 'serve: websocket on ' . $this->webSocketPath . " (same port)\n";
+        }
+
+        if ($this->sseConfig !== null && $this->sseConfig->isEnabled()) {
+            $this->sse = new SseListener(
+                $this->sseConfig->path,
+                $this->registry,
+                $this->sseConfig->channelPrefix,
+                $this->sseConfig->heartbeatSeconds,
+                $this->sseConfig->queueSize,
+            );
+            echo 'serve: sse on ' . $this->sseConfig->path . ' (heartbeat='
+                . $this->sseConfig->heartbeatSeconds . "s)\n";
         }
 
         $server->handle('/', static function (\Swoole\Http\Request $req, \Swoole\Http\Response $res) use ($self, $inflight): void {
@@ -98,6 +118,13 @@ final class HttpServer
         // WS 升级必须先于业务路由判断：握手后同一个 Response 会被 Swoole 复用为长连接写端
         if ($this->webSocket !== null && $this->webSocket->matches($req)) {
             $this->webSocket->upgrade($req, $res);
+
+            return;
+        }
+
+        // SSE 同样是长连接：它的 open() 内部会一直写流，直到连接关闭
+        if ($this->sse !== null && $this->sse->matches($req)) {
+            $this->sse->open($req, $res);
 
             return;
         }

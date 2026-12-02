@@ -59,6 +59,9 @@ services:
       # 固定值也可以（1 = 原来的单进程行为）。多副本靠 SO_REUSEPORT 分流，entrypoint 自动打开。
       - TYPEPHP_SERVER_WORKERS=${TYPEPHP_SERVER_WORKERS:-auto}
       - TYPEPHP_SERVER_WORKERS_MAX=${TYPEPHP_SERVER_WORKERS_MAX:-4}
+      # SSE（D5）：/events 事件流；HEARTBEAT_SECONDS 是空闲时发 `: ping` 的间隔，设小便于观察。
+      - TYPEPHP_SKELETON_SSE_PATH=${TYPEPHP_SKELETON_SSE_PATH:-/events}
+      - TYPEPHP_SKELETON_SSE_HEARTBEAT_SECONDS=${TYPEPHP_SKELETON_SSE_HEARTBEAT_SECONDS:-15}
     depends_on:
       - mysql80
     restart: unless-stopped

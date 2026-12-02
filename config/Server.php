@@ -13,15 +13,12 @@ final class Server
     public const LISTEN_PORT = 8080;
 
     /**
-     * 副本数上限（默认值）。真正的多进程由 entrypoint 启动 N 个副本实现，见 docker/entrypoint.sh。
+     * 副本数由容器 entrypoint 决定（shell 层 `TYPEPHP_SERVER_WORKERS`，默认 auto = min(nproc, 上限)，
+     * 上限是 `TYPEPHP_SERVER_WORKERS_MAX`，默认 4）。
      *
-     * `TYPEPHP_SERVER_WORKERS=auto` 时 entrypoint 取 `min(容器 nproc, TYPEPHP_SERVER_WORKERS_MAX)`；
-     * shell 侧的 `TYPEPHP_SERVER_WORKERS_MAX` 默认 4，与本常量保持一致（改一处要同步另一处）。
-     *
-     * 为什么不在二进制里 fork：AOT 下 `Swoole\Process::signal` 回调不触发、dist 里也没有 pcntl，
-     * 进程管理放到 shell 更可靠；每个副本各自 `Co\run` + `SO_REUSEPORT`，内核按连接分流。
+     * 这里**故意不放** worker_count 常量：PHP 进程启动时副本数已经定了，进程内再放一个配置只会
+     * 变成「设了不生效」的死开关（2026-12-02 核对时删掉的原 `WORKER_COUNT` 就是这个问题）。
      */
-    public const WORKER_COUNT = 4;
 
     /**
      * 是否用 SO_REUSEPORT 监听（多副本必需）。

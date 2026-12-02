@@ -83,6 +83,17 @@ final class Kernel
             \App\Timer\DemoTimers::boot($timers);
         }
 
+        $sse = null;
+        $ssePath = (string) \TypePhpSkeleton\Config\Repository::get('sse.path', '/events');
+        if ($ssePath !== '') {
+            $sse = new \TypePhpSkeleton\Server\SseConfig(
+                $ssePath,
+                (float) \TypePhpSkeleton\Config\Repository::get('sse.heartbeat_seconds', 15.0),
+                (int) \TypePhpSkeleton\Config\Repository::get('sse.queue_size', 64),
+                (string) \TypePhpSkeleton\Config\Repository::get('sse.channel_prefix', 'sse:'),
+            );
+        }
+
         \TypePhpSkeleton\Server\ServerManager::run(
             RouterHandler::make(),
             \TypePhpSkeleton\Server\ListenConfig::fromConfig(),
@@ -90,6 +101,7 @@ final class Kernel
             $wsPath === '' ? null : new \App\WebSocket\EchoHandler(),
             $wsPath,
             $timers,
+            $sse,
         );
     }
 

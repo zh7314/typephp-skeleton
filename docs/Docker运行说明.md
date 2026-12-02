@@ -72,7 +72,8 @@ docker compose run --rm builder-glibc
 ### 2.4.1 多副本启动（SO_REUSEPORT）
 
 默认 `TYPEPHP_SERVER_WORKERS=auto`：副本数 = `min(容器 nproc, TYPEPHP_SERVER_WORKERS_MAX)`，
-上限默认 4（对应 `Config\Server::WORKER_COUNT`）。16 核机器不配置即为 4 副本。
+上限默认 4（`TYPEPHP_SERVER_WORKERS_MAX`）。16 核机器不配置即为 4 副本。
+PHP 侧不再有 `server.worker_count` 这类开关——副本数只由 shell 层决定，避免设了不生效的死配置。
 
 ```bash
 # 默认 auto（4 副本）；也可显式指定，或收紧上限
@@ -123,6 +124,8 @@ docker exec -i typephp-skeleton-mysql80 mysql -uroot -proot < docker/mysql80-ini
 | GET | `/api/test/static` | **测试 API**：返回静态文件 `public/test/demo.html`（经 `Response::file()`） |
 | WS | `/ws?uid=` | WebSocket（与 HTTP 同端口）：`ping`→`pong`、`whoami`、其它文本回 `echo:` |
 | GET | `/api/test/timer` | **测试 API**：定时任务观测（ticks / once_ran / boom_runs / uptime） |
+| GET | `/api/test/sse/push?channel=room&msg=hi` | **测试 API**：往 SSE 频道推一条，返回 `pid` / `sent`（本副本命中数） |
+| SSE | `/events?channel=room&uid=` | SSE 事件流（与 HTTP 同端口，不进路由表）：先发 `: connected`，空闲按心跳 `: ping` |
 
 示例：
 

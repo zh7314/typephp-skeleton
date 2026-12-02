@@ -1,5 +1,6 @@
 # TypephpSkeleton 框架基础建设文档
 
+> 版本：3.5（2026-12-02）。3.5 修订：①D5 SSE 落地（`/events` 不经路由直接分流、每连接队列收敛写、心跳注释帧、停机 `closeAll()`），见 §10.34；②AOT 二进制实测双客户端收推送（`sent=2`）、无人频道 `sent=0`、心跳 2s、`docker stop` 444ms；③删除死配置 `Config\Server::WORKER_COUNT` 与 `server.worker_count`（副本数只由 shell 层 `TYPEPHP_SERVER_WORKERS[_MAX]` 决定）；④`gate.ps1 -DualDb` 自动拉起并等待 mysql57 healthy，不足时给可执行提示。
 > 版本：3.4（2026-12-02）。3.4 修订：①D4 `TimerService` 落地（tick/after/命名取消/异常隔离/慢任务不补跑积压），9 用例 34 断言；②AOT 二进制实测：`/api/test/timer` 的 ticks 随 uptime 增长、`once_ran=1`、`boom_runs` 增长且不影响 ticks；③`Config\Timer`（ENABLED / SWEEP_SECONDS）与 `timer.*` 注册表键；④持连接下 `docker stop` 0.37s / exit 0。
 > 版本：3.3（2026-12-02）。3.3 修订：①D1 `ConnectionRegistry`（connectionId / uid / group 三索引、断连自动摘除）落地，9 用例 131 断言；②D2 WebSocket 落地：同端口 `/ws` 升级 + 收帧循环 + 回声示例，AOT 二进制实测 upgrade/welcome/ping-pong/echo/close 全通过；③SP3 结论修正：`Swoole\Http\Response` 无 `on()`，WS 必须用阻塞 `recv()` 循环，每条连接占一个协程；④8 副本对照数据补入压测报告（random 回落、admin +27%）。
 > 版本：3.2（2026-12-02）。3.2 修订：①多副本扩容落地（entrypoint 拉起 N 副本 + `SO_REUSEPORT`），副本数默认 `auto`=`min(nproc, 4)`，见 §10.31；②修 `DrainTrigger` 删标记文件导致多副本只有 1 个退出的缺陷（单测改为断言 flag 保留给兄弟副本）；③实测 1 vs 4 副本：random 2.6–3.0×、admin 1.36×、static 1.87×，`docker stop` 0.4s / exit 0；④7 道门禁 469 用例 × 双库全绿；⑤副本崩溃自愈列为 T2 待决策（用户要求先不处理）。
@@ -634,8 +635,8 @@ AOT 编译 63 文件；镜像后 7 条路由全 200、`/api/test/log` 落盘、`
 
 **AOT 实测**
 - CLI：`$env:TYPEPHP_SKELETON_APP_DEBUG=1` → `bool(true)`；清空后 → `bool(false)`。
-- 二进制：`docker run -e TYPEPHP_SKELETON_APP_DEBUG=1 -e TYPEPHP_SKELETON_SERVER_WORKER_COUNT=8 -e TYPEPHP_SKELETON_LOG_LEVEL=debug`
-  → `/api/test/config` 依次返回 `true` / `8` / `debug`，说明 `getenv()` 在 AOT 二进制里可用。
+- 二进制：`docker run -e TYPEPHP_SKELETON_APP_DEBUG=1 -e TYPEPHP_SKELETON_SERVER_MAX_CONN=8192 -e TYPEPHP_SKELETON_LOG_LEVEL=debug`
+  → `/api/test/config` 依次返回 `true` / `8192` / `debug`，说明 `getenv()` 在 AOT 二进制里可用。
 - 未知键告警落盘：请求 `?key=app.typo` 后 `docker stop` → `runtime/logs/config-2026-12-01.log` 出现
   `config.WARNING: config key not registered: app.typo {"key":"app.typo","known":28}`；再查 `server.nope` 不重复告警（闸门生效）。
 
@@ -1613,7 +1614,7 @@ static 每副本吃核更多、效率低于纯计算。4 副本整容器内存�
 [`Swoole多核与进程模型.md`](./Swoole多核与进程模型.md) §十。
 
 **副本数默认值（已定）**：`TYPEPHP_SERVER_WORKERS=auto`，取 `min(容器 nproc, TYPEPHP_SERVER_WORKERS_MAX)`，
-上限默认 4（对齐 `Config\Server::WORKER_COUNT`）。16 核机器不配置即 4 副本；显式传数字可覆盖，`1` 退回单进程。
+上限默认 4（`TYPEPHP_SERVER_WORKERS_MAX`，唯一事实源；PHP 侧已删 `server.worker_count`）。16 核机器不配置即 4 副本；显式传数字可覆盖，`1` 退回单进程。
 
 **待决策（用户 2026-12-02：先不处理，收尾时再定）**：副本崩溃自愈。当前 entrypoint 任一副本退出后
 只继续 `wait` 其余副本，不重启（让崩溃先暴露）。是否需要「wait 循环重启」或交给 compose/K8s 的
@@ -1720,6 +1721,44 @@ ticks ≈ uptime（1s 任务没被 5s 抛异常任务拖垮）、`once_ran` 恒�
 
 **边界**：精度是 sweep 级（50ms），不适合毫秒级定时；任务跑在调度协程里，长阻塞任务会拖慢同进程其它任务
 （要并行就自己 `Coroutine::create`）；计数器/状态是进程内的，多副本各一份。
+
+### 10.34 D5 SSE 事件流（已完成）
+
+**为什么不用路由**：SSE 是长连接，走 `RouterHandler` 会占着 `InFlight` 计数，停机时要等满 `GRACEFUL_TIMEOUT`；
+所以在 `HttpServer::dispatch()` 里（WS 判断之后、`enter()` 之前）直接分流，`open()` 一直写、`finally` 里 `close()`。
+
+| 部件 | 职责 |
+|---|---|
+| `Server\SseConfig` | 只读参数：`path` / `heartbeatSeconds` / `queueSize` / `channelPrefix`；`isEnabled()` |
+| `Listener\SseListener` | `matchesPath()` 只认 `GET` + 路径精确匹配（去 query）；`open()` 写头（`text/event-stream`、`no-cache`、`X-Accel-Buffering: no`）→ `: connected` → 注册 + `bindGroup(prefix+channel)` → 循环 |
+| `Connection\SseConnection` | 每连接一个 `Coroutine\Channel(QUEUE_SIZE)`；`send()` 非阻塞（0.05s），`next()` 返回 `''`=超时、`null`=关闭、其它=消息；`close()` 推哨兵 |
+| `Connection\RegistryHolder` | 进程级静态引用，给普通 HTTP 控制器拿注册表（只在本副本有效） |
+| `Config\Sse` | `PATH='/events'`、`HEARTBEAT_SECONDS=15.0`、`QUEUE_SIZE=64`、`CHANNEL_PREFIX='sse:'` |
+
+四条设计取舍：
+
+1. **收敛写**：推送方只入队，写由连接自己的协程做——慢客户端把队列写满后 `send()` 返 `false`，不会反压拖死业务；
+2. **心跳用注释帧**：`": ping <time>\n\n"` 不触发 `EventSource.onmessage`，只为穿过中间层空闲超时；
+3. **消息压成单行**：`data:` 里出现换行会截断事件，统一把 `\r\n`/`\n` 压成空格；
+4. **停机统一收割**：`registry->closeAll()` 给每个连接推哨兵，连接协程收到 `null` 后 `$response->close()`。
+
+**二进制实测**（`TYPEPHP_SERVER_WORKERS=1`、心跳临时调 2s，两个 `curl -N` 订阅 `room`）：
+
+```
+: connected            ← 建连即发
+: ping 1796199431      ← 2s 一条，符合配置
+event: message
+data: hello-1          ← /api/test/sse/push?channel=room&msg=hello-1 → {"sent":2}
+push channel=other     → {"sent":0}          ← 无人订阅
+push 不带 msg          → 400 {"msg":"msg 不能为空"}
+docker stop            → 444ms，日志 sse: close total=1 / total=0，exit 0
+```
+
+**配置**：注册表键 `sse.path` / `sse.heartbeat_seconds` / `sse.queue_size` / `sse.channel_prefix`，
+容器里可用 `TYPEPHP_SKELETON_SSE_HEARTBEAT_SECONDS=2` 观察心跳；`sse.path=''` 即整体关闭（Kernel 传 null，不分流）。
+
+**边界**：注册表是进程内的，多副本下推送只命中本副本（响应里 `pid` 是落点、`sent` 是命中数，可能为 0），
+跨副本广播要接 Redis 中继（D5.1，未做）；`send()` 是「尽力送达」，断线重连不补发，需要断点续传得带 `Last-Event-ID`。
 
 ---
 

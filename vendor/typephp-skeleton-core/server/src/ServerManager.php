@@ -22,12 +22,13 @@ final class ServerManager
         ?WebSocketHandlerInterface $webSocket = null,
         string $webSocketPath = '/ws',
         ?TimerService $timers = null,
+        ?SseConfig $sse = null,
     ): void {
         if (!$config->isValid()) {
             echo 'serve: 监听配置非法（port=' . $config->port . ', max_conn=' . $config->maxConn
                 . ', graceful_timeout=' . $config->gracefulTimeout . "）\n";
             return;
         }
-        (new HttpServer($config, $handler, $compression, $webSocket, $webSocketPath, $timers))->run();
+        (new HttpServer($config, $handler, $compression, $webSocket, $webSocketPath, $timers, $sse))->run();
     }
 }

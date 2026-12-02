@@ -15,8 +15,9 @@
 当前的 `Swoole\Coroutine\Http\Server` + `Co\run` 就是这种形态——单进程、单事件循环，
 所以 random/admin 无论 QPS 从 10k 涨到 36k，核占用都钉在 1.08–1.12 核。
 
-这不是配置没调对，是模型上限。`Config\Server::WORKER_COUNT=4` 之所以无效，是因为
+这不是配置没调对，是模型上限。当时那个 `Config\Server::WORKER_COUNT=4` 之所以无效，是因为
 该字段没有接到任何派生 worker 的逻辑上——`HttpServer` 里根本没有 `worker_num` 这个概念。
+（该常量已在 3.5 删除：副本数只由 shell 层 `TYPEPHP_SERVER_WORKERS` / `_MAX` 决定，不再留设了不生效的开关。）
 
 ## 二、四条能吃多核的路径
 
@@ -247,7 +248,7 @@ docker logs typephp-skeleton-app | grep 'reuse_port'
 ```
 
 - 默认 **auto**：`min(容器 nproc, TYPEPHP_SERVER_WORKERS_MAX)`，上限默认 4
-  （与 `Config\Server::WORKER_COUNT` 对齐，改一处要同步另一处）；`TYPEPHP_SERVER_WORKERS=1` 可退回单进程。
+  （只有这一处事实源；PHP 侧不再有 `server.worker_count` 这类会漂移的副本数开关）；`TYPEPHP_SERVER_WORKERS=1` 可退回单进程。
 - `nproc` 看的是 CPU 亲和性，**不认 `--cpus` 配额**；用 cgroup 限核时请显式传副本数。
 - **连接数要重算**：每副本独立连接池，4 副本 × `pool_max` 32 = 128，MySQL 默认
   `max_connections` 151 已经偏紧；再往上加副本必须同步调 DB 或调小池子。

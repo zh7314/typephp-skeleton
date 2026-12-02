@@ -68,6 +68,8 @@ final class Route
         $routes->get('/api/test/captcha/verify', [TestController::class, 'captchaVerify']);
         // D4 验收：进程内定时任务（tick / after / 异常隔离）
         $routes->get('/api/test/timer', [TestController::class, 'timer']);
+        // D5 验收：往 SSE 频道推一条（SSE 流本身走 /events，不进路由表）
+        $routes->get('/api/test/sse/push', [TestController::class, 'ssePush']);
 
         // B8 后台只读接口：筛选 / 排序 / 详情 / 分类树（全部走 Builder，排序字段走白名单）
         $routes->get('/api/cms/news', [NewsController::class, 'index']);

@@ -485,6 +485,35 @@ final class TestController
     }
 
     /**
+     * GET /api/test/sse/push?channel=room&msg=hello：D5 验收——往 SSE 频道推一条。
+     *
+     * 只推**当前副本**的订阅者（注册表是进程内的）；多副本广播要靠 Redis 中继，见 D5.1。
+     * `sent` 是本次命中本副本的连接数，实际连到哪个副本看响应里的 pid。
+     */
+    public function ssePush(Request $request): Response
+    {
+        $channel = (string) ($request->query['channel'] ?? 'default');
+        $message = (string) ($request->query['msg'] ?? '');
+        if ($message === '') {
+            return Response::json(['code' => 400, 'msg' => 'msg 不能为空'], 400);
+        }
+
+        $registry = \TypePhpSkeleton\Server\Connection\RegistryHolder::get();
+        if ($registry === null) {
+            return Response::json(['code' => 503, 'msg' => '连接注册表未初始化'], 503);
+        }
+
+        $sent = $registry->sendToGroup(\Config\Sse::CHANNEL_PREFIX . $channel, $message);
+
+        return Response::json([
+            'probe' => 'sse',
+            'pid' => getmypid(),
+            'channel' => $channel,
+            'sent' => $sent,
+        ]);
+    }
+
+    /**
      * GET /api/test/timer：D4 验收——进程内定时任务是否在跑、异常是否隔离。
      *
      * 计数器是进程内的（多副本时每个副本各一份），所以响应带 pid；
