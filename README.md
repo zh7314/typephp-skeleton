@@ -1064,7 +1064,7 @@ pwsh -NoProfile -File scripts/gate.ps1 -DualDb    # 追加 mysql57 全量单测
 pwsh -NoProfile -File scripts/gate.ps1 -SkipAot -SkipSmoke   # 快速档
 ```
 
-六道：`composer validate` → `php-cs-fixer --dry-run` → 自检（20 checks）→ phpunit（容器内，可选 5.7/8.0 双库）
+六类（`-DualDb` 时 7 步）：`composer validate` → `php-cs-fixer --dry-run` → 自检（20 checks）→ phpunit（容器内，可选 5.7/8.0 双库）
 → AOT 编译（`Build successful`）→ 镜像重建 + 端点冒烟（`/doctor`、`/api/test/aot` 的 `required_failed=0`、
 captcha/random/admin/static/timer 全 200、`RestartCount=0`）。
 
@@ -1154,14 +1154,14 @@ $timers->after('bootstrap.warmup', 3.0, fn () => Cache::warm());
 - [x] C5 event 包（类型化事件、类监听器、停止传播；`/api/test/event`）
 - [x] C6 rate-limiter 包（固定窗口、进程内 + Redis、429 语义；`/api/test/ratelimit`）
 - [x] C7 captcha 包（纯 PHP SVG 位图字形 / 算术题、一次性校验走 Cache 契约；`/api/test/captcha`）
-- [x] E3 双库矩阵（mysql57 走 `profiles: matrix`，5.7.44 与 8.0 各 468 用例 / 2,082 断言全绿；`TYPEPHP_SKELETON_DATABASE_DEFAULT_SERVER=2` 切库）
+- [x] E3 双库矩阵（mysql57 走 `profiles: matrix`，5.7.44 与 8.0 各 487 用例 / 2,279 断言全绿；`TYPEPHP_SKELETON_DATABASE_DEFAULT_SERVER=2` 切库）
 - [x] E1 六道门禁（`scripts/gate.ps1` 一条命令 + CI：static / phpunit 双库矩阵 / self-hosted AOT）
 - [x] E0 多副本扩容（`TYPEPHP_SERVER_WORKERS=N` + `SO_REUSEPORT`：random 2.6–3.0×、admin 1.36×、static 1.87×；`docker stop` 0.4s 优雅退出）
 - [x] D1 连接注册表（`ConnectionRegistry`：connectionId / uid / group、sendToUid/Group、断连摘索引、`closeAll`）
 - [x] D2 WebSocket（同端口 `/ws` 升级 + `recv()` 收帧循环 + 回声示例；AOT 实测 upgrade/ping/echo/close 全通）
 - [x] D4 定时任务（`TimerService`：tick/after/取消/异常隔离/不补跑积压；`/api/test/timer` 实测 ticks≈uptime）
 - [ ] D3 / D5 通讯基建（TCP 协议 / SSE）、E2/E4 工程化（CI 收尾、验收包）
-- [x] G3 AOT 编译（107 文件）+ G6 镜像重建与端点冒烟（2026-12-02，`/api/test/cache`、`/api/test/redis` 全绿，`RestartCount` 0）
+- [x] G3 AOT 编译（161 文件）+ G6 镜像重建与端点冒烟（2026-12-02，`/api/test/cache`、`/api/test/redis` 全绿，`RestartCount` 0）
 - [ ] T1 **TypePHP IDE Helper**（用户要求排到最后）：为框架类生成 `.phpstorm.meta.php` + 模型属性 docblock，
       让 IDE 认识 `Config\*` 常量、`Model` 的动态列、`Response::json()` 返回类型；详见
       `docs/TypephpSkeleton框架基础建设.md` §11
@@ -1170,7 +1170,7 @@ $timers->after('bootstrap.warmup', 3.0, fn () => Cache::warm());
       `X-Token` 鉴权、`md5(md5(pwd+salt))` 密码），并接通前端 `C:\Users\zx\Desktop\phpmyadmin\admin_ui`。
       业务逻辑复用 B8/B9 的 `NewsQuery`/`NewsWrite`，Z 层只做契约适配；端点清单与风险见
       `docs/TypephpSkeleton框架基础建设.md` §12
-- [ ] M1 连接与导航 → M8 安全收尾（详见 `docs/TypephpSkeleton项目规划.md`）
+- [x] 历史里程碑 M1–M8 已随「复刻 phpMyAdmin」目标移除，仅存档在 `docs/phpMyAdmin开发任务清单.md`
 
 ## 验收基线
 
@@ -1186,4 +1186,5 @@ $timers->after('bootstrap.warmup', 3.0, fn () => Cache::warm());
 10. `curl "http://localhost:8080/api/test/cms?page=1&pageSize=5"` 返回 `table=typephp_cms.news`、`page.total=24`、`first_news_cate.name` 非空、`permission_roots=3`（B7）
 11. `curl "http://localhost:8080/api/cms/news?cate=6&sortBy=create_at&sortDir=desc"` 返回只含 `news_cate_id=6`；`sortBy=evil` → 400；`/api/cms/news/999999` → 404（B8）
 12. `POST /api/cms/news` 建一条 → 201 且响应里的 `count/admin_id/create_at` 与 `SELECT` 结果一致；`PUT` 只改传入字段；`DELETE` 两次依次 200 / 404（B9）
+
 
