@@ -55,6 +55,11 @@ final class AdminDispatchController
             return ApiResponse::fail('未登录或登录已过期');
         }
 
+        // Z6 监控：不是表资源，单独分流
+        if ($resource === 'monitor') {
+            return (new MonitorController())->handle($request, $action);
+        }
+
         // Z3：24 个资源共用一套通用 CRUD，资源差异在 Support\AdminResource 注册表里，
         // 所以这里不需要 24 个分支，只判断「是不是登记过的资源」。
         if (AdminResource::get($resource) !== null) {

@@ -2243,6 +2243,45 @@ curl -s -X POST http://127.0.0.1:8080/api/admin/noSuch/action
 
 ---
 
+### 10.46 Z6 监控：overview / tableStatus / slowList / cleanSlow（已完成）
+
+**动机**：后台「系统监控」页要能看到进程状态和慢请求。这不只是给运维看的——
+Z7 联调时如果某个列表页卡住，`slowList` 是唯一能回答「慢在哪个 URL」的入口。
+
+**交付物**：
+
+| 交付物 | 内容 |
+|---|---|
+| `app/Service/Cms/MonitorService.php` | `overview`（PHP/Swoole 版本、内存、uptime、负载、表数量与总行数）、`tableStatus`（`information_schema.TABLES`）、`slowList`（`request_log` 现算耗时）、`cleanSlow`（删「慢且旧」的日志） |
+| `app/controller/Admin/MonitorController.php` | 4 个动作，走通配路由 |
+| `AdminDispatchController` | `monitor` 资源分流（它不是表，不能进 AdminResource 注册表） |
+| 测试 | `tests/MonitorServiceTest.php` 7 条（字段完整性、24 表且排序规则统一、阈值保底、pageSize 收敛、两处参数校验、安全参数可执行） |
+
+**两个防误操作的保底**（写进代码而不是只写进文档）：
+
+1. `slowList` 的 `minMs` 低于 100 会被抬到 100——否则传 1ms 就等于「列出全部请求」；
+2. `cleanSlow` 拒绝 `minMs < 100` 与 `days < 1`——否则一次误点就是「清空请求日志」。删除条件同时要求「慢」和「旧」。
+
+**为什么不用 Builder**：慢请求耗时是 `TIMESTAMPDIFF(create_at, return_at)` 的现算值，
+Builder 明确不提供 `whereRaw`（开这个口子等于白名单失效），所以这四处用固定 SQL + 参数绑定；
+`LIMIT/OFFSET` 由强转后的整数内联（PDO 原生预处理下绑定字符串会报错）。
+
+**实测（AOT 镜像）**：
+
+| 场景 | 结果 |
+|---|---|
+| `monitor/overview` | `php 8.4.26` / `swoole 6.3.0` / `memory 4MB` / `uptime 9596s` / `load [2.39,2.08,1.71]` / `table_count 24` / `table_rows 195` |
+| `monitor/tableStatus` | `count=24`，首行 `admin rows=9 collation=utf8mb4_general_ci` |
+| `monitor/slowList`（`minMs=1`） | `code=200`，`min_ms` 被抬到 **100**，`count=0`（种子日志耗时 0ms） |
+| `monitor/cleanSlow`（`minMs=1`） | `code=400 清理阈值不能低于 100ms` |
+| `monitor/cleanSlow`（`minMs=100,days=1`） | `code=200 清理完成 rows=0` |
+| `monitor/nope` | `code=404` |
+| 无 token | `code=400 未登录或登录已过期` |
+
+**验收**：门禁七道全绿 **557 用例 / 2,621 断言**（较 Z5 增 7 条）；`accept.ps1` 27 项全绿。
+
+---
+
 ## 11 后续任务
 
 | # | 任务 | 为什么排最后 | 交付物 | 验收 |
@@ -2383,7 +2422,7 @@ T1 的已知难点（先记下来，做的时候少踩一遍）：
 | Z3 | **已完成（§10.43）** 通用 CRUD：`Support\AdminResource` 注册表（24 资源：表/列白名单/过滤列/搜索列/分类关联）+ `ResourceService`（分页/全量/详情/新增/保存/删除、空串不生效、固定 id desc、分类批量嵌套、admin 密码哈希）+ 鉴权上移到通配入口 | `support/AdminResource.php`、`app/Service/Cms/ResourceService.php`、`app/controller/Admin/AdminResourceController.php` | 24 资源 `getList` 均返回 `{count,list}`；`add/save/delete` 与 webman 版响应一致 |
 | Z4 | **已完成（§10.44）** 树与菜单：`getMenu`（`admin_permission` → `{dashboardGrid,permissions,menu}`，按 `admin_group.permission_ids` 过滤）+ 7 棵 `get*Tree`；超管判定按数据改为 `is_admin=10`（文档原写 99） | `app/Service/Cms/MenuService.php`、`app/controller/Admin/AdminMenuController.php` | admin_ui 左侧菜单能渲染；受限组看不到越权菜单 |
 | Z5 | **已完成（§10.45）** 上传：`uploadPic` / `uploadFile`（白名单 jpg/jpeg/png/gif + 附件白名单、`public/upload/` 落盘、随机重命名、`file` 台账、图片内容嗅探）+ 修 `file.create_at` 为 int 时间戳 | `app/controller/Admin/UploadController.php` | 上传后 `curl` 能取回文件；非法扩展名 400 |
-| Z6 | 监控：`monitor/{overview,tableStatus,slowList,cleanSlow}`（`tableStatus` 接 `SchemaReader`，`slowList` 读 `request_log`/慢查询日志） | `app/Controller/Admin/MonitorController.php` | 四个端点均返回 code 200；tableStatus 与 `/api/server/tables` 数据一致 |
+| Z6 | **已完成（§10.46）** 监控：`monitor/{overview,tableStatus,slowList,cleanSlow}`（`tableStatus` 读 `information_schema.TABLES`，`slowList` 在 SQL 里现算 `return_at-create_at`，`cleanSlow` 有 100ms/1 天下限） | `app/Service/Cms/MonitorService.php`、`app/controller/Admin/MonitorController.php` | 四个端点均返回 code 200；tableStatus 与 `/api/server/tables` 数据一致 |
 | Z7 | admin_ui 联调：`VUE_APP_API_BASEURL` 指 `http://127.0.0.1:8080`，跑 登录 → 新闻列表 → 新增/编辑/删除 → 菜单 全链路 | 无代码，联调记录写进 `docs/测试与压测手册.md` | 浏览器无 4xx/5xx；列表分页 total 与库一致；写操作后刷新列表可见 |
 
 ### 12.7 风险与待确认（做之前先定）
