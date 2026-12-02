@@ -428,7 +428,7 @@ final class MonitorService
 
     // ---------------------------------------------------------------- 业务
 
-    /** @return array<string, int> */
+    /** @return array<string, mixed> */
     private static function businessInfo(): array
     {
         $data = [
@@ -465,7 +465,57 @@ final class MonitorService
             $data[$key] = (int) ($rows[0][$key] ?? 0);
         }
 
+        // 首页 dashboard 的「近 14 天内容发布」读的是 business.content_trend（[{day,news,message}]）
+        $data['content_trend'] = self::contentTrend(14);
+
         return $data;
+    }
+
+    /**
+     * 近 N 天每天的新增新闻/留言数（含 0 值补齐，前端直接 map 成 x 轴）。
+     *
+     * @return list<array{day: string, news: int, message: int}>
+     */
+    private static function contentTrend(int $days = 14): array
+    {
+        $days = max(1, min(60, $days));
+        $start = date('Y-m-d 00:00:00', strtotime('-' . ($days - 1) . ' days'));
+        $db = self::DATABASE;
+
+        $news = [];
+        $messages = [];
+        try {
+            $rows = DB::select(
+                'SELECT `src`, `day`, COUNT(*) AS `total` FROM ('
+                . 'SELECT ? AS `src`, DATE(create_at) AS `day` FROM ' . $db . '.news WHERE create_at >= ? '
+                . 'UNION ALL '
+                . 'SELECT ? AS `src`, DATE(create_at) AS `day` FROM ' . $db . '.message WHERE create_at >= ?'
+                . ') AS `t` GROUP BY `src`, `day`',
+                ['news', $start, 'message', $start]
+            );
+            foreach ($rows as $row) {
+                $day = (string) ($row['day'] ?? '');
+                if ((string) ($row['src'] ?? '') === 'news') {
+                    $news[$day] = (int) ($row['total'] ?? 0);
+                } else {
+                    $messages[$day] = (int) ($row['total'] ?? 0);
+                }
+            }
+        } catch (Throwable) {
+            // 单表缺失不影响首页其它区块
+        }
+
+        $trend = [];
+        for ($i = $days - 1; $i >= 0; $i--) {
+            $day = date('Y-m-d', strtotime('-' . $i . ' days'));
+            $trend[] = [
+                'day' => $day,
+                'news' => $news[$day] ?? 0,
+                'message' => $messages[$day] ?? 0,
+            ];
+        }
+
+        return $trend;
     }
 
     // ---------------------------------------------------------------- 慢请求

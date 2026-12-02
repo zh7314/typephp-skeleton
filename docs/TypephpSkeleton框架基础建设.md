@@ -2545,6 +2545,47 @@ config 4、log 10/48、apiLog 10/16——**25/25 全部 0 失败请求、0 conso
 两个修正：选值加白名单（`PC/Mobile/H5`、`zh-CN/en-US`）并跳过超长值；判断落库不看响应体（CDP 事件里的 body 可能已释放），
 改看「提交前后 `count` 是否 +1」，再按 id 删除。跑完逐表对了一遍 count，22 张表全部回到基线。
 
+### 10.53 首页近 14 天趋势（`content_trend`）与个人中心改密联调
+
+**一、dashboard 趋势图一直是空的**
+
+首页「近 14 天内容发布」读 `overview.business.content_trend`，形状 `[{day, news, message}]`，
+我们 `MonitorService::businessInfo()` 从来没返回这个键，前端拿 `undefined` → 永远显示
+「近 14 天暂无新增内容」。这不是前端问题，是出参缺字段。
+
+实现放在 `businessInfo()` 里追加 `contentTrend(int $days = 14)`：一条 `UNION ALL` 按
+`DATE(create_at)` 分组，分别 `COUNT(*)` 出 `news`、`message`，再在 PHP 侧补齐 0 值成连续 14 天
+（最后一天固定为今天，`day` 格式 `Y-m-d`）。一条 SQL 加一次补齐，比 14 次单日查询干净。
+测试断言三项：长度 14、末项 `day` 等于今天、每项都有 `day/news/message` 三个键；
+`accept-cms.ps1` 的 overview 断言也加了 `content_trend.Count -ne 14`。
+
+**二、验证趋势图时踩的坑：同 hash 的 `Page.navigate` 不会重新加载**
+
+`trend-check.mjs` 第一版流程是「插一条今天的新闻 → `Page.navigate` 回 dashboard → 数 canvas」，
+结果反复是 `canvas=1 / stillEmpty=true`，看起来像后端没生效。实际是 SPA 的 hash 路由：
+`Page.navigate` 到**与当前完全相同的 URL**（含 hash）时浏览器只做滚动，不触发重新挂载，
+页面还是插数据之前那次 `mounted` 拉的旧 overview。改成 `location.reload()` 后立刻
+`canvas=2 / stillEmpty=false`，网络失败 0、console 错误 0。
+
+**结论**：这类「改完数据再看页面」的循环，一律用 `reload()`，不要用同 hash 的 navigate。
+
+**三、个人中心「修改密码」全链路**
+
+`src/views/home/userCenter/user/password.vue` 字段是 `userPassword` / `newPassword` /
+`confirmNewPassword`，后端 `AdminAuthController::changePwd` 取的同名参数，收口到
+`AdminAuthService::changePassword()`：只校验新密码非空 + ≤64、两次一致、旧密码
+`md5(md5(old + salt))` 比对，写库用 `Admin::updateById(..., ['password' => ...])`，**不清 token**
+（与 webman 版一致，改完密码当前会话仍然有效）。
+
+实测（`change-pwd.mjs`）：左侧菜单文本是「密码」不是「修改密码」（第一版按后者匹配，`switched=false` 一直没人发现，
+因为结果变量定义在 `try` 块内，`finally` 里 `typeof` 出来全是 `undefined`，被渲染成 `null` 掩盖掉了）。
+跑通后：`changePwd` code 200 / msg「修改成功」、toast「修改成功」、弹窗「密码修改成功，是否跳转至登录页使用新密码登录」，
+库里 hash 变化且等于 `md5(md5('admin123' + salt))`。
+
+**改密的护栏**：种子账号 `admin` 密码是 5 位 `admin`、salt 是空串，改坏了明天就登不进后台。
+脚本改成「先把 `(salt, password)` 备份，改完核对新 hash，最后用 SQL 写回原 hash」，`finally` 里无条件恢复，
+不依赖「再用新密码改回去」。跑完 `restored=true`，登录态未受影响。
+
 ---
 
 ## 11 后续任务

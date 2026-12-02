@@ -65,6 +65,17 @@ final class MonitorServiceTest extends TestCase
         }
         self::assertGreaterThan(0, $overview['business']['news_total']);
 
+        // 首页 dashboard「近 14 天内容发布」：长度固定、0 值补齐、字段齐全
+        $trend = $overview['business']['content_trend'];
+        self::assertIsArray($trend);
+        self::assertCount(14, $trend);
+        self::assertSame(date('Y-m-d'), $trend[13]['day'], '最后一天应是今天');
+        foreach ($trend as $item) {
+            self::assertArrayHasKey('day', $item);
+            self::assertArrayHasKey('news', $item);
+            self::assertArrayHasKey('message', $item);
+        }
+
         self::assertSame(MonitorService::SLOW_MS, $overview['slow']['threshold_ms']);
         self::assertArrayHasKey('count_24h', $overview['slow']);
         self::assertArrayHasKey('max_ms', $overview['slow']);

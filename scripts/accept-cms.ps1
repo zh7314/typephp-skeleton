@@ -237,6 +237,7 @@ Test-Step 'monitor overview（嵌套结构对齐 admin_ui）' {
         if ($null -eq $r.data.slow.$key) { throw "缺少 data.slow.$key" }
     }
     if ($r.data.mysql.tables -lt 1) { throw "mysql.tables=$($r.data.mysql.tables)" }
+    if ($r.data.business.content_trend.Count -ne 14) { throw "content_trend 不是 14 天：$($r.data.business.content_trend.Count)" }
     "php=$($r.data.app.php_version) tables=$($r.data.mysql.tables) news=$($r.data.business.news_total)"
 }
 Test-Step 'monitor tableStatus（裸数组）' {
