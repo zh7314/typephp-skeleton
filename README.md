@@ -1064,7 +1064,8 @@ pwsh -NoProfile -File scripts/gate.ps1 -DualDb    # 追加 mysql57 全量单测
 pwsh -NoProfile -File scripts/gate.ps1 -SkipAot -SkipSmoke   # 快速档
 ```
 
-六类（`-DualDb` 时 8 步）：`composer validate` → 包依赖方向（`scripts/check-deps.ps1`，E2）→ `php-cs-fixer --dry-run` →
+七类（`-DualDb` 时 8 步）：`composer validate` → 包依赖方向（`scripts/check-deps.ps1`，E2）→
+配置键闭环（`tools/ide-helper/generate.php --check`，T1）→ `php-cs-fixer --dry-run` →
 自检（23 checks）→ phpunit（容器内，可选 5.7/8.0 双库）
 → AOT 编译（`Build successful`）→ 镜像重建 + 端点冒烟（`/doctor`、`/api/test/aot` 的 `required_failed=0`、
 captcha/random/admin/static/timer 全 200、`RestartCount=0`）。
@@ -1210,7 +1211,7 @@ docker run --rm --network typephp-skeleton_default -v "${PWD}:/app" -w /app \
 - [x] C7 captcha 包（纯 PHP SVG 位图字形 / 算术题、一次性校验走 Cache 契约；`/api/test/captcha`）
 - [x] E3 双库矩阵（mysql57 走 `profiles: matrix`，5.7.44 与 8.0 各 519 用例 / 2,471 断言全绿；`TYPEPHP_SKELETON_DATABASE_DEFAULT_SERVER=2` 切库）
 - [x] E2 后半：包依赖方向检查（`scripts/check-deps.ps1`：声明 ⊆ docs 3.3 允许表、src 使用 ⊆ 声明；
-      已补齐 database/log/orm/server 四包的欠声明并登记 config/redis 例外）；E4 验收包仍待办
+      已补齐 database/log/orm/server 四包的欠声明并登记 config/redis 例外）
 - [x] E1 六道门禁（`scripts/gate.ps1` 一条命令 + CI：static / phpunit 双库矩阵 / self-hosted AOT）
 - [x] E0 多副本扩容（`TYPEPHP_SERVER_WORKERS=N` + `SO_REUSEPORT`：random 2.6–3.0×、admin 1.36×、static 1.87×；`docker stop` 0.4s 优雅退出）
 - [x] D1 连接注册表（`ConnectionRegistry`：connectionId / uid / group、sendToUid/Group、断连摘索引、`closeAll`）
@@ -1224,9 +1225,10 @@ docker run --rm --network typephp-skeleton_default -v "${PWD}:/app" -w /app \
 - [x] E4 验收包（`scripts/accept.ps1` 一条命令：编排 → 就绪 → 20 个 HTTP 端点 → SSE 首帧 → WS 冒烟 → TCP 探活，27 项全绿；
       自动清理旧 compose 项目残留同名容器；`-Rebuild` / `-Fresh` / `-SkipUp` 三种模式）
 - [x] G3 AOT 编译（161 文件）+ G6 镜像重建与端点冒烟（2026-12-02，`/api/test/cache`、`/api/test/redis` 全绿，`RestartCount` 0）
-- [ ] T1 **TypePHP IDE Helper**（用户要求排到最后）：为框架类生成 `.phpstorm.meta.php` + 模型属性 docblock，
-      让 IDE 认识 `Config\*` 常量、`Model` 的动态列、`Response::json()` 返回类型；详见
-      `docs/TypephpSkeleton框架基础建设.md` §11
+- [ ] T1 **TypePHP IDE Helper**（用户要求排到最后）：**第一阶段已完成**——`tools/ide-helper/generate.php`
+      校验 `Repository::get()` 的字面量键必须都在 Registry 注册（拼错会静默走默认值），并生成
+      `.phpstorm.meta.php` 提供键补全；已接入门禁 `config keys`。第二阶段（模型属性 ↔ 表结构校验，
+      需连 MySQL 读 information_schema）待 Z 阶段模型稳定后做。详见 `docs/TypephpSkeleton框架基础建设.md` §11
 - [ ] **Z 阶段：CMS 接口对齐（最后一批，排在 T1 之后）**：把 `D:\code\zx-webman-cms`（webman 2.2.3）的
       **164 条 `/api/admin/**`** 接口在 TypePHP 上复刻为兼容层（全 POST、`{code,msg,data}`、HTTP 恒 200、
       `X-Token` 鉴权、`md5(md5(pwd+salt))` 密码），并接通前端 `C:\Users\zx\Desktop\phpmyadmin\admin_ui`。

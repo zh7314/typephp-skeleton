@@ -72,6 +72,13 @@ Invoke-Gate 'package deps' {
     'declared ⊆ allowed, src uses ⊆ declared'
 }
 
+# 1.6) 配置键闭环（T1）：Repository::get() 的字面量键必须都注册过，拼错会静默走默认值
+Invoke-Gate 'config keys' {
+    $out = php tools/ide-helper/generate.php --check 2>&1 | Out-String
+    Assert-True ($LASTEXITCODE -eq 0) "配置键未注册：`n$out"
+    (($out -split "`n") | Select-String -Pattern '注册' | Select-Object -First 1).Line
+}
+
 # 2) 代码风格
 Invoke-Gate 'php-cs-fixer' {
     $out = php vendor/bin/php-cs-fixer fix --dry-run --diff 2>&1 | Out-String

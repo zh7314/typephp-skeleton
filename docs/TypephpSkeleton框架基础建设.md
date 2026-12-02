@@ -1968,11 +1968,46 @@ serve: listening on 0.0.0.0:8080 (... reuse_port: on ...)
 
 ---
 
+### 10.40 T1 IDE Helper 第一阶段：配置键闭环（已完成）
+
+**动机**：`Config\Repository::get('server.lisen_port')` 拼错一个字母**不会报错**，而是静默返回默认值。
+线上表现是「配置改了不生效」，属于最难查的一类 bug；而配置类常量（`Config\Server::LISTEN_PORT`）
+IDE 本来就能补全，真正的盲区是这些字符串键。全仓有 130 处 `Repository::get()` 调用。
+
+**交付物**：
+
+| 交付物 | 内容 |
+|---|---|
+| `tools/ide-helper/generate.php` | ① 从 `config/src/Registry.php` 抽取已注册键（正则 `'xxx.yyy' =>`）；② 扫 `config/`、`app/`、`support/`、`vendor/typephp-skeleton-core/`（跳过 tests）里 `Repository::get('<key>')` 的**字面量**键；③ 未注册的键逐条列出（含前 3 个出现位置）并非零退出；④ 无 `--check` 时顺便生成 `.phpstorm.meta.php` |
+| `.phpstorm.meta.php` | `expectedArguments(\TypePhpSkeleton\Config\Repository::get(), 0, <88 个键>)`，IDE 在第一个参数上补全；生成物入库，不进 `project.yml` sources |
+| 门禁 | `gate.ps1` 第 1.6 道 `config keys`（`-DualDb` 时 7 步）；CI static job 同名 step |
+
+**为什么只抓「字面量且带点」的键**：拼接键（`'server.' . $name`）的片段不含点，
+用「键必须含 `.`」这一条就天然排除，不需要做 AST 解析；而注册键全部是 `域.字段` 形态，
+这个约束不会漏报真实用法。
+
+**为什么要 `--check` 模式**：门禁只需要判定，不该改工作区文件；
+生成 `.phpstorm.meta.php` 是开发者本地动作（改了配置后跑一次），因此门禁用 `--check`、本地用默认模式。
+
+**验收**：`php tools/ide-helper/generate.php` →
+`配置键：注册 88 个，源码使用 85 个不同键` + `[PASS] 所有使用的配置键都已注册`；
+`pwsh scripts/gate.ps1 -DualDb -SkipAot -SkipSmoke` 7 道全绿。
+
+**边界（第二阶段，未做）**：
+
+1. **模型属性 ↔ 表结构一致性**：`app/Model/**` 目前是手写 `public int $id` 这类声明
+   （不是动态列），要校验得连 MySQL 读 `information_schema.columns` 再比对，
+   且 Z 阶段模型还会变，等模型稳定再做；
+2. **`Repository::get()` 返回类型不做 `override`**：配置值类型跨 `string/int/float/bool/array`，
+   映射到具体键收益低、维护成本高；返回值处业务代码本来就有 `(int)` / `(string)` 显式转换。
+
+---
+
 ## 11 后续任务
 
 | # | 任务 | 为什么排最后 | 交付物 | 验收 |
 |---|---|---|---|---|
-| T1 | **TypePHP IDE Helper** | 纯开发体验工具，不影响运行时与门禁；等框架 API 稳定（C 阶段收尾）再做，避免生成物反复过期 | `tools/ide-helper/generate.php` + `.phpstorm.meta.php` + 模型属性 docblock 生成器 | 可重复执行；IDE 不再对 `Config\Server::PORT`、`Config\Database::DEFAULTS`、`$news->title`、`Response::json()` 返回值报未定义；生成物纳入 git 且不进 `project.yml` sources |
+| T1 | **TypePHP IDE Helper** | 纯开发体验工具，不影响运行时与门禁；等框架 API 稳定（C 阶段收尾）再做，避免生成物反复过期 | **第一阶段已完成**：`tools/ide-helper/generate.php`（配置键校验 + `.phpstorm.meta.php` 生成，见 §10.40）；**第二阶段待做**：模型属性 docblock 生成器 | 可重复执行；IDE 不再对 `Config\Server::PORT`、`Config\Database::DEFAULTS`、`$news->title`、`Response::json()` 返回值报未定义；生成物纳入 git 且不进 `project.yml` sources |
 | T2 | **副本崩溃自愈策略（待决策）** | 用户 2026-12-02 明确先不处理：崩溃应先暴露，过早加 supervisor 会掩盖问题 | 二选一：entrypoint wait 循环重启该副本，或声明交给 compose/K8s restart policy 且只保留「进程退出即容器退出」语义 | 决策记录进本文档；若做重启，需验证崩溃后副本数恢复、`docker stop` 仍能整体排空 |
 
 T1 的已知难点（先记下来，做的时候少踩一遍）：
