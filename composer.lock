@@ -4,7 +4,7 @@
         "Read more about it at https://getcomposer.org/doc/01-basic-usage.md#installing-dependencies",
         "This file is @generated automatically"
     ],
-    "content-hash": "c3b6edf99575469d2e997c9fa8de6bf3",
+    "content-hash": "7637fb0178f4d4ef01975fd19302a836",
     "packages": [
         {
             "name": "typephp-skeleton-core/config",
@@ -226,6 +226,33 @@
                 "GPL-3.0-or-later"
             ],
             "description": "TypePhpSkeleton ORM: parameter-bound query builder + model base",
+            "transport-options": {
+                "symlink": false,
+                "relative": true
+            }
+        },
+        {
+            "name": "typephp-skeleton-core/redis",
+            "version": "1.0.0",
+            "dist": {
+                "type": "path",
+                "url": "vendor/typephp-skeleton-core/redis",
+                "reference": "5fe35250b5ddf44fbc5446d133a7c57f3652e33d"
+            },
+            "require": {
+                "php": ">=8.4",
+                "typephp-skeleton-core/config": "^1.0"
+            },
+            "type": "library",
+            "autoload": {
+                "psr-4": {
+                    "TypePhpSkeleton\\Redis\\": "src/"
+                }
+            },
+            "license": [
+                "GPL-3.0-or-later"
+            ],
+            "description": "TypePhpSkeleton redis layer: RESP2 protocol client + coroutine pool (no __call, explicit commands)",
             "transport-options": {
                 "symlink": false,
                 "relative": true

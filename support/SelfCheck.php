@@ -104,6 +104,29 @@ final class SelfCheck
             'required=' . $summary['required'] . ' required_failed=' . $summary['required_failed'] . ' total=' . $summary['total']
         );
 
+        // 11. RESP2 编解码（纯函数，不连 Redis）
+        // 只验三件最容易写错的事：① 编码长度按字节而非字符；② 解码能吃下「简单串 / 整数 / 批量串 / 数组」；
+        // ③ 半条回复必须抛 IncompleteReply 而不是解析出脏值（增量读的基础契约）。
+        $encoded = \TypePhpSkeleton\Redis\Resp::encode(['SET', 'k', 'v']);
+        $multibyte = \TypePhpSkeleton\Redis\Resp::encode(['键']);
+        $simple = (new \TypePhpSkeleton\Redis\RespReader("+OK\r\n"))->read();
+        $array = (new \TypePhpSkeleton\Redis\RespReader("*2\r\n$3\r\nfoo\r\n:7\r\n"))->read();
+        $incomplete = false;
+        try {
+            (new \TypePhpSkeleton\Redis\RespReader('$5' . "\r\n" . 'abc' . "\r\n"))->read();
+        } catch (\TypePhpSkeleton\Redis\Exception\IncompleteReply) {
+            $incomplete = true;
+        }
+        $check(
+            'RESP2 codec (byte length + 4 reply types + partial reply)',
+            $encoded === "*3\r\n$3\r\nSET\r\n$1\r\nk\r\n$1\r\nv\r\n"
+                && $multibyte === "*1\r\n$3\r\n键\r\n"
+                && $simple === 'OK'
+                && $array === ['foo', 7]
+                && $incomplete,
+            'encoded=' . strlen($encoded) . 'B multibyte=' . strlen($multibyte) . 'B array=' . count($array)
+        );
+
         return $cases;
     }
 

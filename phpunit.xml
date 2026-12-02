@@ -45,6 +45,9 @@
         <testsuite name="cors">
             <directory suffix="Test.php">vendor/typephp-skeleton-core/cors/tests</directory>
         </testsuite>
+        <testsuite name="redis">
+            <directory suffix="Test.php">vendor/typephp-skeleton-core/redis/tests</directory>
+        </testsuite>
     </testsuites>
     <source>
         <include>
@@ -62,6 +65,7 @@
             <directory suffix=".php">vendor/typephp-skeleton-core/database/src</directory>
             <directory suffix=".php">vendor/typephp-skeleton-core/orm/src</directory>
             <directory suffix=".php">vendor/typephp-skeleton-core/schema/src</directory>
+            <directory suffix=".php">vendor/typephp-skeleton-core/redis/src</directory>
         </include>
     </source>
 </phpunit>

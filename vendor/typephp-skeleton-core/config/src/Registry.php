@@ -70,6 +70,16 @@ final class Registry
             'cors.expose_headers' => static fn (): array => \Config\Cors::EXPOSE_HEADERS,
             'cors.credentials' => static fn (): bool => \Config\Cors::CREDENTIALS,
             'cors.max_age' => static fn (): int => \Config\Cors::MAX_AGE,
+
+            // config/Redis.php（C1）
+            'redis.host' => static fn (): string => \Config\Redis::HOST,
+            'redis.port' => static fn (): int => \Config\Redis::PORT,
+            'redis.password' => static fn (): string => \Config\Redis::PASSWORD,
+            'redis.database' => static fn (): int => \Config\Redis::DATABASE,
+            'redis.timeout' => static fn (): int => \Config\Redis::TIMEOUT,
+            'redis.pool_min' => static fn (): int => \Config\Redis::POOL_MIN,
+            'redis.pool_max' => static fn (): int => \Config\Redis::POOL_MAX,
+            'redis.key_prefix' => static fn (): string => \Config\Redis::KEY_PREFIX,
         ];
     }
 
@@ -84,6 +94,7 @@ final class Registry
             'database' => \Config\Database::class,
             'log' => \Config\Log::class,
             'cors' => \Config\Cors::class,
+            'redis' => \Config\Redis::class,
         ];
     }
 }

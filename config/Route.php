@@ -51,6 +51,8 @@ final class Route
         $routes->get('/api/test/aot', [TestController::class, 'aotCompat']);
         // B7 验收用：跨库 CMS 模型（typephp_cms.news）+ news→news_cate 关联
         $routes->get('/api/test/cms', [TestController::class, 'cmsNews']);
+        // C1 验收用：Redis 协程连接池 + RESP2 客户端（string/counter/hash/list/set 全类型往返）
+        $routes->get('/api/test/redis', [TestController::class, 'redis']);
 
         // B8 后台只读接口：筛选 / 排序 / 详情 / 分类树（全部走 Builder，排序字段走白名单）
         $routes->get('/api/cms/news', [NewsController::class, 'index']);

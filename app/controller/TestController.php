@@ -294,4 +294,54 @@ final class TestController
             'permission_roots' => count(\App\Model\Cms\AdminPermission::menuTree()),
         ]);
     }
+
+    /**
+     * GET /api/test/redis：C1 验收——协程连接池 + RESP2 客户端打通真实 Redis。
+     *
+     * 走一遍就能同时验证四件事：
+     * 1. 协程内走 `Swoole\Coroutine\Client`，能连上 compose 里的 redis（容器内 host 名 `redis:6379`）；
+     * 2. 连接池能借出 / 归还（`stats()` 的 borrowed 归零，说明 try/finally 的 put 生效）；
+     * 3. 五种常用类型（string / counter / hash / list / set）编解码都对；
+     * 4. 键前缀生效（`config/Redis.php` 的 KEY_PREFIX，抓现场时不会和别的业务相互污染）。
+     */
+    public function redis(Request $request): Response
+    {
+        $started = microtime(true);
+        $suffix = (string) random_int(100000, 999999);
+        $key = 'probe:' . $suffix;
+
+        \TypePhpSkeleton\Redis\Redis::set($key, 'v', 30);
+        $value = \TypePhpSkeleton\Redis\Redis::get($key);
+        $ttl = \TypePhpSkeleton\Redis\Redis::ttl($key);
+
+        $counter = \TypePhpSkeleton\Redis\Redis::incr($key . ':n', 5);
+        \TypePhpSkeleton\Redis\Redis::hSet($key . ':h', ['a' => '1', 'b' => '2']);
+        $hash = \TypePhpSkeleton\Redis\Redis::hGetAll($key . ':h');
+        \TypePhpSkeleton\Redis\Redis::rPush($key . ':l', ['a', 'b']);
+        \TypePhpSkeleton\Redis\Redis::lPush($key . ':l', ['z']);
+        $list = \TypePhpSkeleton\Redis\Redis::lRange($key . ':l');
+        \TypePhpSkeleton\Redis\Redis::sAdd($key . ':s', ['x']);
+        $isMember = \TypePhpSkeleton\Redis\Redis::sIsMember($key . ':s', 'x');
+
+        $deleted = \TypePhpSkeleton\Redis\Redis::del([
+            $key, $key . ':n', $key . ':h', $key . ':l', $key . ':s',
+        ]);
+
+        $stats = \TypePhpSkeleton\Redis\Redis::stats();
+
+        return Response::json([
+            'probe' => 'redis',
+            'ping' => \TypePhpSkeleton\Redis\Redis::ping(),
+            'key' => $key,
+            'string' => ['value' => $value, 'ttl' => $ttl],
+            'counter' => $counter,
+            'hash' => $hash,
+            'list' => $list,
+            'set_contains_x' => $isMember,
+            'deleted_keys' => $deleted,
+            // 这里取的是「全部归还之后」的快照：borrowed 应回到 0，in_use 亦为 0
+            'pool' => $stats,
+            'elapsed_ms' => round((microtime(true) - $started) * 1000, 3),
+        ]);
+    }
 }

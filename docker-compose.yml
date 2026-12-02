@@ -90,6 +90,26 @@ services:
       - mysql80-data:/var/lib/mysql
       - ./docker/mysql80-init:/docker-entrypoint-initdb.d:ro
 
+  # ---------- Redis（C0）：C1 客户端 / C2 缓存 / C3 会话 / C6 限流 / C7 验证码 的硬前置 ----------
+  # 关持久化（--save "" --appendonly no）：这些数据全是缓存/会话/验证码，重启即失效才是正确语义，
+  # 也避免容器往卷里写 RDB/AOF 把 CI 跑慢。
+  redis:
+    image: redis:7-alpine
+    container_name: typephp-skeleton-redis
+    command:
+      - redis-server
+      - --save
+      - ""
+      - --appendonly
+      - "no"
+      - --maxmemory
+      - 256mb
+      - --maxmemory-policy
+      - allkeys-lru
+    ports:
+      - "16379:6379"
+    restart: unless-stopped
+
   # mysql57（双代联调，需要时取消注释；app 的 depends_on 同步加回 mysql57）：
   # mysql57:
   #   image: mysql:5.7
@@ -131,3 +151,4 @@ volumes:
   mysql80-data:
   # mysql57-data:
   # mysql90-data:
+
