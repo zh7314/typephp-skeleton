@@ -71,16 +71,21 @@ docker compose run --rm builder-glibc
 
 ### 2.4.1 多副本启动（SO_REUSEPORT）
 
-默认 `TYPEPHP_SERVER_WORKERS=1`（单进程单事件循环）。按核数起副本：
+默认 `TYPEPHP_SERVER_WORKERS=auto`：副本数 = `min(容器 nproc, TYPEPHP_SERVER_WORKERS_MAX)`，
+上限默认 4（对应 `Config\Server::WORKER_COUNT`）。16 核机器不配置即为 4 副本。
 
 ```bash
-# 4 副本（entrypoint 会自动开 server.reuse_port）
-TYPEPHP_SERVER_WORKERS=4 docker compose up -d app
+# 默认 auto（4 副本）；也可显式指定，或收紧上限
+docker compose up -d app
+TYPEPHP_SERVER_WORKERS=8 docker compose up -d app
+TYPEPHP_SERVER_WORKERS_MAX=2 docker compose up -d app
+TYPEPHP_SERVER_WORKERS=1 docker compose up -d app       # 退回单进程
 
-# 验证副本数与分流开关
-docker exec typephp-skeleton-app ps -ef | grep '[t]ypephp-skeleton.bin'   # 应有 4 行
-docker logs typephp-skeleton-app | grep 'reuse_port'                     # reuse_port: on
-docker exec typephp-skeleton-app nproc                                   # 容器可用核数
+# 验证
+docker logs typephp-skeleton-app | grep 'auto workers'  # auto workers: nproc=16 cap=4 -> 4
+docker exec typephp-skeleton-app ps -ef | grep '[t]ypephp-skeleton.bin'
+docker logs typephp-skeleton-app | grep 'reuse_port'    # reuse_port: on
+docker exec typephp-skeleton-app nproc                  # 容器可用核数
 
 # 停机：entrypoint 落 runtime/drain.flag，各副本排空在途后退出
 docker stop typephp-skeleton-app

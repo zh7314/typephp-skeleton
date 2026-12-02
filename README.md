@@ -1073,11 +1073,14 @@ AOT 与镜像冒烟依赖私有 builder 镜像，放在 self-hosted runner 上 `
 
 ## 多副本扩容（SO_REUSEPORT）
 
-服务默认单进程单事件循环。要吃到多核，按副本数启动（entrypoint 拉起 N 个二进制，内核按连接分流）：
+服务默认按容器核数起副本（`auto` = `min(容器 nproc, TYPEPHP_SERVER_WORKERS_MAX)`，上限默认 4）：
 
 ```bash
-TYPEPHP_SERVER_WORKERS=4 docker compose up -d app
-docker exec typephp-skeleton-app ps -ef | grep typephp-skeleton.bin   # 4 个进程
+docker compose up -d app                                          # auto：16 核机器 → 4 副本
+TYPEPHP_SERVER_WORKERS=8 docker compose up -d app                  # 显式指定
+TYPEPHP_SERVER_WORKERS_MAX=2 docker compose up -d app              # 收紧 auto 上限
+TYPEPHP_SERVER_WORKERS=1 docker compose up -d app                  # 退回单进程
+docker exec typephp-skeleton-app ps -ef | grep typephp-skeleton.bin   # 副本进程数
 docker logs typephp-skeleton-app | grep reuse_port                    # pid=... reuse_port: on
 ```
 

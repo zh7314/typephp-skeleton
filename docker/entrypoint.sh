@@ -12,12 +12,34 @@
 set -e
 
 FLAG="${TYPEPHP_DRAIN_FLAG:-./runtime/drain.flag}"
-WORKERS="${TYPEPHP_SERVER_WORKERS:-1}"
+# auto（默认）= 按容器可用核数取副本，上限 TYPEPHP_SERVER_WORKERS_MAX（默认 4，对应 Config\Server::WORKER_COUNT）
+WORKERS="${TYPEPHP_SERVER_WORKERS:-auto}"
+MAX_WORKERS="${TYPEPHP_SERVER_WORKERS_MAX:-4}"
+
+is_uint() {
+    case "$1" in
+        ''|*[!0-9]*) return 1 ;;
+        *) return 0 ;;
+    esac
+}
+
+if ! is_uint "$MAX_WORKERS" || [ "$MAX_WORKERS" -lt 1 ]; then
+    MAX_WORKERS=4
+fi
+
+if [ "$WORKERS" = "auto" ]; then
+    cores=$(nproc 2>/dev/null || echo 1)
+    is_uint "$cores" || cores=1
+    [ "$cores" -lt 1 ] && cores=1
+    WORKERS=$cores
+    if [ "$WORKERS" -gt "$MAX_WORKERS" ]; then
+        WORKERS=$MAX_WORKERS
+    fi
+    echo "[entrypoint] auto workers: nproc=$cores cap=$MAX_WORKERS -> $WORKERS"
+fi
 
 # 只接受正整数，非法值退回 1（别让一个拼写错误把容器变成 0 副本静默空转）
-case "$WORKERS" in
-    ''|*[!0-9]*) WORKERS=1 ;;
-esac
+is_uint "$WORKERS" || WORKERS=1
 if [ "$WORKERS" -lt 1 ]; then
     WORKERS=1
 fi

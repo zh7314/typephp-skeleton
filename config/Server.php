@@ -13,7 +13,10 @@ final class Server
     public const LISTEN_PORT = 8080;
 
     /**
-     * 兼容旧配置的 worker 数（真正的多进程由 entrypoint 启动 N 个副本实现，见 docker/entrypoint.sh）。
+     * 副本数上限（默认值）。真正的多进程由 entrypoint 启动 N 个副本实现，见 docker/entrypoint.sh。
+     *
+     * `TYPEPHP_SERVER_WORKERS=auto` 时 entrypoint 取 `min(容器 nproc, TYPEPHP_SERVER_WORKERS_MAX)`；
+     * shell 侧的 `TYPEPHP_SERVER_WORKERS_MAX` 默认 4，与本常量保持一致（改一处要同步另一处）。
      *
      * 为什么不在二进制里 fork：AOT 下 `Swoole\Process::signal` 回调不触发、dist 里也没有 pcntl，
      * 进程管理放到 shell 更可靠；每个副本各自 `Co\run` + `SO_REUSEPORT`，内核按连接分流。

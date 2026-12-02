@@ -225,15 +225,19 @@ $server = new \Swoole\Coroutine\Http\Server($host, $port, false, $config->reuseP
 ### 10.5 上线口径与注意事项
 
 ```bash
-# 4 副本起服务
+# 默认 auto：min(容器 nproc, TYPEPHP_SERVER_WORKERS_MAX)，上限默认 4
 TYPEPHP_SERVER_WORKERS=4 docker compose up -d app
+TYPEPHP_SERVER_WORKERS_MAX=8 docker compose up -d app    # 放宽 auto 上限
 
-# 验证：4 个二进制进程 + 日志里的 reuse_port
+# 验证：auto 决策日志 + 副本进程 + reuse_port
+docker logs typephp-skeleton-app | grep 'auto workers'   # auto workers: nproc=16 cap=4 -> 4
 docker exec typephp-skeleton-app ps -ef | grep typephp-skeleton.bin
 docker logs typephp-skeleton-app | grep 'reuse_port'
 ```
 
-- 默认仍是 **1**，保持向后兼容；按核数调，建议 ≤ 容器可用核数（本项目 `nproc`=16）。
+- 默认 **auto**：`min(容器 nproc, TYPEPHP_SERVER_WORKERS_MAX)`，上限默认 4
+  （与 `Config\Server::WORKER_COUNT` 对齐，改一处要同步另一处）；`TYPEPHP_SERVER_WORKERS=1` 可退回单进程。
+- `nproc` 看的是 CPU 亲和性，**不认 `--cpus` 配额**；用 cgroup 限核时请显式传副本数。
 - **连接数要重算**：每副本独立连接池，4 副本 × `pool_max` 32 = 128，MySQL 默认
   `max_connections` 151 已经偏紧；再往上加副本必须同步调 DB 或调小池子。
 - **进程内状态按副本翻倍**：限流、计数、`InProcessStore` 会变成 N 份独立配额；

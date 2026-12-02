@@ -1,6 +1,6 @@
 # TypephpSkeleton 框架基础建设文档
 
-> 版本：3.2（2026-12-02）。3.2 修订：①多副本扩容落地（entrypoint 拉起 N 副本 + `SO_REUSEPORT`），`TYPEPHP_SERVER_WORKERS` 默认 1，见 §10.31；②修 `DrainTrigger` 删标记文件导致多副本只有 1 个退出的缺陷（单测改为断言 flag 保留给兄弟副本）；③实测 1 vs 4 副本：random 2.6–3.0×、admin 1.36×、static 1.87×，`docker stop` 0.4s / exit 0；④7 道门禁 469 用例 × 双库全绿。
+> 版本：3.2（2026-12-02）。3.2 修订：①多副本扩容落地（entrypoint 拉起 N 副本 + `SO_REUSEPORT`），副本数默认 `auto`=`min(nproc, 4)`，见 §10.31；②修 `DrainTrigger` 删标记文件导致多副本只有 1 个退出的缺陷（单测改为断言 flag 保留给兄弟副本）；③实测 1 vs 4 副本：random 2.6–3.0×、admin 1.36×、static 1.87×，`docker stop` 0.4s / exit 0；④7 道门禁 469 用例 × 双库全绿；⑤副本崩溃自愈列为 T2 待决策（用户要求先不处理）。
 > 版本：3.1（2026-12-02）。3.1 修订：①E1 六道门禁脚本化（`scripts/gate.ps1`，`-DualDb` 双库）与 CI（`.github/workflows/ci.yml`：static / test 矩阵 / self-hosted AOT）落地，见 §10.30；②§10.1 补 E1 记录；③本地一次跑通 7 道门禁：468 用例 × 双库、AOT 155 文件、4 端点 200、`RestartCount=0`。
 > 版本：3.0（2026-12-02）。3.0 修订：①**移除「复刻 phpMyAdmin 全功能」目标**，定位改为 TypePHP + Swoole 的 AOT 通用框架骨架（webman 对齐），原任务清单归档；②E3 双库矩阵落地：mysql57 走 `profiles: matrix`、共用初始化 SQL，5.7.44 与 8.0 各 468 用例 / 2,082 断言全绿，见 §10.29；③修两个把「常量值」当「生效值」的测试断言，并定下对应纪律。
 > 版本：2.9（2026-12-02）。2.9 修订：①C7 `captcha` 包（纯 PHP SVG 位图字形、算术验证码、一次性校验、状态经 `Contracts\CacheInterface`）落地，见 §10.28；②§10.1 补 C7 完成记录；③全仓 468 用例 / 2011 断言、自检 20 checks、AOT 155 文件，`/api/test/captcha` 生成→校验→重放 200/200/422 实测通过；④C 阶段组件包全部收口（18 个）。
@@ -1589,8 +1589,8 @@ AOT/镜像依赖私有 builder 镜像，托管 runner 拉不到，所以放 self
 | `config/Server.php` | 新增 `REUSE_PORT=false`；`WORKER_COUNT` 注释改为「给 entrypoint 的参考值」 |
 | `ListenConfig` / `Registry` | 新增 `reusePort`，键 `server.reuse_port` → env `TYPEPHP_SKELETON_SERVER_REUSE_PORT` |
 | `HttpServer` | `reuse_port` 传入 `Coroutine\Http\Server` 第 4 参；启动日志打 `pid` 与 `reuse_port` |
-| `docker/entrypoint.sh` | 读 `TYPEPHP_SERVER_WORKERS`（默认 1），>1 自动开 reuse_port，循环拉起 N 副本，trap 后 touch flag 并 wait 全部 pid |
-| `docker-compose.yml` | `TYPEPHP_SERVER_WORKERS=${TYPEPHP_SERVER_WORKERS:-1}` |
+| `docker/entrypoint.sh` | `TYPEPHP_SERVER_WORKERS` 默认 `auto` = `min(容器 nproc, TYPEPHP_SERVER_WORKERS_MAX)`（上限默认 4）；>1 自动开 reuse_port，循环拉起 N 副本，trap 后 touch flag 并 wait 全部 pid |
+| `docker-compose.yml` | `TYPEPHP_SERVER_WORKERS=${TYPEPHP_SERVER_WORKERS:-auto}`、`TYPEPHP_SERVER_WORKERS_MAX=${...:-4}` |
 
 **踩到的坑（写进纪律）**：`DrainTrigger::poll()` 触发后 `@unlink($flag)`，单进程无碍，
 4 副本时第一个进程删文件、其余永远收不到信号，`docker stop` 卡满 15s 被 SIGKILL（exit 137），
@@ -1610,6 +1610,13 @@ random 是线性扩容（3 核换 3 倍），admin 被单实例 MySQL 卡住（4
 static 每副本吃核更多、效率低于纯计算。4 副本整容器内存仅 77 MB。细节与运维口径见
 [`Swoole多核与进程模型.md`](./Swoole多核与进程模型.md) §十。
 
+**副本数默认值（已定）**：`TYPEPHP_SERVER_WORKERS=auto`，取 `min(容器 nproc, TYPEPHP_SERVER_WORKERS_MAX)`，
+上限默认 4（对齐 `Config\Server::WORKER_COUNT`）。16 核机器不配置即 4 副本；显式传数字可覆盖，`1` 退回单进程。
+
+**待决策（用户 2026-12-02：先不处理，收尾时再定）**：副本崩溃自愈。当前 entrypoint 任一副本退出后
+只继续 `wait` 其余副本，不重启（让崩溃先暴露）。是否需要「wait 循环重启」或交给 compose/K8s 的
+restart policy，等整体收尾时再决定，见 §11 T2。
+
 ---
 
 ## 11 后续任务
@@ -1617,6 +1624,7 @@ static 每副本吃核更多、效率低于纯计算。4 副本整容器内存�
 | # | 任务 | 为什么排最后 | 交付物 | 验收 |
 |---|---|---|---|---|
 | T1 | **TypePHP IDE Helper** | 纯开发体验工具，不影响运行时与门禁；等框架 API 稳定（C 阶段收尾）再做，避免生成物反复过期 | `tools/ide-helper/generate.php` + `.phpstorm.meta.php` + 模型属性 docblock 生成器 | 可重复执行；IDE 不再对 `Config\Server::PORT`、`Config\Database::DEFAULTS`、`$news->title`、`Response::json()` 返回值报未定义；生成物纳入 git 且不进 `project.yml` sources |
+| T2 | **副本崩溃自愈策略（待决策）** | 用户 2026-12-02 明确先不处理：崩溃应先暴露，过早加 supervisor 会掩盖问题 | 二选一：entrypoint wait 循环重启该副本，或声明交给 compose/K8s restart policy 且只保留「进程退出即容器退出」语义 | 决策记录进本文档；若做重启，需验证崩溃后副本数恢复、`docker stop` 仍能整体排空 |
 
 T1 的已知难点（先记下来，做的时候少踩一遍）：
 
