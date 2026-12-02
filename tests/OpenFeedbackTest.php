@@ -21,7 +21,7 @@ final class OpenFeedbackTest extends TestCase
     protected function setUp(): void
     {
         try {
-            $pdo = ConnectionFactory::make((int) \Config\Database::DEFAULT_SERVER);
+            $pdo = ConnectionFactory::make((int) \TypePhpSkeleton\Config\Repository::get('database.default_server', 1));
             $ok = $pdo->query("SHOW TABLES FROM typephp_cms LIKE 'feedback'")->fetchColumn() !== false;
             unset($pdo);
         } catch (\PDOException $e) {

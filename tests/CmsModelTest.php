@@ -31,7 +31,7 @@ final class CmsModelTest extends TestCase
 
     protected function setUp(): void
     {
-        $this->serverId = (int) \Config\Database::DEFAULT_SERVER;
+        $this->serverId = (int) \TypePhpSkeleton\Config\Repository::get('database.default_server', 1);
         try {
             $pdo = ConnectionFactory::make($this->serverId);
             $ok = $pdo->query("SHOW TABLES FROM typephp_cms LIKE 'news'")->fetchColumn() !== false;

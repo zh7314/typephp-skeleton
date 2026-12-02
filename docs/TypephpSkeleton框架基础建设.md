@@ -2330,11 +2330,107 @@ Builder 明确不提供 `whereRaw`（开这个口子等于白名单失效），�
 
 ---
 
+### 10.48 T1 第二阶段：模型属性 ↔ 表结构一致性（已完成，顺带修掉双库矩阵假绿）
+
+**动机**：Z7 那个 `feedback.nick_name` 的 1406 错误就是活教材——模型/写入代码以为列宽 50，
+库里是 30，报错发生在运行时。模型属性是手写的，`Model::toRow()/fill()` 只认声明的属性：
+表里有列而模型漏声明 → 该列静默读写失败；模型多声明一个不存在的列 → `Unknown column` 直接 500。
+这两类错误都不该靠「保存后看字段变没变」发现。
+
+**交付物**：`tools/ide-helper/check-models.php`
+
+| 检查项 | 级别 | 说明 |
+|---|---|---|
+| 表有列、模型缺属性 | ERROR | 该列读写都会被丢弃 |
+| 模型有属性、表无此列 | ERROR | SQL 会 Unknown column |
+| PHP 类型族 ↔ SQL 类型族 | ERROR | `int` ↔ `varchar` 这类错配；string 放宽到日期/枚举/小数（CMS 的日期就是字符串） |
+| 列可空但属性不可空 | WARN | NULL 会被折成属性默认值 |
+| 列 NOT NULL 无默认、属性却可空 | WARN | 写 null 直接 SQL 报错 |
+
+用法：`php tools/ide-helper/check-models.php [--server=2] [--quiet] [--json]`，有 ERROR 非零退出。
+需要连库（information_schema），所以门禁里跟 phpunit 一样在容器内跑，且**先于 phpunit**——报错信息比
+SQL 的 `Unknown column` 直白得多。
+
+**负向测试**（防止门禁是空的）：临时加一个 `TmpBadModel`（`news` 表、缺 20 个列、多一个 `not_a_column`、
+`sort` 写成 string），脚本报 20 条差异、退出码 1；删掉后 0 差异、退出码 0。
+
+**顺带修掉的真 bug：双库矩阵是假的**
+
+E3 起文档一直宣称「mysql80 与 mysql57 各跑一遍」，实际上那两遍**都连的是 8.0**：
+
+1. 切库开关是 env `TYPEPHP_SKELETON_DATABASE_DEFAULT_SERVER`，它只对 Registry 键
+   `database.default_server` 生效（`EnvOverride`）。
+2. 但测试写的是 `ConnectionFactory::make((int) \Config\Database::DEFAULT_SERVER)` —— 编译期常量恒为 1，
+   读不到 env。
+3. 证据：容器内 `-e TYPEPHP_SKELETON_DATABASE_DEFAULT_SERVER=2` 时打印出 `const DEFAULT_SERVER=1`，
+   连上的是 `8.0.46`。
+
+修复：
+
+- app 层 7 个测试（CmsModel/CmsNewsQuery/CmsNewsWrite/MenuService/MonitorService/ResourceService/OpenFeedback）
+  和 `check-models.php` 统一改读 `Repository::get('database.default_server', 1)`；
+- `gate.ps1` 给每遍 phpunit 加一次版本探针，汇总里直接显示 `@ 8.0.46` / `@ 5.7.44`——以后谁再把测试改回常量，
+  汇总一眼就看得出两遍是同一个版本。
+- vendor 包内的集成测试仍读常量（vendor 不入库、改了会丢），所以双库「真实覆盖」以 app 层为准，文档已注明。
+
+修复后 5.7 那遍**真的**连上 5.7.44 并跑完 559 用例全绿——这同时证明 24 张表、utf8mb4_general_ci、
+`information_schema` 字段差异、慢查询 `TIMESTAMPDIFF` 这些在 5.7 上没有隐藏问题。
+
+**门禁变化**：新增 `model schema @ mysql80` / `model schema @ mysql57` 两道；`-DualDb` 全量（含 AOT + 镜像冒烟）
+从 9 道变为 **11 道**，全部通过。
+
+---
+
+### 10.49 修 D3 遗留：TCP 客户端断开后副本 CPU 空转（实测定位）
+
+**怎么发现的**：T1 第二阶段跑完 `accept.ps1` 后随手看了一眼 `docker stats`，某个副本 CPU 一直
+99%——日志里没有新内容、请求也还能回，但那个副本就是热的。重启后正常，再跑一次验收又出现，
+说明是验收流程里某一步打出来的。
+
+**二分定位**（每步跑完采样一次 `/proc/<pid>/stat` 的 utime+stime 增量）：
+
+| 步骤 | 结果 |
+|---|---|
+| 19 个 HTTP 端点（含 `/events`、`/api/test/{sse,ws}/push`） | CPU 无变化 |
+| WS 客户端（`scripts/ws-client.php` 走容器网络） | CPU 无变化 |
+| SSE 长连接 curl 断开 | CPU 无变化 |
+| **TCP 9502：发 `ping` 收 `pong` 后客户端正常关闭** | **该副本立刻 100%+，持续不退** |
+
+日志证据：只有 `tcp: open id=... total=1`，**没有对应的 `tcp: close`**，连接协程一直留在 `while` 里。
+
+**根因**：`TcpListener` 里写的是
+
+```php
+$chunk = $connection->recv();
+if ($chunk === false) { break; }   // 以为 false = 对端关闭
+if ($chunk === '') { continue; }   // 以为 '' = 空包
+```
+
+Swoole 6.3 在**对端正常关闭**时 `Connection::recv()` 返回的是 `''`，不是 `false`。
+于是 `continue` → 下一轮 `recv()` 立刻又返回 `''` → 死循环，一个客户端断开就打满一个副本。
+HTTP 还能用是因为忙的是 TCP 协程所在的副本事件循环之外的部分，但整体容量已经受损
+（第一次失败时 `accept.ps1` 有 19 项超时，原因就在这里）。
+
+**修复**：TCP 读到 0 字节就是 EOF，`false` 与 `''` 一律 `break`（`TcpListener` 里注释写清了这个版本行为）。
+
+**回归测试**：`vendor/typephp-skeleton-core/server/tests/TcpListenerTest.php` —— 协程里真起监听、真连一次、
+发 `ping` 断言 `pong`、**客户端关闭后断言 `count()` 在 2s 内回 0**。旧代码下这条会一直停在 1 并失败，
+新代码 `tcp: open → tcp: close` 立刻成对出现。
+
+**验证**：重建镜像后 `ping→pong` → `tcp: close id=... total=0`，`docker stats` 0.9%（修复前 99%）；
+`accept.ps1` 25 项全绿且跑完 CPU 仍 0.9%。
+
+**教训**：Swoole 的 `recv()` 在不同版本/不同对象上「关闭」的返回值不统一（WS 连接 `false`、协程 TCP `''`），
+凡是 `while (recv())` 的循环都必须两种都判，且**必须有「连接关闭后协程退出」的测试**——
+这种 bug 不会让接口报错，只会悄悄烧掉一个副本。
+
+---
+
 ## 11 后续任务
 
 | # | 任务 | 为什么排最后 | 交付物 | 验收 |
 |---|---|---|---|---|
-| T1 | **TypePHP IDE Helper** | 纯开发体验工具，不影响运行时与门禁；等框架 API 稳定（C 阶段收尾）再做，避免生成物反复过期 | **第一阶段已完成**：`tools/ide-helper/generate.php`（配置键校验 + `.phpstorm.meta.php` 生成，见 §10.40）；**第二阶段待做**：模型属性 docblock 生成器 | 可重复执行；IDE 不再对 `Config\Server::PORT`、`Config\Database::DEFAULTS`、`$news->title`、`Response::json()` 返回值报未定义；生成物纳入 git 且不进 `project.yml` sources |
+| T1 | **TypePHP IDE Helper** | 纯开发体验工具，不影响运行时与门禁；等框架 API 稳定（C 阶段收尾）再做，避免生成物反复过期 | **已完成**：第一阶段 `tools/ide-helper/generate.php`（配置键校验 + `.phpstorm.meta.php`，见 §10.40）；第二阶段 `tools/ide-helper/check-models.php`（模型属性 ↔ 表结构一致性，见 §10.48）。第二阶段实际做的是**一致性校验**而不是 docblock 生成——`app/Model` 的属性本来就是显式声明，缺的是「声明与库对不对得上」这一环 | 可重复执行；IDE 不再对 `Config\Server::PORT`、`Config\Database::DEFAULTS`、`Response::json()` 返回值报未定义；门禁 `model schema @ mysql80/mysql57` 全绿 |
 | T2 | **副本崩溃自愈策略（待决策）** | 用户 2026-12-02 明确先不处理：崩溃应先暴露，过早加 supervisor 会掩盖问题 | 二选一：entrypoint wait 循环重启该副本，或声明交给 compose/K8s restart policy 且只保留「进程退出即容器退出」语义 | 决策记录进本文档；若做重启，需验证崩溃后副本数恢复、`docker stop` 仍能整体排空 |
 
 T1 的已知难点（先记下来，做的时候少踩一遍）：

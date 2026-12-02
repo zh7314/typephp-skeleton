@@ -201,7 +201,11 @@ docker run --rm --network typephp-skeleton_default -v "${PWD}:/app" -w /app `
 ```
 
 `TYPEPHP_SKELETON_DATABASE_DEFAULT_SERVER=2` 是唯一的切换开关（`config/Database.php` 的 SERVERS 2 指向 `mysql57:3306`）。
-2026-12-02 实测：5.7.44 与 8.0 各跑一遍，均 559 用例全绿；AOT 二进制指向 5.7 时 `/api/test/admin` 与 `/api/server/status` 正常。
+⚠️ 它通过 `EnvOverride` 覆盖 Registry 键 `database.default_server`，所以**测试里必须读该键**
+（`Repository::get('database.default_server', 1)`），读 `Config\Database::DEFAULT_SERVER` 常量拿到的一直是 1——
+2026-12-02 出现过「双库矩阵两遍都连 8.0」的假绿，已修，见 `docs/TypephpSkeleton框架基础建设.md` §10.48。
+2026-12-02 实测：5.7.44 与 8.0.46 各跑一遍，均 560 用例全绿（门禁汇总会打印每遍实际连到的版本号）；
+AOT 二进制指向 5.7 时 `/api/test/admin` 与 `/api/server/status` 正常。
 初始化脚本是 SQL 层面的兼容性证明——同一份 DDL/种子数据两边都能执行。
 
 ## 5. 架构说明

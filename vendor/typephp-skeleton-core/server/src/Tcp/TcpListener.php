@@ -49,11 +49,11 @@ final class TcpListener
                 while ($listener->isRunning()) {
                     // 必须阻塞 recv：带 1s 超时时，空闲连接会拿到 false（与对端关闭不可区分），1s 后就被误断
                     $chunk = $connection->recv();
-                    if ($chunk === false) {
-                        break; // 对端关闭 / stop() 从别的协程 close 唤醒
-                    }
-                    if ($chunk === '') {
-                        continue;
+                    // 对端关闭时 Swoole 6.x 这里返回的是 `''` 而不是 false（2026-12-02 实测：
+                    // 客户端正常断开后只判 false 会在这个 while 里空转，把一个副本的 CPU 打满）。
+                    // TCP 读到 0 字节就是 EOF，两种都按断开处理。
+                    if ($chunk === false || $chunk === '') {
+                        break;
                     }
                     foreach ($decoder->feed((string) $chunk) as $frame) {
                         $reply = $handler->handle($frame, $id);

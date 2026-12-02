@@ -113,6 +113,22 @@ if ($DualDb) {
     $dbTargets += @{ Name = 'mysql57'; Server = 2 }
 }
 
+# 3.5) 模型属性 ↔ 表结构一致性（T1 第二阶段）：先于单测跑，错误信息比 SQL 的 Unknown column 直白
+foreach ($modelTarget in $dbTargets) {
+    $target = $modelTarget
+    Invoke-Gate ('model schema @ ' + $modelTarget.Name) {
+        $dockerArgs = @(
+            'run', '--rm', '--network', $network,
+            '-v', "${root}:/app", '-w', '/app',
+            '-e', "TYPEPHP_SKELETON_DATABASE_DEFAULT_SERVER=$($target.Server)",
+            $phpImage, 'php', 'tools/ide-helper/check-models.php'
+        )
+        $out = & docker @dockerArgs 2>&1 | Out-String
+        Assert-True ($LASTEXITCODE -eq 0) '模型属性与表结构不一致，单独跑 php tools/ide-helper/check-models.php 看明细'
+        Get-MatchLine $out '模型检查（server='
+    }
+}
+
 foreach ($target in $dbTargets) {
     $name = 'phpunit @ ' + $target.Name
     $server = $target.Server
@@ -125,9 +141,18 @@ foreach ($target in $dbTargets) {
             '-e', "TYPEPHP_SKELETON_DATABASE_DEFAULT_SERVER=$server",
             $phpImage, 'php', 'vendor/bin/phpunit'
         )
+        # 先问一次「实际连到哪个版本」：双库矩阵最容易名不副实（测试读了编译期常量就会两遍都连 8.0）
+        $probe = 'require "/app/vendor/autoload.php"; echo \TypePhpSkeleton\Database\ConnectionFactory::make((int) \TypePhpSkeleton\Config\Repository::get("database.default_server", 1))->query("SELECT VERSION()")->fetchColumn();'
+        $verArgs = @(
+            'run', '--rm', '--network', $network,
+            '-v', "${root}:/app", '-w', '/app',
+            '-e', "TYPEPHP_SKELETON_DATABASE_DEFAULT_SERVER=$server",
+            $phpImage, 'php', '-r', $probe
+        )
+        $version = (& docker @verArgs 2>&1 | Out-String).Trim()
         $out = & docker @dockerArgs 2>&1 | Out-String
         Assert-True ($LASTEXITCODE -eq 0 -and $out -match 'OK \(\d+ tests') '单测未全绿'
-        Get-MatchLine $out 'OK \(\d+ tests'
+        (Get-MatchLine $out 'OK \(\d+ tests') + ' @ ' + $version
     }
 }
 

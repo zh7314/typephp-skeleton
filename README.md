@@ -1064,9 +1064,10 @@ pwsh -NoProfile -File scripts/gate.ps1 -DualDb    # 追加 mysql57 全量单测
 pwsh -NoProfile -File scripts/gate.ps1 -SkipAot -SkipSmoke   # 快速档
 ```
 
-七类（`-DualDb` 时 8 步）：`composer validate` → 包依赖方向（`scripts/check-deps.ps1`，E2）→
+九类（`-DualDb` 时 11 步）：`composer validate` → 包依赖方向（`scripts/check-deps.ps1`，E2）→
 配置键闭环（`tools/ide-helper/generate.php --check`，T1）→ `php-cs-fixer --dry-run` →
-自检（23 checks）→ phpunit（容器内，可选 5.7/8.0 双库）
+自检（23 checks）→ 模型属性 ↔ 表结构一致性（`tools/ide-helper/check-models.php`，T1 第二阶段；容器内连库）→
+phpunit（容器内，`-DualDb` 时 8.0/5.7 各一遍，汇总里带实际连到的版本号）
 → AOT 编译（`Build successful`）→ 镜像重建 + 端点冒烟（`/doctor`、`/api/test/aot` 的 `required_failed=0`、
 captcha/random/admin/static/timer 全 200、`RestartCount=0`）。
 
@@ -1224,11 +1225,14 @@ docker run --rm --network typephp-skeleton_default -v "${PWD}:/app" -w /app \
 - [x] D3 原生 TCP（`line` / `length_prefix` 拆帧 + `FrameDecoder` 半包/粘包/超限单测 + 多副本 REUSEPORT；9502 实测 ping/echo）
 - [x] E4 验收包（`scripts/accept.ps1` 一条命令：编排 → 就绪 → 20 个 HTTP 端点 → SSE 首帧 → WS 冒烟 → TCP 探活，27 项全绿；
       自动清理旧 compose 项目残留同名容器；`-Rebuild` / `-Fresh` / `-SkipUp` 三种模式）
-- [x] G3 AOT 编译（161 文件）+ G6 镜像重建与端点冒烟（2026-12-02，`/api/test/cache`、`/api/test/redis` 全绿，`RestartCount` 0）
-- [ ] T1 **TypePHP IDE Helper**（用户要求排到最后）：**第一阶段已完成**——`tools/ide-helper/generate.php`
+- [x] G3 AOT 编译（192 文件）+ G6 镜像重建与端点冒烟（2026-12-02，`/api/test/cache`、`/api/test/redis` 全绿，`RestartCount` 0）
+- [x] T1 **TypePHP IDE Helper**（用户要求排到最后）：**第一阶段**`tools/ide-helper/generate.php`
       校验 `Repository::get()` 的字面量键必须都在 Registry 注册（拼错会静默走默认值），并生成
-      `.phpstorm.meta.php` 提供键补全；已接入门禁 `config keys`。第二阶段（模型属性 ↔ 表结构校验，
-      需连 MySQL 读 information_schema）待 Z 阶段模型稳定后做。详见 `docs/TypephpSkeleton框架基础建设.md` §11
+      `.phpstorm.meta.php` 提供键补全；**第二阶段**`tools/ide-helper/check-models.php` 校验 8 个模型属性 ↔
+      24 张表结构（缺列/多列/类型族错配为 ERROR，可空性不一致为 WARN），两阶段都已接入门禁。
+      做第二阶段时发现并修掉一个真 bug：双库矩阵里「@ mysql57」那遍实际一直连 8.0（测试读的是编译期常量，
+      读不到 `TYPEPHP_SKELETON_DATABASE_DEFAULT_SERVER`），现在每遍 phpunit 汇总都带实际服务器版本。详见
+      `docs/TypephpSkeleton框架基础建设.md` §10.48
 - [x] Z1 后台契约层（`support/ApiResponse.php`：HTTP 恒 200 + `{code,msg,data}`、分页 `{count,list}`；
       `POST /api/admin/{resource}/{action}` 通配分发，未实现回 `code=404` 仍 200；AOT 实测通过，见 docs §10.41）
 - [x] Z2 后台鉴权（`support/AdminInput.php` 表单/JSON 双通道；`AdminAuthService` 复用
@@ -1266,7 +1270,7 @@ docker run --rm --network typephp-skeleton_default -v "${PWD}:/app" -w /app \
    20 个 HTTP 端点 → `/events` 收 `: connected` → WS 冒烟 → TCP `ping→pong`，共 27 项；
    改过源码用 `-Rebuild`，模拟全新环境用 `-Fresh`（会清数据卷）
 1. `php tests/run.php` 全 PASS（23 项，断言逻辑在 `support/SelfCheck.php`，与 `tests/SelfCheckTest.php` 共用同一份）
-2. `php vendor/bin/phpunit` 全绿（559 用例 / 2,628 断言，mysql80 与 mysql57 各一遍；连不到 MySQL 时 database / schema / Cms* 集成用例自动 skip）
+2. `php vendor/bin/phpunit` 全绿（560 用例 / 2,633 断言，mysql80 与 mysql57 各一遍；连不到 MySQL 时 database / schema / Cms* 集成用例自动 skip）
 3. `php vendor/bin/php-cs-fixer fix --dry-run` 零差异
 4. `docker compose build app` 编译零报错、容器可启动
 5. `curl http://localhost:8080/` 返回 TypePhpSkeleton JSON
