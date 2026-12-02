@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace TypePhpSkeleton\Config\Tests;
 
 use PHPUnit\Framework\TestCase;
+use TypePhpSkeleton\Config\Registry;
 use TypePhpSkeleton\Config\Repository;
 
 final class RepositoryTest extends TestCase
@@ -44,7 +45,11 @@ final class RepositoryTest extends TestCase
     {
         self::assertTrue(Repository::has('app.name'));
         self::assertFalse(Repository::has('app.nope'));
-        self::assertCount(38, Repository::all());
+        // 键数不再写死：每加一个配置类都会变，写死只会让「加配置」连带修测试。
+        // 真正的约束是「Registry 表里的键一个不少地出现在 Repository::all()」。
+        self::assertCount(count(Registry::providers()), Repository::all());
+        self::assertTrue(Repository::has('cache.store'));
+        self::assertTrue(Repository::has('redis.host'));
     }
 
     public function testUnknownKeyReturnsDefaultAndRecordsMiss(): void

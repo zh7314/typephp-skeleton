@@ -29,6 +29,7 @@ final class Autoload
         'TypePhpSkeleton\\Cors\\' => 'vendor/typephp-skeleton-core/cors/src/',
         'TypePhpSkeleton\\Orm\\' => 'vendor/typephp-skeleton-core/orm/src/',
         'TypePhpSkeleton\\Redis\\' => 'vendor/typephp-skeleton-core/redis/src/',
+        'TypePhpSkeleton\\Cache\\' => 'vendor/typephp-skeleton-core/cache/src/',
     ];
 
     public static function boot(): void

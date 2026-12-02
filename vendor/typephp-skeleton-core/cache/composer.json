@@ -1,0 +1,18 @@
+{
+  "name": "typephp-skeleton-core/cache",
+  "version": "1.0.0",
+  "type": "library",
+  "description": "TypePhpSkeleton cache layer: Array / File / Redis stores behind contracts CacheInterface",
+  "license": "GPL-3.0-or-later",
+  "require": {
+    "php": ">=8.4",
+    "typephp-skeleton-core/config": "^1.0",
+    "typephp-skeleton-core/contracts": "^1.0",
+    "typephp-skeleton-core/redis": "^1.0"
+  },
+  "autoload": {
+    "psr-4": {
+      "TypePhpSkeleton\\Cache\\": "src/"
+    }
+  }
+}

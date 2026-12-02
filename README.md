@@ -809,6 +809,32 @@ MariaDB 一律按「不支持」处理（10.x 起已与 MySQL 分叉，没有 `I
 
 表不存在时 `/api/server/table/typephp_test/nope` → **404**（不是 200 + 空数组，后者会被 UI 当成「表存在但没有列」）。
 
+## Redis 与缓存（C0–C2）
+
+`docker-compose.yml` 里的 `redis:7-alpine`（`16379:6379`，关持久化、256MB `allkeys-lru`）是 C 阶段的硬前置。
+容器内 host 是 `redis`，本机 CLI 用 `TYPEPHP_SKELETON_REDIS_HOST=127.0.0.1` + `TYPEPHP_SKELETON_REDIS_PORT=16379` 覆盖。
+
+**`vendor/typephp-skeleton-core/redis`（C1）**：自己实现的 RESP2 客户端，不依赖 phpredis 扩展。
+五个类——`Resp`（编解码）、`RespReader`（增量读，半包抛 `IncompleteReply`）、`RedisConnection`
+（协程内 `Swoole\Coroutine\Client`，CLI 退化为 `stream_socket_client`）、`RedisPool`（Channel 空闲队列）、
+`Redis` 门面（显式命令方法，**不提供 `__call`**：动态方法名 AOT 看不见）。键前缀只在门面层加一次，
+`command()` 原样下发，运维拿裸键也能排查。验收：`GET /api/test/redis`。
+
+**`vendor/typephp-skeleton-core/cache`（C2）**：`Cache::store('array'|'file'|'redis')`，三种存储一套语义。
+
+| 存储 | 适用 | 关键实现 |
+|---|---|---|
+| `array` | 单测、请求内复用 | 进程级数组，读取时判 TTL |
+| `file` | 开发默认、单机部署 | 一键一文件 `sha1(键).cache`，tmp + `rename()` 原子替换 |
+| `redis` | 多实例共享、限流计数 | 直接 `INCRBY`/`DECRBY`，唯一严格原子的计数器 |
+
+值编码是带类型标记的字符串（`n` / `b:1` / `s:...` / `f:1.5` / `a:[...]`），**整数存裸十进制**——
+这样 Redis 才能把它当计数器原子自增。不用 `serialize()`：AOT 下对象模型必须同一次编译才能还原，
+跨进程缓存回来的对象类型身份不可靠，所以缓存只收标量与数组，对象直接抛 `InvalidCacheValue`。
+
+`file` 存储的 `increment()` 是读-改-写，**不是严格原子**；需要精确计数（限流、验证码重试）请用 `redis` 存储。
+配置在 `config/Cache.php`（STORE / PATH / PREFIX），环境变量 `TYPEPHP_SKELETON_CACHE_*` 覆盖。验收：`GET /api/test/cache`。
+
 ## 真实 CMS 库接入（B7）
 
 B4/B5 的模型都挂在演示库 `typephp_test` 上。B7 换成真实素材：`docs/sql_bak/web_20261031_0205.sql`
@@ -954,6 +980,11 @@ DELETE /46 -> 200；再删一次 -> 404
 - [x] B7 真实 CMS 库（`typephp_cms` 24 表、7 个跨库模型、`Model::$database`、菜单树、模型↔表结构一致性用例）
 - [x] B8 CMS 只读接口（`/api/cms/news` 筛选排序、`/api/cms/news/{id}` 详情、`/api/cms/cate/tree` 树；`Builder::whereAnyLike`）
 - [x] B9 CMS 写操作（新增 / 编辑 / 删除 + 白名单校验 + 回读真实行；`NewsWrite`）
+- [x] C0 Redis 服务 + C1 RESP2 客户端（compose `redis:7-alpine`、自写协议、协程连接池、无 `__call`；`/api/test/redis`）
+- [x] C2 cache 包（array / file / redis 三存储，类型标记编码 + Redis `INCRBY` 原子计数；`/api/test/cache`）
+- [ ] C3 session / C4 validation / C5 event / C6 rate-limiter / C7 captcha（C 阶段剩余）
+- [ ] D1–D5 通讯基建（WebSocket / TCP / Timer / SSE）、E1–E4 工程化（CI 六道门禁、双库矩阵、验收包）
+- [ ] 待补门禁：G3 `tpc project.yml` AOT 编译、G6 镜像构建 + 端点冒烟（Docker daemon 可用后一次跑完）
 - [ ] T1 **TypePHP IDE Helper**（用户要求排到最后）：为框架类生成 `.phpstorm.meta.php` + 模型属性 docblock，
       让 IDE 认识 `Config\*` 常量、`Model` 的动态列、`Response::json()` 返回类型；详见
       `docs/TypephpSkeleton框架基础建设.md` §11

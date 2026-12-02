@@ -344,4 +344,72 @@ final class TestController
             'elapsed_ms' => round((microtime(true) - $started) * 1000, 3),
         ]);
     }
+
+    /**
+     * GET /api/test/cache：C2 验收——三种存储同一套语义。
+     *
+     * 一次请求验完四件事：
+     * 1. 类型往返：数组里混着 int / string（中文）/ float / bool / null，取回来类型与值都不能走样；
+     * 2. 计数器：`increment` / `decrement` 在三种存储上结果一致（Redis 走 INCRBY，严格原子）；
+     * 3. 文件存储真落盘：写入后 `has()` 为真、删除后为假（相对路径按运行根解析）；
+     * 4. Redis 不可达时**降级为 skipped 而不是 500**——缓存是加速层，挂了不该拖垮接口。
+     */
+    public function cache(Request $request): Response
+    {
+        $started = microtime(true);
+        $suffix = (string) random_int(100000, 999999);
+        $key = 'probe:' . $suffix;
+        $counterKey = $key . ':n';
+
+        $array = \TypePhpSkeleton\Cache\Cache::store('array');
+        $array->set($key, ['a' => 1, 'b' => '中文', 'c' => 1.5, 'd' => true, 'e' => null], 60);
+        $arrayValue = $array->get($key);
+        $arrayIncr = $array->increment($counterKey, 5);
+        $arrayDecr = $array->decrement($counterKey, 2);
+        $array->delete($key);
+        $array->delete($counterKey);
+
+        $file = \TypePhpSkeleton\Cache\Cache::store('file');
+        $file->set($key, 'file-value', 30);
+        $fileValue = $file->get($key);
+        $fileHas = $file->has($key);
+        $fileDeleted = $file->delete($key);
+        $fileHasAfter = $file->has($key);
+
+        $redis = [
+            'skipped' => true,
+            'reason' => '',
+            'value' => null,
+            'counter' => null,
+        ];
+        try {
+            $redisStore = \TypePhpSkeleton\Cache\Cache::store('redis');
+            $redisStore->set($key, ['k' => 'v', 'n' => 2], 30);
+            $redis['skipped'] = false;
+            $redis['value'] = $redisStore->get($key);
+            $redis['counter'] = $redisStore->increment($counterKey, 3);
+            $redisStore->delete($key);
+            $redisStore->delete($counterKey);
+        } catch (\TypePhpSkeleton\Redis\Exception\RedisException $e) {
+            $redis['reason'] = $e->getMessage();
+        }
+
+        return Response::json([
+            'probe' => 'cache',
+            'array' => [
+                'value' => $arrayValue,
+                'increment_5' => $arrayIncr,
+                'decrement_2' => $arrayDecr,
+            ],
+            'file' => [
+                'value' => $fileValue,
+                'has_before_delete' => $fileHas,
+                'deleted' => $fileDeleted,
+                'has_after_delete' => $fileHasAfter,
+            ],
+            'redis' => $redis,
+            'stores' => \TypePhpSkeleton\Cache\Cache::stores(),
+            'elapsed_ms' => round((microtime(true) - $started) * 1000, 3),
+        ]);
+    }
 }

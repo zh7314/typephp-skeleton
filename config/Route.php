@@ -53,6 +53,8 @@ final class Route
         $routes->get('/api/test/cms', [TestController::class, 'cmsNews']);
         // C1 验收用：Redis 协程连接池 + RESP2 客户端（string/counter/hash/list/set 全类型往返）
         $routes->get('/api/test/redis', [TestController::class, 'redis']);
+        // C2 验收用：array / file / redis 三存储同一套语义（类型往返、计数器、TTL、Redis 不可达降级）
+        $routes->get('/api/test/cache', [TestController::class, 'cache']);
 
         // B8 后台只读接口：筛选 / 排序 / 详情 / 分类树（全部走 Builder，排序字段走白名单）
         $routes->get('/api/cms/news', [NewsController::class, 'index']);

@@ -48,6 +48,9 @@
         <testsuite name="redis">
             <directory suffix="Test.php">vendor/typephp-skeleton-core/redis/tests</directory>
         </testsuite>
+        <testsuite name="cache">
+            <directory suffix="Test.php">vendor/typephp-skeleton-core/cache/tests</directory>
+        </testsuite>
     </testsuites>
     <source>
         <include>
@@ -66,6 +69,7 @@
             <directory suffix=".php">vendor/typephp-skeleton-core/orm/src</directory>
             <directory suffix=".php">vendor/typephp-skeleton-core/schema/src</directory>
             <directory suffix=".php">vendor/typephp-skeleton-core/redis/src</directory>
+            <directory suffix=".php">vendor/typephp-skeleton-core/cache/src</directory>
         </include>
     </source>
 </phpunit>

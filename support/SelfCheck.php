@@ -127,6 +127,23 @@ final class SelfCheck
             'encoded=' . strlen($encoded) . 'B multibyte=' . strlen($multibyte) . 'B array=' . count($array)
         );
 
+        // 12. 缓存三存储共有的语义（array + file；redis 由 /api/test/cache 与 PHPUnit 覆盖）
+        // 只验最容易在存储之间走样的三点：数组往返、计数器基准、文件存储真落盘。
+        $arrayCache = new \TypePhpSkeleton\Cache\ArrayStore('self:');
+        $arrayCache->set('k', ['a' => 1, 'b' => '中文'], 60);
+        $arrayIncr = $arrayCache->increment('n', 3);
+        $selfDir = sys_get_temp_dir() . DIRECTORY_SEPARATOR . 'typephp-selfcheck-' . bin2hex(random_bytes(4));
+        $fileCache = new \TypePhpSkeleton\Cache\FileStore($selfDir, 'self:');
+        $fileCache->set('k', 'v', 60);
+        $fileRead = $fileCache->get('k');
+        $fileCache->clear();
+        @rmdir($selfDir);
+        $check(
+            'cache stores (array roundtrip + counter + file persistence)',
+            $arrayCache->get('k') === ['a' => 1, 'b' => '中文'] && $arrayIncr === 3 && $fileRead === 'v',
+            'array=' . $arrayIncr . ' file=' . var_export($fileRead, true)
+        );
+
         return $cases;
     }
 

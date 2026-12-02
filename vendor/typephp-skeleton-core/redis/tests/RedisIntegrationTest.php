@@ -129,4 +129,3 @@ final class RedisIntegrationTest extends TestCase
         self::assertArrayHasKey('borrowed', $stats);
     }
 }
-

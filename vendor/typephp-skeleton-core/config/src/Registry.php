@@ -80,6 +80,11 @@ final class Registry
             'redis.pool_min' => static fn (): int => \Config\Redis::POOL_MIN,
             'redis.pool_max' => static fn (): int => \Config\Redis::POOL_MAX,
             'redis.key_prefix' => static fn (): string => \Config\Redis::KEY_PREFIX,
+
+            // config/Cache.php（C2）
+            'cache.store' => static fn (): string => \Config\Cache::STORE,
+            'cache.path' => static fn (): string => \Config\Cache::PATH,
+            'cache.prefix' => static fn (): string => \Config\Cache::PREFIX,
         ];
     }
 
@@ -95,6 +100,7 @@ final class Registry
             'log' => \Config\Log::class,
             'cors' => \Config\Cors::class,
             'redis' => \Config\Redis::class,
+            'cache' => \Config\Cache::class,
         ];
     }
 }

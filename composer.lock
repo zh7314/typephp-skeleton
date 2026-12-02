@@ -4,8 +4,37 @@
         "Read more about it at https://getcomposer.org/doc/01-basic-usage.md#installing-dependencies",
         "This file is @generated automatically"
     ],
-    "content-hash": "7637fb0178f4d4ef01975fd19302a836",
+    "content-hash": "1d196dff11affed2d48185b0b7d881f7",
     "packages": [
+        {
+            "name": "typephp-skeleton-core/cache",
+            "version": "1.0.0",
+            "dist": {
+                "type": "path",
+                "url": "vendor/typephp-skeleton-core/cache",
+                "reference": "0256ec097277f7aad2eb935650c96497c7068a4a"
+            },
+            "require": {
+                "php": ">=8.4",
+                "typephp-skeleton-core/config": "^1.0",
+                "typephp-skeleton-core/contracts": "^1.0",
+                "typephp-skeleton-core/redis": "^1.0"
+            },
+            "type": "library",
+            "autoload": {
+                "psr-4": {
+                    "TypePhpSkeleton\\Cache\\": "src/"
+                }
+            },
+            "license": [
+                "GPL-3.0-or-later"
+            ],
+            "description": "TypePhpSkeleton cache layer: Array / File / Redis stores behind contracts CacheInterface",
+            "transport-options": {
+                "symlink": false,
+                "relative": true
+            }
+        },
         {
             "name": "typephp-skeleton-core/config",
             "version": "1.0.0",
