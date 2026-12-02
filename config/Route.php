@@ -70,6 +70,8 @@ final class Route
         $routes->get('/api/test/timer', [TestController::class, 'timer']);
         // D5 验收：往 SSE 频道推一条（SSE 流本身走 /events，不进路由表）
         $routes->get('/api/test/sse/push', [TestController::class, 'ssePush']);
+        // E 验收：往 WS 连接推一条（?uid=u1 定向，缺省广播；跨副本走 Redis 中继）
+        $routes->get('/api/test/ws/push', [TestController::class, 'wsPush']);
 
         // B8 后台只读接口：筛选 / 排序 / 详情 / 分类树（全部走 Builder，排序字段走白名单）
         $routes->get('/api/cms/news', [NewsController::class, 'index']);

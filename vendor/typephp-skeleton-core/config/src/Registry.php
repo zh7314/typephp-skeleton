@@ -44,6 +44,9 @@ final class Registry
             'server.graceful_timeout' => static fn (): int => \Config\Server::GRACEFUL_TIMEOUT,
             'server.drain_flag_file' => static fn (): string => \Config\Server::DRAIN_FLAG_FILE,
             'server.websocket_path' => static fn (): string => \Config\Server::WEBSOCKET_PATH,
+            'server.websocket_heartbeat_seconds' => static fn (): float => \Config\Server::WEBSOCKET_HEARTBEAT_SECONDS,
+            'server.websocket_relay_enabled' => static fn (): bool => \Config\Server::WEBSOCKET_RELAY_ENABLED,
+            'server.websocket_relay_channel' => static fn (): string => \Config\Server::WEBSOCKET_RELAY_CHANNEL,
 
             // config/Timer.php
             'timer.enabled' => static fn (): bool => \Config\Timer::ENABLED,

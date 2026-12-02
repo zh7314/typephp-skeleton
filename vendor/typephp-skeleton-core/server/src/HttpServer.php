@@ -15,6 +15,7 @@ use TypePhpSkeleton\Server\Connection\RegistryHolder;
 use TypePhpSkeleton\Server\Listener\SseListener;
 use TypePhpSkeleton\Server\Listener\WebSocketListener;
 use TypePhpSkeleton\Server\Relay\SseRelay;
+use TypePhpSkeleton\Server\Relay\WsRelay;
 use TypePhpSkeleton\Server\Tcp\TcpConfig;
 use TypePhpSkeleton\Server\Tcp\TcpListener;
 use TypePhpSkeleton\Server\Timer\TimerService;
@@ -47,6 +48,8 @@ final class HttpServer
         private readonly ?SseRelay $relay = null,
         private readonly ?TcpConfig $tcpConfig = null,
         private readonly ?TcpHandlerInterface $tcpHandler = null,
+        private readonly float $webSocketHeartbeat = 15.0,
+        private readonly ?WsRelay $wsRelay = null,
     ) {
     }
 
@@ -87,9 +90,25 @@ final class HttpServer
             echo 'serve: sse relay on channel=' . $relay->channel() . ' origin=' . $relay->origin() . "\n";
         }
 
+        if ($this->wsRelay !== null) {
+            RegistryHolder::setWsRelay($this->wsRelay);
+            $wsRelay = $this->wsRelay;
+            $registry = $this->registry;
+            \Swoole\Coroutine::create(static function () use ($wsRelay, $registry): void {
+                $wsRelay->listen($registry);
+            });
+            echo 'serve: ws relay on channel=' . $wsRelay->channel() . ' origin=' . $wsRelay->origin() . "\n";
+        }
+
         if ($this->webSocketHandler !== null) {
-            $this->webSocket = new WebSocketListener($this->webSocketPath, $this->webSocketHandler, $this->registry);
-            echo 'serve: websocket on ' . $this->webSocketPath . " (same port)\n";
+            $this->webSocket = new WebSocketListener(
+                $this->webSocketPath,
+                $this->webSocketHandler,
+                $this->registry,
+                $this->webSocketHeartbeat,
+            );
+            echo 'serve: websocket on ' . $this->webSocketPath . ' (same port, heartbeat='
+                . $this->webSocketHeartbeat . "s)\n";
         }
 
         if ($this->sseConfig !== null && $this->sseConfig->isEnabled()) {
@@ -195,6 +214,9 @@ final class HttpServer
         // 再停中继订阅：不停的话它会一直占着 Redis 连接，且 shutdown 期间还会往关闭中的连接推
         if ($this->relay !== null) {
             $this->relay->stop();
+        }
+        if ($this->wsRelay !== null) {
+            $this->wsRelay->stop();
         }
         // TCP 独立端口：先停 accept 再关在连，连接协程自己退出
         $this->tcp?->stop();

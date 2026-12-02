@@ -516,6 +516,44 @@ final class TestController
     }
 
     /**
+     * GET /api/test/ws/push?uid=u1&msg=hello：E 验收——往 WS 连接推一条。
+     *
+     * 带 `uid` 定向投给该用户的所有连接，不带则广播给全部 WS 连接。
+     * `sent` = 当前副本直接命中的连接数；`relayed` = 是否已发到 Redis 中继（其它副本各自转发给本地连接）。
+     * 多副本下想看「远端副本的客户端也收到」，看客户端输出，别看 sent。
+     */
+    public function wsPush(Request $request): Response
+    {
+        $message = (string) ($request->query['msg'] ?? '');
+        if ($message === '') {
+            return Response::json(['code' => 400, 'msg' => 'msg 不能为空'], 400);
+        }
+
+        $registry = \TypePhpSkeleton\Server\Connection\RegistryHolder::get();
+        if ($registry === null) {
+            return Response::json(['code' => 503, 'msg' => '连接注册表未初始化'], 503);
+        }
+
+        $uid = (string) ($request->query['uid'] ?? '');
+        if ($uid !== '') {
+            $result = \TypePhpSkeleton\Server\Connection\RegistryHolder::sendToUid($uid, $message);
+            $target = ['type' => 'uid', 'value' => $uid];
+        } else {
+            $result = \TypePhpSkeleton\Server\Connection\RegistryHolder::broadcastAll($message);
+            $target = ['type' => 'all', 'value' => ''];
+        }
+
+        return Response::json([
+            'probe' => 'ws',
+            'pid' => getmypid(),
+            'target' => $target,
+            'sent' => $result['local'],
+            'relayed' => $result['relayed'],
+            'connections' => $registry->count(),
+        ]);
+    }
+
+    /**
      * GET /api/test/timer：D4 验收——进程内定时任务是否在跑、异常是否隔离。
      *
      * 计数器是进程内的（多副本时每个副本各一份），所以响应带 pid；

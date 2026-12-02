@@ -7,6 +7,7 @@ namespace TypePhpSkeleton\Server\Listener;
 use TypePhpSkeleton\Contracts\WebSocketHandlerInterface;
 use TypePhpSkeleton\Server\Connection\ConnectionRegistry;
 use TypePhpSkeleton\Server\Connection\SwooleWebSocketConnection;
+use TypePhpSkeleton\Server\Heartbeat;
 
 /**
  * WebSocket 监听器：在同一个 HTTP 监听器内按路径做 upgrade（SP3 的验证点）。
@@ -20,16 +21,18 @@ use TypePhpSkeleton\Server\Connection\SwooleWebSocketConnection;
  *   Swoole 6.3.1-dev 的 `Swoole\Http\Response` **没有 `on()` 方法**，`$response->on('message', ...)` 会
  *   直接 `Call to undefined method`。协程 HTTP Server 的 WS 必须用阻塞的 `recv()` 循环收帧。
  *   因此每条 WS 连接占一个协程（阻塞在 recv 上），长连接不参与 InFlight 计数。
+ *
+ * 心跳（2026-12-02 统一到 `Heartbeat`）：`recv()` 以心跳间隔为超时；超时说明这段时间一帧都没来，
+ * 到点就 `ping()` 探活，`ping()` 返回 false 即认为对端已断。这样空闲连接最迟一个间隔就能被发现，
+ * 不再依赖写死的 30 秒。
  */
 final class WebSocketListener
 {
-    /** recv 超时（秒）：超时后用 ping 探活，失败即认为对端已断 */
-    private const RECV_TIMEOUT = 30.0;
-
     public function __construct(
         private readonly string $path,
         private readonly WebSocketHandlerInterface $handler,
         private readonly ConnectionRegistry $registry,
+        private readonly float $heartbeatSeconds = 15.0,
     ) {
     }
 
@@ -73,19 +76,25 @@ final class WebSocketListener
 
         $handler = $this->handler;
         $registry = $this->registry;
-        $recvTimeout = self::RECV_TIMEOUT;
+        $heartbeatSeconds = $this->heartbeatSeconds;
 
         // 每条连接一个收帧协程：recv 阻塞期间该协程挂起，不占 CPU
-        \Swoole\Coroutine::create(static function () use ($response, $connection, $handler, $registry, $recvTimeout): void {
+        \Swoole\Coroutine::create(static function () use ($response, $connection, $handler, $registry, $heartbeatSeconds): void {
+            $heartbeat = new Heartbeat($heartbeatSeconds);
             while (true) {
-                $frame = $response->recv($recvTimeout);
+                $frame = $response->recv($heartbeat->interval());
                 if ($frame === false) {
-                    // 超时：ping 探活；对端已断时 ping 返回 false
+                    // 超时 = 整个间隔没收到任何帧：到点就 ping 探活，对端已断时 ping 返回 false
+                    if (!$heartbeat->due()) {
+                        continue;
+                    }
                     if (!$response->ping()) {
                         break;
                     }
+                    $heartbeat->touch();
                     continue;
                 }
+                $heartbeat->touch();
                 if ($frame === '' || $frame === null) {
                     break;
                 }

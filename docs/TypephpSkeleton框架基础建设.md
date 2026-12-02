@@ -1863,6 +1863,67 @@ length_prefix:   同上（--protocol=length_prefix）
 
 ---
 
+### 10.38 D2/D5.2 WS 心跳统一 + 跨副本中继（已完成）
+
+**动机**（进度核对 2026-12-02 遗留的偏差 D 与 E 剩余）：
+
+1. **偏差 D：WS 心跳是硬编码**。`WebSocketListener` 里 `RECV_TIMEOUT = 30.0` 写死，
+   `recv()` 超时后才 `ping()`；SSE 那边用的是 `SseConfig::heartbeatSeconds`（15s）走
+   `SseConnection::next($heartbeat)`。两边语义完全一样（空闲满一个间隔就发心跳），
+   却是两份独立实现，调参时容易只改一边。
+2. **偏差 E 剩余：WS 只有本副本能力**。D5.1 已让 SSE 支持跨副本（Redis pub/sub + origin 去重），
+   但 WS 的 `sendToUid()` / `broadcast()` 只覆盖当前进程——4 副本部署时，
+   连在副本 B 的客户端收不到副本 A 发起的推送。
+
+**处理**：
+
+| 交付物 | 内容 |
+|---|---|
+| `server/src/Heartbeat.php` | 纯逻辑心跳计时（`interval` / `touch` / `idleFor` / `due`），可注入时钟；间隔必须是正数。SSE 与 WS 共用同一套「空闲满间隔即发心跳」语义 |
+| `server/src/Listener/WebSocketListener.php` | 删掉 `RECV_TIMEOUT` 常量，构造新增 `float $heartbeatSeconds = 15.0`；收帧循环 `recv($heartbeat->interval())`，收到帧 `touch()`，超时先判 `due()` 再 `ping()`，ping 成功也 `touch()` |
+| `server/src/Relay/RelayTarget.php` | 中继目标类型：`uid` / `group` / `all`（SSE 只有 group，WS 业务需要定向到人与全服） |
+| `server/src/Relay/WsRelay.php` | 对齐 `SseRelay` 范式：`format`/`parse`（`JSON_UNESCAPED_UNICODE`，origin 必须非空，否则去重失效）、`publish`（Redis 挂了降级返回 false）、`accept`（跳过自己 origin，按 uid/group/all 分发）、`listen`/`stop`（频道名拼 `redis.key_prefix`） |
+| `server/src/Connection/RegistryHolder.php` | 新增 `setWsRelay` / `wsRelay` / `sendToUid` / `broadcastAll`，均返回 `{local, relayed}`；`reset()` 一并清空 |
+| `server/src/HttpServer.php` | 构造新增 `$webSocketHeartbeat` / `?WsRelay $wsRelay`；建注册表后起 WS 中继订阅协程（日志 `serve: ws relay on channel=...`）；WS 监听器传心跳秒数；停机时 `stop()` |
+| `server/src/ServerManager.php` | `run()` 末尾追加 `float $webSocketHeartbeat = 15.0, ?WsRelay $wsRelay = null` 并透传 |
+| `config/Server.php` + `config/src/Registry.php` | 新增 `WEBSOCKET_HEARTBEAT_SECONDS = 15.0` / `WEBSOCKET_RELAY_ENABLED = true` / `WEBSOCKET_RELAY_CHANNEL = 'ws:relay'`，并注册为 `server.websocket_*` |
+| `kernel/src/Kernel.php` | `serve()` 里当 WS 开启且中继启用时构造 `WsRelay`，origin 用 `gethostname():pid`（与 SSE 同一约定，多副本互不误判），透传给 `ServerManager::run` |
+| `app/controller/TestController.php` + `config/Route.php` | 新增 `GET /api/test/ws/push?uid=u1&msg=...`（缺 uid 则广播），返回 `{sent, relayed, connections, pid}` |
+| `server/tests/HeartbeatTest.php` | 4 条：初始未到期、间隔边界（`1014.999` 否 / `1015.0` 是）、`touch` 重置、非正间隔抛异常 |
+| `server/tests/WsRelayTest.php` | 6 条：format/parse 往返（中文不转义）、坏包六种全拒、`all` 允许空 value、自己 origin 跳过、uid/group/all 三路分发、无目标返回 0 不抛 |
+
+**一次 `sendToUid()` 的完整路径**：
+
+```
+业务 → RegistryHolder::sendToUid('u1', $msg)
+     ├─ 本副本 registry->sendToUid()          （低延迟；Redis 挂了也不影响单副本）
+     └─ WsRelay::publish('uid', 'u1', $msg)   → Redis pub/sub「ws:relay」
+              ↓（各副本订阅协程）
+        accept()：origin === 自己 → 跳过（本副本已直投）
+                 否则 registry->sendToUid() 投给本地连接
+```
+
+**验收**：
+
+- `pwsh scripts/gate.ps1 -DualDb -SkipAot -SkipSmoke` 6 道门禁全绿：
+  **519 用例 / 2,471 断言**（mysql80 与 mysql57 各一遍，新增 10 条）；
+- 真 Redis 跨副本实测（一次性脚本，不进仓库）：
+  `redis.host=redis` → `ws relay: delivered=1` → `received=["hello-cross"]` →
+  `OK: cross-replica delivered`。证明「订阅端副本 + 发布端副本 origin 不同」时消息能落到订阅端本地连接；
+- 手工验收：`GET /api/test/ws/push?uid=u1&msg=hello`，响应里 `sent` 是本副本命中数、
+  `relayed=true` 表示已发中继；4 副本部署时看客户端输出，不看 `sent`。
+
+**边界（刻意不做）**：
+
+1. **不重构 `SseRelay`**：它已有 `RelayTest` 且 4 副本 8/8 实测通过，为「统一两个 relay」去动它，
+   收益小于回归风险；两者共享的是消息纪律，不是代码。
+2. **中继仍是至多一次**：Redis pub/sub 不持久化，订阅协程重连期间的窗口会丢消息，
+   与 SSE 一致；要恰好一次得换 Stream + 消费组，不在 D/E 范围。
+3. **`group` 目标只有库能力、没有业务入口**：`RelayTarget::GROUP` 与 `accept` 分发已实现并单测，
+   但 `RegistryHolder` 暂只暴露 `sendToUid` / `broadcastAll`——WS 房间语义等 Z 阶段有真实用例再接。
+
+---
+
 ## 11 后续任务
 
 | # | 任务 | 为什么排最后 | 交付物 | 验收 |

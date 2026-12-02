@@ -62,4 +62,20 @@ final class Server
      * 置空字符串可关闭 WS。
      */
     public const WEBSOCKET_PATH = '/ws';
+
+    /**
+     * WS 心跳间隔（秒）：`recv()` 以它为超时，空闲满一个间隔就发 ping 探活。
+     * 与 SSE 的 HEARTBEAT_SECONDS 同语义（都走 `Server\Heartbeat`），两边调参口径一致。
+     */
+    public const WEBSOCKET_HEARTBEAT_SECONDS = 15.0;
+
+    /**
+     * WS 跨副本中继（对标 SSE 的 D5.1）：开启后 `sendToUid()` / `broadcastAll()`
+     * 会额外发布到 Redis pub/sub，各副本订阅后转发给本地连接。
+     * Redis 不可用时自动降级为「只投本副本」，不影响主流程。
+     */
+    public const WEBSOCKET_RELAY_ENABLED = true;
+
+    /** WS 中继频道名（会再拼 `Config\Redis::KEY_PREFIX`；与 SSE 的 `sse:relay` 分开，互不串扰） */
+    public const WEBSOCKET_RELAY_CHANNEL = 'ws:relay';
 }

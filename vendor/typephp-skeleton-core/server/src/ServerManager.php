@@ -27,12 +27,27 @@ final class ServerManager
         ?\TypePhpSkeleton\Server\Relay\SseRelay $relay = null,
         ?TcpConfig $tcp = null,
         ?\TypePhpSkeleton\Contracts\TcpHandlerInterface $tcpHandler = null,
+        float $webSocketHeartbeat = 15.0,
+        ?\TypePhpSkeleton\Server\Relay\WsRelay $wsRelay = null,
     ): void {
         if (!$config->isValid()) {
             echo 'serve: 监听配置非法（port=' . $config->port . ', max_conn=' . $config->maxConn
                 . ', graceful_timeout=' . $config->gracefulTimeout . "）\n";
             return;
         }
-        (new HttpServer($config, $handler, $compression, $webSocket, $webSocketPath, $timers, $sse, $relay, $tcp, $tcpHandler))->run();
+        (new HttpServer(
+            $config,
+            $handler,
+            $compression,
+            $webSocket,
+            $webSocketPath,
+            $timers,
+            $sse,
+            $relay,
+            $tcp,
+            $tcpHandler,
+            $webSocketHeartbeat,
+            $wsRelay,
+        ))->run();
     }
 }

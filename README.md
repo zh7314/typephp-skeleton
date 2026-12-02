@@ -1092,7 +1092,7 @@ static 11.9k → 22.2k；4 副本内存 77 MB，`docker stop` 0.4s / exit 0。
 限流/计数/`InProcessStore` 会变成每副本一份配额，需要全局语义的放 Redis。
 原理、坑与运维口径见 [`docs/Swoole多核与进程模型.md`](docs/Swoole多核与进程模型.md) §十。
 
-## WebSocket（D1/D2）
+## WebSocket（D1/D2，含心跳/跨副本）
 
 与 HTTP 共用 8080 端口，路径 `/ws`，可选 `?uid=` 直接绑到连接注册表：
 
@@ -1107,7 +1107,16 @@ docker run --rm --network typephp-skeleton_default -v "${PWD}:/app" -w /app \
   断连自动摘索引，`closeAll()` 供停机统一关长连接；
 - **收帧必须用 `recv()` 循环**：`Swoole\Http\Response` 没有 `on()`，`$response->on('message', ...)` 会直接报
   `Call to undefined method`（AOT 下表现为握手成功但收不到帧）；每条 WS 连接占一个协程；
-- 已知边界：注册表是进程内的，多副本下广播只覆盖本副本，跨副本要接 Redis。
+- **心跳**：`recv()` 以 `server.websocket_heartbeat_seconds`（默认 15s，`Config\Server::WEBSOCKET_HEARTBEAT_SECONDS`）为超时，
+  空闲满一个间隔就 `ping()`，失败即断；计时逻辑在 `Server\Heartbeat`，与 SSE 的心跳同一套语义；
+- **跨副本**：`RegistryHolder::sendToUid($uid, $msg)` / `broadcastAll($msg)` 先投本副本、再发 Redis pub/sub
+  （`ws:relay`，`server.websocket_relay_*` 控制），各副本跳过自己发的、转发给本地连接；
+  Redis 不可用时降级为只投本副本（返回 `relayed:false`）。手工验收：
+
+```bash
+curl "http://localhost:8080/api/test/ws/push?uid=42&msg=hello"
+# → {"probe":"ws","pid":10,"target":{"type":"uid","value":"42"},"sent":1,"relayed":true,"connections":3}
+```
 
 ## 定时任务（D4）
 
@@ -1199,7 +1208,7 @@ docker run --rm --network typephp-skeleton_default -v "${PWD}:/app" -w /app \
 - [x] C5 event 包（类型化事件、类监听器、停止传播；`/api/test/event`）
 - [x] C6 rate-limiter 包（固定窗口、进程内 + Redis、429 语义；`/api/test/ratelimit`）
 - [x] C7 captcha 包（纯 PHP SVG 位图字形 / 算术题、一次性校验走 Cache 契约；`/api/test/captcha`）
-- [x] E3 双库矩阵（mysql57 走 `profiles: matrix`，5.7.44 与 8.0 各 509 用例 / 2,407 断言全绿；`TYPEPHP_SKELETON_DATABASE_DEFAULT_SERVER=2` 切库）
+- [x] E3 双库矩阵（mysql57 走 `profiles: matrix`，5.7.44 与 8.0 各 519 用例 / 2,471 断言全绿；`TYPEPHP_SKELETON_DATABASE_DEFAULT_SERVER=2` 切库）
 - [x] E2 后半：包依赖方向检查（`scripts/check-deps.ps1`：声明 ⊆ docs 3.3 允许表、src 使用 ⊆ 声明；
       已补齐 database/log/orm/server 四包的欠声明并登记 config/redis 例外）；E4 验收包仍待办
 - [x] E1 六道门禁（`scripts/gate.ps1` 一条命令 + CI：static / phpunit 双库矩阵 / self-hosted AOT）
@@ -1209,6 +1218,8 @@ docker run --rm --network typephp-skeleton_default -v "${PWD}:/app" -w /app \
 - [x] D4 定时任务（`TimerService`：tick/after/取消/异常隔离/不补跑积压；`/api/test/timer` 实测 ticks≈uptime）
 - [x] D5 SSE（`/events` 分流 + 每连接队列收敛写 + 心跳 + 停机 `closeAll()`；双客户端收推送、`docker stop` 444ms 实测）
 - [x] D5.1 SSE 跨副本中继（Redis pub/sub，origin 去重；4 副本 8 客户端一次推送 8/8 收到）
+- [x] D2/D5.2 WS 心跳统一 + 跨副本中继（`Heartbeat` 统一 SSE/WS「空闲满间隔发心跳」语义，WS 心跳秒数改配置；
+      `WsRelay` + `RegistryHolder::sendToUid/broadcastAll` 走 Redis 中继、origin 去重；`/api/test/ws/push` 验收端点）
 - [x] D3 原生 TCP（`line` / `length_prefix` 拆帧 + `FrameDecoder` 半包/粘包/超限单测 + 多副本 REUSEPORT；9502 实测 ping/echo）
 - [ ] E4 验收包
 - [x] G3 AOT 编译（161 文件）+ G6 镜像重建与端点冒烟（2026-12-02，`/api/test/cache`、`/api/test/redis` 全绿，`RestartCount` 0）

@@ -108,6 +108,16 @@ final class Kernel
 
         $listen = \TypePhpSkeleton\Server\ListenConfig::fromConfig();
 
+        // E 剩余项：WS 跨副本中继。与 SSE 同样的 origin 约定（容器名:pid），
+        // 保证「自己发的中继消息不会被自己再投一遍」在多副本下成立。
+        $wsRelay = null;
+        if ($wsPath !== '' && (bool) \TypePhpSkeleton\Config\Repository::get('server.websocket_relay_enabled', true)) {
+            $wsRelay = new \TypePhpSkeleton\Server\Relay\WsRelay(
+                (string) \TypePhpSkeleton\Config\Repository::get('server.websocket_relay_channel', 'ws:relay'),
+                gethostname() . ':' . getmypid(),
+            );
+        }
+
         \TypePhpSkeleton\Server\ServerManager::run(
             RouterHandler::make(),
             $listen,
@@ -119,6 +129,8 @@ final class Kernel
             $relay,
             \TypePhpSkeleton\Server\Tcp\TcpConfig::fromConfig($listen->reusePort),
             new \App\Tcp\EchoHandler(),
+            (float) \TypePhpSkeleton\Config\Repository::get('server.websocket_heartbeat_seconds', 15.0),
+            $wsRelay,
         );
     }
 
