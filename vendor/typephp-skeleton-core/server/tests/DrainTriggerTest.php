@@ -36,7 +36,7 @@ final class DrainTriggerTest extends TestCase
         self::assertFalse($trigger->isFired());
     }
 
-    public function testFiresOnceAndRemovesFlag(): void
+    public function testFiresOnceAndKeepsFlagForSiblings(): void
     {
         $trigger = new DrainTrigger($this->flag);
         file_put_contents($this->flag, '1');
@@ -48,12 +48,17 @@ final class DrainTriggerTest extends TestCase
         self::assertTrue($trigger->poll($cb));
         self::assertTrue($trigger->isFired());
         self::assertSame(1, $called);
-        self::assertFileDoesNotExist($this->flag);
+        // 标记文件必须留着：同机其他副本还要靠它醒来（多副本停机）
+        self::assertFileExists($this->flag);
 
-        // 再写一次也不会触发（已 fired）
-        file_put_contents($this->flag, '1');
+        // 同一进程不会重复触发
         self::assertFalse($trigger->poll($cb));
         self::assertSame(1, $called);
+
+        // 兄弟副本（独立实例）仍能读到同一个 flag
+        $sibling = new DrainTrigger($this->flag);
+        self::assertTrue($sibling->poll(static function (): void {
+        }));
     }
 
     public function testEmptyPathIsNoop(): void

@@ -3,6 +3,9 @@
 > 起因：C 阶段压测发现三个接口的服务端核占用恒定在 1.1 核，16 核宿主有 15 核闲置。
 > 本文回答「Swoole 能不能跑满多核、怎么跑、代价是什么」，是后续扩容改动的决策依据。
 > 实测数据见 [`测试与压测手册.md`](./测试与压测手册.md) §4.5 与 `.doubao/perf/REPORT.md`。
+>
+> **现状（2026-12-02）**：已按「多副本 + `SO_REUSEPORT`」落地并实测，见 §十；
+> §三 的 `Swoole\Http\Server` + `worker_num` 仍是后续更彻底的方案，尚未动。
 
 ## 一、结论先行
 
@@ -149,3 +152,92 @@ docker exec typephp-skeleton-app sh -c 'for p in /proc/[0-9]*; do \
 3. 把限流/会话/缓存里依赖「进程内状态」的实现逐个过一遍（`InProcessStore` 首当其冲）；
 4. 压测端挪到另一台机器，否则 16 核里有一部分被客户端吃掉，曲线会失真；
 5. 决策点：8 worker 后 admin 若被 MySQL 卡住，再评估读写分离或连接池扩容，不要盲目加 worker。
+
+## 十、已落地：多副本 + `SO_REUSEPORT`（2026-12-02）
+
+### 10.1 为什么先走这条路
+
+AOT 二进制里 fork 的代价太大：`Swoole\Process::signal()` 返回 true 但回调永不执行，
+`pcntl` 只静态编在 builder 的 PHP 里、dist 没有 `pcntl.so`。也就是说「在二进制里 fork 出 worker
+并靠信号管理」这条路要先解决运行时缺能力的问题。
+
+多副本方案把进程管理交给容器 entrypoint（shell 的信号是可靠的），每个副本是一个完整的
+「一进程一事件循环」，由内核用 `SO_REUSEPORT` 按连接分流。代码改动小、当天可验证扩容比，
+且不依赖 AOT 的 fork 行为。
+
+```php
+// 已生效：reuse_port 是 Coroutine\Http\Server 构造第 4 参（Swoole 6.3.1-dev 反射确认）
+$server = new \Swoole\Coroutine\Http\Server($host, $port, false, $config->reusePort);
+```
+
+### 10.2 实现面
+
+| 位置 | 改动 |
+|---|---|
+| `config/Server.php` | 新增 `REUSE_PORT`（默认 false），`WORKER_COUNT` 降级为「给 entrypoint 的参考值」，不再假装是 Swoole worker 数 |
+| `server/src/ListenConfig.php` | 新增 `reusePort`，`fromConfig()` 读 `server.reuse_port` |
+| `server/src/HttpServer.php` | 把 `reuse_port` 传给构造器；启动日志打 `pid` 与 `reuse_port: on/off` |
+| `docker/entrypoint.sh` | 读 `TYPEPHP_SERVER_WORKERS`，>1 时自动导出 `TYPEPHP_SKELETON_SERVER_REUSE_PORT=1`，循环拉起 N 个 `./start.sh &`，trap 后 touch 标记文件并 wait 全部 pid |
+| `docker-compose.yml` | app 服务加 `TYPEPHP_SERVER_WORKERS=${TYPEPHP_SERVER_WORKERS:-1}` |
+
+两个变量别混：
+
+- `TYPEPHP_SERVER_WORKERS`：**shell 层**，副本数，默认 1。
+- `TYPEPHP_SKELETON_SERVER_REUSE_PORT`：**PHP 层**，`server.reuse_port` 的 env 映射，entrypoint 在多副本时自动设。
+
+### 10.3 一个必须记住的坑：停机标记文件不能删
+
+`DrainTrigger::poll()` 原来在触发后 `@unlink($flag)`。单进程下没问题，4 副本下第一个醒来的进程
+删掉文件，其余 3 个永远看不到信号——首次实测 `docker stop` 卡满 15s 被 SIGKILL（exit 137），
+日志里只有 1 条 `shutdown: drained`。
+
+修法：worker 只置 `fired`、不删文件；清理归 entrypoint（它启动时 `rm -f`）。
+单测从 `testFiresOnceAndRemovesFlag` 改为 `testFiresOnceAndKeepsFlagForSiblings`，
+显式断言「兄弟副本仍能读到同一个 flag」。
+
+修完实测：`docker stop` **0.4s**、exit 0、4 条 `draining/drained`；
+带负载停机同样 0.37s 退出（在途请求排空，连接被拒的计数属预期）。
+
+### 10.4 实测：1 副本 vs 4 副本
+
+环境：同一台 16 核机器，app 与压测端同机（`loadgen.php` 跑在独立容器），10s + 2s 预热，
+核占用取 app 容器 cgroup `usage_usec` 差分。
+
+| 接口 | 并发 | 1 副本 QPS | 4 副本 QPS | 倍数 | 4 副本核占用 |
+|---|---|---|---|---|---|
+| `/api/test/random` | 100 | 36,450 | 96,338 | 2.64× | 3.18 |
+| `/api/test/random` | 200 | 36,047 | 108,632 | 3.01× | 3.11 |
+| `/api/test/random` | 300 | — | 96,674 | 回落 | — |
+| `/api/test/admin` | 100 | 13,254 | 18,058 | 1.36× | 3.20 |
+| `/api/test/static` | 100 | 11,885 | 22,169 | 1.87× | 4.76 |
+
+内存：4 副本整容器 `memory.current` ≈ **77 MB**（约 19 MB/副本），可忽略。
+
+怎么读这张表：
+
+- **random 是真扩容**：3 核用满换来 3 倍吞吐；但单副本效率从 36k 掉到 ~27k，
+  因为压测端也在抢同一批核，且 `SO_REUSEPORT` 按连接哈希会让副本间略不均。
+  c=300 回落到 96k，说明瓶颈已经不在 app（客户端先饱和）。
+- **admin 只涨 1.36×**：MySQL 单实例 + 4 份连接池互相争抢，瓶颈按预期迁到 DB。
+  再多副本也不会线性涨，先看慢查询和 `max_connections`。
+- **static 1.87× 但核占用 4.76**：文件 IO/压缩协商让每副本吃的核更多，效率不如纯计算。
+
+### 10.5 上线口径与注意事项
+
+```bash
+# 4 副本起服务
+TYPEPHP_SERVER_WORKERS=4 docker compose up -d app
+
+# 验证：4 个二进制进程 + 日志里的 reuse_port
+docker exec typephp-skeleton-app ps -ef | grep typephp-skeleton.bin
+docker logs typephp-skeleton-app | grep 'reuse_port'
+```
+
+- 默认仍是 **1**，保持向后兼容；按核数调，建议 ≤ 容器可用核数（本项目 `nproc`=16）。
+- **连接数要重算**：每副本独立连接池，4 副本 × `pool_max` 32 = 128，MySQL 默认
+  `max_connections` 151 已经偏紧；再往上加副本必须同步调 DB 或调小池子。
+- **进程内状态按副本翻倍**：限流、计数、`InProcessStore` 会变成 N 份独立配额；
+  需要全局语义的一律外置到 Redis。
+- **keep-alive 会粘副本**：这是连接级哈希的固有行为，不是 bug；用短连接压测才会看到均匀分布。
+- entrypoint 目前**不做副本崩溃自动重启**（崩溃应先暴露）；需要自愈时交给 Docker/K8s 的 restart policy。
+

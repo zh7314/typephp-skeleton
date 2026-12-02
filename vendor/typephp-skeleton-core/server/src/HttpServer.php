@@ -37,7 +37,12 @@ final class HttpServer
 
     private function serve(): void
     {
-        $server = new \Swoole\Coroutine\Http\Server($this->config->host, $this->config->port, false);
+        $server = new \Swoole\Coroutine\Http\Server(
+            $this->config->host,
+            $this->config->port,
+            false,
+            $this->config->reusePort,
+        );
         $server->set($this->config->toServerSettings());
 
         $inflight = new InFlight();
@@ -54,7 +59,9 @@ final class HttpServer
         echo 'serve: drain trigger armed (flag: ' . $this->config->drainFlagFile . ', poll: 50ms)' . "\n";
 
         echo 'serve: listening on ' . $this->config->address()
-            . ' (Swoole 协程 HTTP, max_coroutine: ' . $this->config->maxCoroutine
+            . ' (Swoole 协程 HTTP, pid: ' . getmypid()
+            . ', reuse_port: ' . ($this->config->reusePort ? 'on' : 'off')
+            . ', max_coroutine: ' . $this->config->maxCoroutine
             . ', max_conn: ' . $this->config->maxConn
             . ', graceful_timeout: ' . $this->config->gracefulTimeout . "s)\n";
 

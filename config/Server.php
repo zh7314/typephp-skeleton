@@ -11,7 +11,21 @@ final class Server
 {
     public const LISTEN_HOST = '0.0.0.0';
     public const LISTEN_PORT = 8080;
+
+    /**
+     * 兼容旧配置的 worker 数（真正的多进程由 entrypoint 启动 N 个副本实现，见 docker/entrypoint.sh）。
+     *
+     * 为什么不在二进制里 fork：AOT 下 `Swoole\Process::signal` 回调不触发、dist 里也没有 pcntl，
+     * 进程管理放到 shell 更可靠；每个副本各自 `Co\run` + `SO_REUSEPORT`，内核按连接分流。
+     */
     public const WORKER_COUNT = 4;
+
+    /**
+     * 是否用 SO_REUSEPORT 监听（多副本必需）。
+     *
+     * 单副本时开着也无害；entrypoint 在 `TYPEPHP_SERVER_WORKERS>1` 时会自动打开。
+     */
+    public const REUSE_PORT = false;
 
     /** 静态资源目录（相对运行根；dist 便携包由启动器 cd 到包目录后即 ./public） */
     public const PUBLIC_PATH = 'public';

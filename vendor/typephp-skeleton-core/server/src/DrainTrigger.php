@@ -60,7 +60,9 @@ final class DrainTrigger
             return false;
         }
         $this->fired = true;
-        @unlink($this->flagFile);
+        // ⚠️ 不能删标记文件：多副本时所有进程共用同一个 flag，
+        // 先醒来的副本删掉它，其余副本就永远看不到停机信号（实测 4 副本只有 1 个退出，靠 SIGKILL 兜底）。
+        // 清理交给 entrypoint：它在启动时会 rm -f。
         $onDrain();
         return true;
     }

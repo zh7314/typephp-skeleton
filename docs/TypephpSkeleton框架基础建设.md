@@ -1,5 +1,6 @@
 # TypephpSkeleton 框架基础建设文档
 
+> 版本：3.2（2026-12-02）。3.2 修订：①多副本扩容落地（entrypoint 拉起 N 副本 + `SO_REUSEPORT`），`TYPEPHP_SERVER_WORKERS` 默认 1，见 §10.31；②修 `DrainTrigger` 删标记文件导致多副本只有 1 个退出的缺陷（单测改为断言 flag 保留给兄弟副本）；③实测 1 vs 4 副本：random 2.6–3.0×、admin 1.36×、static 1.87×，`docker stop` 0.4s / exit 0；④7 道门禁 469 用例 × 双库全绿。
 > 版本：3.1（2026-12-02）。3.1 修订：①E1 六道门禁脚本化（`scripts/gate.ps1`，`-DualDb` 双库）与 CI（`.github/workflows/ci.yml`：static / test 矩阵 / self-hosted AOT）落地，见 §10.30；②§10.1 补 E1 记录；③本地一次跑通 7 道门禁：468 用例 × 双库、AOT 155 文件、4 端点 200、`RestartCount=0`。
 > 版本：3.0（2026-12-02）。3.0 修订：①**移除「复刻 phpMyAdmin 全功能」目标**，定位改为 TypePHP + Swoole 的 AOT 通用框架骨架（webman 对齐），原任务清单归档；②E3 双库矩阵落地：mysql57 走 `profiles: matrix`、共用初始化 SQL，5.7.44 与 8.0 各 468 用例 / 2,082 断言全绿，见 §10.29；③修两个把「常量值」当「生效值」的测试断言，并定下对应纪律。
 > 版本：2.9（2026-12-02）。2.9 修订：①C7 `captcha` 包（纯 PHP SVG 位图字形、算术验证码、一次性校验、状态经 `Contracts\CacheInterface`）落地，见 §10.28；②§10.1 补 C7 完成记录；③全仓 468 用例 / 2011 断言、自检 20 checks、AOT 155 文件，`/api/test/captcha` 生成→校验→重放 200/200/422 实测通过；④C 阶段组件包全部收口（18 个）。
@@ -1574,6 +1575,40 @@ AOT/镜像依赖私有 builder 镜像，托管 runner 拉不到，所以放 self
 
 **验收**：本地 `pwsh -NoProfile -File scripts/gate.ps1 -DualDb` 一次跑通 **7 道门禁**（双库各一次单测），
 总耗时约 55s（不含冷启动拉镜像）；AOT 155 文件、4 端点 200、`RestartCount=0`。
+
+---
+
+### 10.31 多副本扩容：SO_REUSEPORT（已完成）
+
+从「单进程单核」推进到「可配置多副本」，是 C 阶段压测结论（1.1 核、16 核闲置）的直接回应。
+方案取「entrypoint 拉起 N 个二进制副本 + `SO_REUSEPORT`」，不在 AOT 二进制里 fork——
+`Swoole\Process::signal()` 在 AOT 下回调不执行、dist 无 `pcntl.so`，进程管理交给 shell 最稳。
+
+| 改动 | 内容 |
+|---|---|
+| `config/Server.php` | 新增 `REUSE_PORT=false`；`WORKER_COUNT` 注释改为「给 entrypoint 的参考值」 |
+| `ListenConfig` / `Registry` | 新增 `reusePort`，键 `server.reuse_port` → env `TYPEPHP_SKELETON_SERVER_REUSE_PORT` |
+| `HttpServer` | `reuse_port` 传入 `Coroutine\Http\Server` 第 4 参；启动日志打 `pid` 与 `reuse_port` |
+| `docker/entrypoint.sh` | 读 `TYPEPHP_SERVER_WORKERS`（默认 1），>1 自动开 reuse_port，循环拉起 N 副本，trap 后 touch flag 并 wait 全部 pid |
+| `docker-compose.yml` | `TYPEPHP_SERVER_WORKERS=${TYPEPHP_SERVER_WORKERS:-1}` |
+
+**踩到的坑（写进纪律）**：`DrainTrigger::poll()` 触发后 `@unlink($flag)`，单进程无碍，
+4 副本时第一个进程删文件、其余永远收不到信号，`docker stop` 卡满 15s 被 SIGKILL（exit 137），
+日志只有 1 条 `drained`。改为「worker 只置 fired、不删文件，清理归 entrypoint」，单测同步改成
+`testFiresOnceAndKeepsFlagForSiblings`。修后 `docker stop` 0.4s、exit 0、4 条 `draining/drained`。
+
+**实测（同机 16 核，app 与压测端同容器网络，10s + 2s 预热，cgroup 差分）**：
+
+| 接口 | 并发 | 1 副本 | 4 副本 | 倍数 |
+|---|---|---|---|---|
+| random | 100 | 36,450 | 96,338 | 2.64× |
+| random | 200 | 36,047 | 108,632 | 3.01× |
+| admin | 100 | 13,254 | 18,058 | 1.36× |
+| static | 100 | 11,885 | 22,169 | 1.87× |
+
+random 是线性扩容（3 核换 3 倍），admin 被单实例 MySQL 卡住（4×32=128 连接 vs `max_connections` 151 已偏紧），
+static 每副本吃核更多、效率低于纯计算。4 副本整容器内存仅 77 MB。细节与运维口径见
+[`Swoole多核与进程模型.md`](./Swoole多核与进程模型.md) §十。
 
 ---
 

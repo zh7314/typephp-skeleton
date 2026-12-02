@@ -34,6 +34,7 @@ final class Registry
             'server.listen_host' => static fn (): string => \Config\Server::LISTEN_HOST,
             'server.listen_port' => static fn (): int => \Config\Server::LISTEN_PORT,
             'server.worker_count' => static fn (): int => \Config\Server::WORKER_COUNT,
+            'server.reuse_port' => static fn (): bool => \Config\Server::REUSE_PORT,
             'server.public_path' => static fn (): string => \Config\Server::PUBLIC_PATH,
             'server.runtime_path' => static fn (): string => \Config\Server::RUNTIME_PATH,
             'server.http_compression' => static fn (): bool => \Config\Server::HTTP_COMPRESSION,

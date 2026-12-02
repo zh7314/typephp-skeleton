@@ -22,6 +22,7 @@ final class ListenConfig
         public readonly int $maxCoroutine,
         public readonly int $gracefulTimeout,
         public readonly string $drainFlagFile = '',
+        public readonly bool $reusePort = false,
     ) {
     }
 
@@ -37,6 +38,7 @@ final class ListenConfig
             maxCoroutine: (int) Repository::get('server.max_coroutine', 200000),
             gracefulTimeout: (int) Repository::get('server.graceful_timeout', 10),
             drainFlagFile: $flag !== false && $flag !== '' ? $flag : (string) Repository::get('server.drain_flag_file', 'runtime/drain.flag'),
+            reusePort: (bool) Repository::get('server.reuse_port', false),
         );
     }
 

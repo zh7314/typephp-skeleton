@@ -55,6 +55,9 @@ services:
       # 想把本地 .env 整体注入，把下面两行换成： env_file: [.env]
       - TYPEPHP_SKELETON_APP_DEBUG=0
       - TYPEPHP_SKELETON_DATABASE_DEFAULT_SERVER=1
+      # 容器内服务副本数（entrypoint 拉起 N 个一进程一事件循环的副本，靠 SO_REUSEPORT 分流）。
+      # 1 = 原来的单进程行为；压测/生产按核数调，建议 ≤ 容器可用核数。
+      - TYPEPHP_SERVER_WORKERS=${TYPEPHP_SERVER_WORKERS:-1}
     depends_on:
       - mysql80
     restart: unless-stopped

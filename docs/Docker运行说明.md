@@ -69,6 +69,28 @@ docker exec -it typephp-skeleton-mysql80 mysql -uroot -proot typephp_test   # �
 docker compose run --rm builder-glibc
 ```
 
+### 2.4.1 多副本启动（SO_REUSEPORT）
+
+默认 `TYPEPHP_SERVER_WORKERS=1`（单进程单事件循环）。按核数起副本：
+
+```bash
+# 4 副本（entrypoint 会自动开 server.reuse_port）
+TYPEPHP_SERVER_WORKERS=4 docker compose up -d app
+
+# 验证副本数与分流开关
+docker exec typephp-skeleton-app ps -ef | grep '[t]ypephp-skeleton.bin'   # 应有 4 行
+docker logs typephp-skeleton-app | grep 'reuse_port'                     # reuse_port: on
+docker exec typephp-skeleton-app nproc                                   # 容器可用核数
+
+# 停机：entrypoint 落 runtime/drain.flag，各副本排空在途后退出
+docker stop typephp-skeleton-app
+```
+
+要点：每个副本是独立进程、独立连接池（N × `pool_max` 要小于 MySQL `max_connections`）；
+限流/计数器等进程内状态会变成每副本一份，需要全局口径的放 Redis；
+`SO_REUSEPORT` 按连接哈希，keep-alive 下连接会粘在某个副本。详见
+[`Swoole多核与进程模型.md`](./Swoole多核与进程模型.md) §十。
+
 ### 2.5 数据库重置
 
 ```bash

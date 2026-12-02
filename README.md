@@ -1071,6 +1071,23 @@ captcha/random/admin/static 全 200、`RestartCount=0`）。
 CI 见 `.github/workflows/ci.yml`：托管 runner 跑 static 与单测矩阵（mysql 8.0 / 5.7 + redis），
 AOT 与镜像冒烟依赖私有 builder 镜像，放在 self-hosted runner 上 `workflow_dispatch` 手动触发。
 
+## 多副本扩容（SO_REUSEPORT）
+
+服务默认单进程单事件循环。要吃到多核，按副本数启动（entrypoint 拉起 N 个二进制，内核按连接分流）：
+
+```bash
+TYPEPHP_SERVER_WORKERS=4 docker compose up -d app
+docker exec typephp-skeleton-app ps -ef | grep typephp-skeleton.bin   # 4 个进程
+docker logs typephp-skeleton-app | grep reuse_port                    # pid=... reuse_port: on
+```
+
+实测（16 核同机，10s + 2s 预热）：random 36.4k → 96–108k（2.6–3.0×）、admin 13.3k → 18.1k（MySQL 卡住）、
+static 11.9k → 22.2k；4 副本内存 77 MB，`docker stop` 0.4s / exit 0。
+
+注意两件事：每副本各有独立连接池（4 × 32 = 128，MySQL 默认 `max_connections` 151 已偏紧）；
+限流/计数/`InProcessStore` 会变成每副本一份配额，需要全局语义的放 Redis。
+原理、坑与运维口径见 [`docs/Swoole多核与进程模型.md`](docs/Swoole多核与进程模型.md) §十。
+
 ## 路线图（对应总体规划）
 
 - [x] 骨架：目录 / vendor/typephp-skeleton-core 组件化 / 配置类 / 路由 / Docker 双构建路径
@@ -1105,6 +1122,7 @@ AOT 与镜像冒烟依赖私有 builder 镜像，放在 self-hosted runner 上 `
 - [x] C7 captcha 包（纯 PHP SVG 位图字形 / 算术题、一次性校验走 Cache 契约；`/api/test/captcha`）
 - [x] E3 双库矩阵（mysql57 走 `profiles: matrix`，5.7.44 与 8.0 各 468 用例 / 2,082 断言全绿；`TYPEPHP_SKELETON_DATABASE_DEFAULT_SERVER=2` 切库）
 - [x] E1 六道门禁（`scripts/gate.ps1` 一条命令 + CI：static / phpunit 双库矩阵 / self-hosted AOT）
+- [x] E0 多副本扩容（`TYPEPHP_SERVER_WORKERS=N` + `SO_REUSEPORT`：random 2.6–3.0×、admin 1.36×、static 1.87×；`docker stop` 0.4s 优雅退出）
 - [ ] D1–D5 通讯基建（WebSocket / TCP / Timer / SSE）、E2/E4 工程化（CI 收尾、验收包）
 - [x] G3 AOT 编译（107 文件）+ G6 镜像重建与端点冒烟（2026-12-02，`/api/test/cache`、`/api/test/redis` 全绿，`RestartCount` 0）
 - [ ] T1 **TypePHP IDE Helper**（用户要求排到最后）：为框架类生成 `.phpstorm.meta.php` + 模型属性 docblock，
