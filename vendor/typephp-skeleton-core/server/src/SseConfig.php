@@ -14,6 +14,8 @@ final class SseConfig
         public readonly float $heartbeatSeconds = 15.0,
         public readonly int $queueSize = 64,
         public readonly string $channelPrefix = 'sse:',
+        public readonly bool $relayEnabled = false,
+        public readonly string $relayChannel = 'sse:relay',
     ) {
     }
 

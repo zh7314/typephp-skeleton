@@ -487,8 +487,8 @@ final class TestController
     /**
      * GET /api/test/sse/push?channel=room&msg=hello：D5 验收——往 SSE 频道推一条。
      *
-     * 只推**当前副本**的订阅者（注册表是进程内的）；多副本广播要靠 Redis 中继，见 D5.1。
-     * `sent` 是本次命中本副本的连接数，实际连到哪个副本看响应里的 pid。
+     * `sent` = 当前副本直接命中的连接数；`relayed` = 是否已发到 Redis 中继（D5.1，其它副本会各自转发）。
+     * 多副本下想看「所有人都收到」，看订阅端输出，别看 sent。
      */
     public function ssePush(Request $request): Response
     {
@@ -503,13 +503,15 @@ final class TestController
             return Response::json(['code' => 503, 'msg' => '连接注册表未初始化'], 503);
         }
 
-        $sent = $registry->sendToGroup(\Config\Sse::CHANNEL_PREFIX . $channel, $message);
+        // 本副本直投 + Redis 中继（启用时）：多副本下每个副本都会再投给它的本地订阅者
+        $result = \TypePhpSkeleton\Server\Connection\RegistryHolder::broadcast(\Config\Sse::CHANNEL_PREFIX . $channel, $message);
 
         return Response::json([
             'probe' => 'sse',
             'pid' => getmypid(),
             'channel' => $channel,
-            'sent' => $sent,
+            'sent' => $result['local'],
+            'relayed' => $result['relayed'],
         ]);
     }
 

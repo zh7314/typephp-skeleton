@@ -246,6 +246,19 @@ final class Redis
         return (int) self::command('sismember', [self::key($key), $member]) === 1;
     }
 
+    // ---------------------------------------------------------------- 发布订阅
+
+    /**
+     * 发布一条消息，返回收到该消息的订阅端数量。
+     *
+     * 频道名同样加键前缀（pub/sub 频道与键共用一个命名空间视角，隔离多项目更省心）；
+     * 订阅端必须用同一个前缀，见 `Server\Relay\SseRelay`。
+     */
+    public static function publish(string $channel, string $message): int
+    {
+        return (int) self::command('publish', [self::key($channel), $message]);
+    }
+
     // ---------------------------------------------------------------- 运维
 
     public static function ping(): bool

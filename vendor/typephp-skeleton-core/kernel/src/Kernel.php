@@ -84,14 +84,26 @@ final class Kernel
         }
 
         $sse = null;
+        $relay = null;
         $ssePath = (string) \TypePhpSkeleton\Config\Repository::get('sse.path', '/events');
         if ($ssePath !== '') {
+            $relayEnabled = (bool) \TypePhpSkeleton\Config\Repository::get('sse.relay_enabled', true);
             $sse = new \TypePhpSkeleton\Server\SseConfig(
                 $ssePath,
                 (float) \TypePhpSkeleton\Config\Repository::get('sse.heartbeat_seconds', 15.0),
                 (int) \TypePhpSkeleton\Config\Repository::get('sse.queue_size', 64),
                 (string) \TypePhpSkeleton\Config\Repository::get('sse.channel_prefix', 'sse:'),
+                $relayEnabled,
+                (string) \TypePhpSkeleton\Config\Repository::get('sse.relay_channel', 'sse:relay'),
             );
+
+            if ($relayEnabled) {
+                // origin 用「容器名:pid」：同一容器多副本 pid 不同，跨容器主机名不同
+                $relay = new \TypePhpSkeleton\Server\Relay\SseRelay(
+                    (string) \TypePhpSkeleton\Config\Repository::get('sse.relay_channel', 'sse:relay'),
+                    gethostname() . ':' . getmypid(),
+                );
+            }
         }
 
         \TypePhpSkeleton\Server\ServerManager::run(
@@ -102,6 +114,7 @@ final class Kernel
             $wsPath,
             $timers,
             $sse,
+            $relay,
         );
     }
 

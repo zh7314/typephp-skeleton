@@ -94,6 +94,7 @@ docker stop typephp-skeleton-app
 
 要点：每个副本是独立进程、独立连接池（N × `pool_max` 要小于 MySQL `max_connections`）；
 限流/计数器等进程内状态会变成每副本一份，需要全局口径的放 Redis；
+SSE 推送已通过 Redis 中继覆盖所有副本（`TYPEPHP_SKELETON_SSE_RELAY_ENABLED=0` 可关，退回单副本语义）；
 `SO_REUSEPORT` 按连接哈希，keep-alive 下连接会粘在某个副本。详见
 [`Swoole多核与进程模型.md`](./Swoole多核与进程模型.md) §十。
 
@@ -124,7 +125,7 @@ docker exec -i typephp-skeleton-mysql80 mysql -uroot -proot < docker/mysql80-ini
 | GET | `/api/test/static` | **测试 API**：返回静态文件 `public/test/demo.html`（经 `Response::file()`） |
 | WS | `/ws?uid=` | WebSocket（与 HTTP 同端口）：`ping`→`pong`、`whoami`、其它文本回 `echo:` |
 | GET | `/api/test/timer` | **测试 API**：定时任务观测（ticks / once_ran / boom_runs / uptime） |
-| GET | `/api/test/sse/push?channel=room&msg=hi` | **测试 API**：往 SSE 频道推一条，返回 `pid` / `sent`（本副本命中数） |
+| GET | `/api/test/sse/push?channel=room&msg=hi` | **测试 API**：往 SSE 频道推一条，返回 `pid` / `sent`（本副本命中）/ `relayed`（是否已发中继） |
 | SSE | `/events?channel=room&uid=` | SSE 事件流（与 HTTP 同端口，不进路由表）：先发 `: connected`，空闲按心跳 `: ping` |
 
 示例：

@@ -54,6 +54,8 @@ final class Registry
             'sse.heartbeat_seconds' => static fn (): float => \Config\Sse::HEARTBEAT_SECONDS,
             'sse.queue_size' => static fn (): int => \Config\Sse::QUEUE_SIZE,
             'sse.channel_prefix' => static fn (): string => \Config\Sse::CHANNEL_PREFIX,
+            'sse.relay_enabled' => static fn (): bool => \Config\Sse::RELAY_ENABLED,
+            'sse.relay_channel' => static fn (): string => \Config\Sse::RELAY_CHANNEL,
 
             // config/Database.php
             'database.servers' => static fn (): array => \Config\Database::SERVERS,

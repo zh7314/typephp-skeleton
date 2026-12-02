@@ -13,6 +13,7 @@ use TypePhpSkeleton\Server\Connection\ConnectionRegistry;
 use TypePhpSkeleton\Server\Connection\RegistryHolder;
 use TypePhpSkeleton\Server\Listener\SseListener;
 use TypePhpSkeleton\Server\Listener\WebSocketListener;
+use TypePhpSkeleton\Server\Relay\SseRelay;
 use TypePhpSkeleton\Server\Timer\TimerService;
 
 /**
@@ -38,6 +39,7 @@ final class HttpServer
         private readonly string $webSocketPath = '/ws',
         private readonly ?TimerService $timers = null,
         private readonly ?SseConfig $sseConfig = null,
+        private readonly ?SseRelay $relay = null,
     ) {
     }
 
@@ -67,7 +69,16 @@ final class HttpServer
 
         // 一个进程一份注册表：WS 与 SSE 共用，普通 HTTP 控制器通过 RegistryHolder 拿到它
         $this->registry = new ConnectionRegistry();
-        RegistryHolder::set($this->registry);
+        RegistryHolder::set($this->registry, $this->relay);
+
+        if ($this->relay !== null) {
+            $relay = $this->relay;
+            $registry = $this->registry;
+            \Swoole\Coroutine::create(static function () use ($relay, $registry): void {
+                $relay->listen($registry);
+            });
+            echo 'serve: sse relay on channel=' . $relay->channel() . ' origin=' . $relay->origin() . "\n";
+        }
 
         if ($this->webSocketHandler !== null) {
             $this->webSocket = new WebSocketListener($this->webSocketPath, $this->webSocketHandler, $this->registry);
@@ -166,6 +177,10 @@ final class HttpServer
         if ($this->timers !== null) {
             $this->timers->stop();
         }
+        // 再停中继订阅：不停的话它会一直占着 Redis 连接，且 shutdown 期间还会往关闭中的连接推
+        if ($this->relay !== null) {
+            $this->relay->stop();
+        }
         $drained = $inflight->waitUntilIdle(
             (float) $this->config->gracefulTimeout,
             static function (float $seconds): void {
@@ -176,7 +191,7 @@ final class HttpServer
         if ($this->registry !== null) {
             $closed = $this->registry->closeAll();
             if ($closed > 0) {
-                echo 'shutdown: websocket closed=' . $closed . "\n";
+                echo 'shutdown: long connections closed=' . $closed . "\n";
             }
         }
         $server->shutdown();

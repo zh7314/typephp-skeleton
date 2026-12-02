@@ -1,5 +1,6 @@
 # TypephpSkeleton 框架基础建设文档
 
+> 版本：3.6（2026-12-02）。3.6 修订：①D5.1 SSE 跨副本中继落地（Redis pub/sub + origin 去重 + 断线重连 + 停机静默退出），见 §10.35；②新增 `Redis\RedisSubscriber`（订阅端独占连接、增量 RESP 解析）与 `Redis::publish()`；③实测 4 副本 8 客户端一次推送 8/8 收到、推送响应 `sent=0/relayed=true` 也能穿透到别的副本；④`RegistryHolder::broadcast()` 统一「本副本直投 + 中继」，`/api/test/sse/push` 增加 `relayed` 字段。
 > 版本：3.5（2026-12-02）。3.5 修订：①D5 SSE 落地（`/events` 不经路由直接分流、每连接队列收敛写、心跳注释帧、停机 `closeAll()`），见 §10.34；②AOT 二进制实测双客户端收推送（`sent=2`）、无人频道 `sent=0`、心跳 2s、`docker stop` 444ms；③删除死配置 `Config\Server::WORKER_COUNT` 与 `server.worker_count`（副本数只由 shell 层 `TYPEPHP_SERVER_WORKERS[_MAX]` 决定）；④`gate.ps1 -DualDb` 自动拉起并等待 mysql57 healthy，不足时给可执行提示。
 > 版本：3.4（2026-12-02）。3.4 修订：①D4 `TimerService` 落地（tick/after/命名取消/异常隔离/慢任务不补跑积压），9 用例 34 断言；②AOT 二进制实测：`/api/test/timer` 的 ticks 随 uptime 增长、`once_ran=1`、`boom_runs` 增长且不影响 ticks；③`Config\Timer`（ENABLED / SWEEP_SECONDS）与 `timer.*` 注册表键；④持连接下 `docker stop` 0.37s / exit 0。
 > 版本：3.3（2026-12-02）。3.3 修订：①D1 `ConnectionRegistry`（connectionId / uid / group 三索引、断连自动摘除）落地，9 用例 131 断言；②D2 WebSocket 落地：同端口 `/ws` 升级 + 收帧循环 + 回声示例，AOT 二进制实测 upgrade/welcome/ping-pong/echo/close 全通过；③SP3 结论修正：`Swoole\Http\Response` 无 `on()`，WS 必须用阻塞 `recv()` 循环，每条连接占一个协程；④8 副本对照数据补入压测报告（random 回落、admin +27%）。
@@ -1759,6 +1760,39 @@ docker stop            → 444ms，日志 sse: close total=1 / total=0，exit 0
 
 **边界**：注册表是进程内的，多副本下推送只命中本副本（响应里 `pid` 是落点、`sent` 是命中数，可能为 0），
 跨副本广播要接 Redis 中继（D5.1，未做）；`send()` 是「尽力送达」，断线重连不补发，需要断点续传得带 `Last-Event-ID`。
+
+### 10.35 D5.1 SSE 跨副本中继（已完成）
+
+**问题**：注册表是进程内的，4 副本下推送只会命中「处理这次 HTTP 请求的那个副本」，
+连在别的副本上的客户端收不到（`sent` 常见 0）。
+
+| 部件 | 职责 |
+|---|---|
+| `Redis\RedisSubscriber` | 独占一条 `Swoole\Coroutine\Client` 做 `SUBSCRIBE`；`feed()` 只吃字节吐完整回复（半包/粘包可测），`loop()` 读超时继续、断线 1s 退避重连、`stop()` 后静默退出（ECANCELED 不算错误） |
+| `Redis::publish()` | 发布并返回接收端数量；频道名同样拼 `redis.key_prefix`，订阅端用同一个完整名 |
+| `Server\Relay\SseRelay` | `format/parse` JSON `{origin,group,message}`；`publish()` 失败只打日志不抛；`accept()` 跳过自己发的、其余 `sendToGroup()`；`listen()` 在协程里跑订阅循环 |
+| `RegistryHolder::broadcast()` | 业务唯一入口：先本副本直投，再发中继；返回 `{local, relayed}` |
+
+**为什么带 origin 而不靠「订阅端别收自己的」**：Redis pub/sub 无法按发布者过滤，
+所以消息里带 `host:pid`，订阅端收到自己的就丢——本副本已经直投过，否则会重复一条。
+
+**实测**（4 副本、8 个 `curl -N` 订阅 `room`，连接分布在 3 个副本上）：
+
+```
+sse: open ... pid=12/13/14            ← 8 条连接落在 3 个副本
+push → {"pid":14,"sent":2,"relayed":true}
+relay: delivered=4 (pid 13) / delivered=2 (pid 12)
+客户端命中：8 / 8                      ← 中继补齐另外 6 条
+单客户端在别的副本：{"sent":0,"relayed":true} → 客户端仍然收到
+docker stop：376ms，long connections closed=1，无 relay 报错
+```
+
+**配置**：`Config\Sse::RELAY_ENABLED`（默认 true）、`RELAY_CHANNEL='sse:relay'`；注册表键
+`sse.relay_enabled` / `sse.relay_channel`，可用 `TYPEPHP_SKELETON_SSE_RELAY_ENABLED=0` 关闭。
+
+**边界**：中继是「尽力送达」——订阅端断线重连的 1s 窗口内会丢消息，不补发；
+Redis 本身不做持久化（compose 里 `--save "" --appendonly no`），重启即丢，适合通知类不适合事件溯源；
+WS 还没接中继（`sendToGroup` 仍单副本），要接时复用 `RedisSubscriber` 即可。
 
 ---
 

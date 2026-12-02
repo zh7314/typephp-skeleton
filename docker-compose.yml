@@ -62,8 +62,11 @@ services:
       # SSE（D5）：/events 事件流；HEARTBEAT_SECONDS 是空闲时发 `: ping` 的间隔，设小便于观察。
       - TYPEPHP_SKELETON_SSE_PATH=${TYPEPHP_SKELETON_SSE_PATH:-/events}
       - TYPEPHP_SKELETON_SSE_HEARTBEAT_SECONDS=${TYPEPHP_SKELETON_SSE_HEARTBEAT_SECONDS:-15}
+      # 跨副本推送中继（Redis pub/sub）：0 = 只投本副本
+      - TYPEPHP_SKELETON_SSE_RELAY_ENABLED=${TYPEPHP_SKELETON_SSE_RELAY_ENABLED:-1}
     depends_on:
       - mysql80
+      - redis
     restart: unless-stopped
     # 优雅停机：entrypoint 捕获 SIGTERM → 落排水标记 → 服务端排空在途请求（上限 GRACEFUL_TIMEOUT=10s）
     stop_grace_period: 15s

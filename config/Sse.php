@@ -20,4 +20,13 @@ final class Sse
 
     /** 频道对应的注册表 group 前缀：`sse:<channel>` */
     public const CHANNEL_PREFIX = 'sse:';
+
+    /**
+     * 跨副本中继（D5.1）：开启后每条推送同时发到 Redis pub/sub，各副本订阅后转发给本地连接。
+     * Redis 不可用时自动降级为「只投本副本」，不影响主流程。
+     */
+    public const RELAY_ENABLED = true;
+
+    /** 中继频道名（会再拼 `Config\Redis::KEY_PREFIX`） */
+    public const RELAY_CHANNEL = 'sse:relay';
 }

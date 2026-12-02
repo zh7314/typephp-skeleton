@@ -1131,9 +1131,9 @@ $timers->after('bootstrap.warmup', 3.0, fn () => Cache::warm());
 curl -N "http://localhost:8080/events?channel=room&uid=alice"
 curl -N "http://localhost:8080/events?channel=room"
 
-# 往频道推一条：响应里的 sent 是「本副本」命中数，pid 说明落在哪个副本
+# 往频道推一条：sent 是「本副本」命中数，relayed 表示是否已发到 Redis 中继
 curl "http://localhost:8080/api/test/sse/push?channel=room&msg=hello"
-# → {"probe":"sse","pid":10,"channel":"room","sent":2}
+# → {"probe":"sse","pid":10,"channel":"room","sent":2,"relayed":true}
 ```
 
 - 每连接一个 `Coroutine\Channel`（`QUEUE_SIZE` 默认 64）做收敛写：`send()` 非阻塞入队（0.05s 超时，队列满/已关返 `false`），
@@ -1141,7 +1141,8 @@ curl "http://localhost:8080/api/test/sse/push?channel=room&msg=hello"
 - 空闲超过 `HEARTBEAT_SECONDS`（默认 15s）写一条 `: ping <time>` 注释帧，防中间层掐连接；
 - 消息里的换行压成空格（`data:` 只占一行）；断连/停机时 `closeAll()` 统一写关闭哨兵并 `$response->close()`；
 - **不进路由表**：`HttpServer::dispatch()` 在 WS 之后直接分流，长连接不计入 `InFlight`，否则优雅停机会等满 10s；
-- 已知边界同 WS：注册表是进程内的，多副本下推送只覆盖本副本（`sent` 可能为 0），跨副本广播要接 Redis（D5.1）。
+- **跨副本（D5.1）**：每条推送先投本副本、再发 Redis pub/sub（`sse:relay`），各副本订阅后转发给本地连接并跳过自己发的；
+  Redis 不可用时自动降级为「只投本副本」，推送接口返回 `relayed:false`。实测 4 副本 8 个客户端，一次推送 8/8 全收到。
 
 ## 路线图（对应总体规划）
 
@@ -1182,7 +1183,8 @@ curl "http://localhost:8080/api/test/sse/push?channel=room&msg=hello"
 - [x] D2 WebSocket（同端口 `/ws` 升级 + `recv()` 收帧循环 + 回声示例；AOT 实测 upgrade/ping/echo/close 全通）
 - [x] D4 定时任务（`TimerService`：tick/after/取消/异常隔离/不补跑积压；`/api/test/timer` 实测 ticks≈uptime）
 - [x] D5 SSE（`/events` 分流 + 每连接队列收敛写 + 心跳 + 停机 `closeAll()`；双客户端收推送、`docker stop` 444ms 实测）
-- [ ] D3 / D5.1 通讯基建（TCP 协议 / SSE 跨副本 Redis 中继）、E2/E4 工程化（CI 收尾、验收包）
+- [x] D5.1 SSE 跨副本中继（Redis pub/sub，origin 去重；4 副本 8 客户端一次推送 8/8 收到）
+- [ ] D3 原生 TCP（Line/LengthPrefix 协议 + 粘包/半包单测）、E2/E4 工程化（CI 收尾、验收包）
 - [x] G3 AOT 编译（161 文件）+ G6 镜像重建与端点冒烟（2026-12-02，`/api/test/cache`、`/api/test/redis` 全绿，`RestartCount` 0）
 - [ ] T1 **TypePHP IDE Helper**（用户要求排到最后）：为框架类生成 `.phpstorm.meta.php` + 模型属性 docblock，
       让 IDE 认识 `Config\*` 常量、`Model` 的动态列、`Response::json()` 返回类型；详见

@@ -63,7 +63,7 @@ final class SseListener
         $this->registry->bindGroup($this->group($channel), $connection->id());
 
         echo 'sse: open id=' . $connection->id() . ' channel=' . $channel
-            . ' total=' . $this->registry->count() . "\n";
+            . ' pid=' . getmypid() . ' total=' . $this->registry->count() . "\n";
 
         $heartbeat = $this->heartbeatSeconds;
         try {
