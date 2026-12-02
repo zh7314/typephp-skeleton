@@ -1,0 +1,157 @@
+# 提交前六道门禁（E1）：一条命令跑完，任一失败即非零退出。
+#
+# 用法：
+#   pwsh -NoProfile -File scripts/gate.ps1                # 单库（mysql80）+ 全量
+#   pwsh -NoProfile -File scripts/gate.ps1 -DualDb        # 追加 mysql57 矩阵
+#   pwsh -NoProfile -File scripts/gate.ps1 -SkipAot -SkipSmoke   # 只跑前四道（改文档/测试时用）
+#
+# 为什么门禁要脚本化：这套命令散在文档里时，最容易漏的是「AOT 编译」和「镜像重建后
+# 再看端点」——解释器下全绿、二进制里 500 的情况本项目已经踩过多次。脚本把顺序和判据固定下来。
+
+param(
+    [switch]$DualDb,
+    [switch]$SkipAot,
+    [switch]$SkipSmoke
+)
+
+$ErrorActionPreference = 'Stop'
+$root = Split-Path -Parent $PSScriptRoot
+Set-Location $root
+
+$phpImage = 'phpswoole/swoole:php8.4-alpine'
+$network = 'typephp-skeleton_default'
+$results = [System.Collections.Generic.List[object]]::new()
+
+function Add-Result {
+    param([string]$Name, [bool]$Ok, [string]$Detail)
+    $results.Add([pscustomobject]@{ Step = $Name; Ok = $Ok; Detail = $Detail })
+    if ($Ok) {
+        Write-Host ("  [PASS] {0}  {1}" -f $Name, $Detail) -ForegroundColor Green
+    } else {
+        Write-Host ("  [FAIL] {0}  {1}" -f $Name, $Detail) -ForegroundColor Red
+    }
+}
+
+function Invoke-Gate {
+    param([string]$Name, [scriptblock]$Body)
+    Write-Host ""
+    Write-Host ("==> {0}" -f $Name) -ForegroundColor Cyan
+    $sw = [System.Diagnostics.Stopwatch]::StartNew()
+    try {
+        $detail = & $Body
+        Add-Result $Name $true ("{0}s {1}" -f [math]::Round($sw.Elapsed.TotalSeconds, 1), $detail)
+    } catch {
+        Add-Result $Name $false ("{0}s {1}" -f [math]::Round($sw.Elapsed.TotalSeconds, 1), $_.Exception.Message)
+    }
+}
+
+function Assert-True {
+    param([bool]$Condition, [string]$Message)
+    if (-not $Condition) { throw $Message }
+}
+
+# 从命令输出里取最后一条匹配行，用于门禁汇总的 Detail 列
+function Get-MatchLine {
+    param([string]$Text, [string]$Pattern)
+    $line = ($Text -split "`n" | Where-Object { $_ -match $Pattern } | Select-Object -Last 1)
+    if ($null -eq $line) { return '' }
+    return $line.Trim()
+}
+
+# 1) composer 元数据
+Invoke-Gate 'composer validate' {
+    $out = composer validate --no-check-publish 2>&1 | Out-String
+    Assert-True ($LASTEXITCODE -eq 0 -and $out -match 'is valid') 'composer.json 校验失败'
+    'valid'
+}
+
+# 2) 代码风格
+Invoke-Gate 'php-cs-fixer' {
+    $out = php vendor/bin/php-cs-fixer fix --dry-run --diff 2>&1 | Out-String
+    Assert-True ($LASTEXITCODE -eq 0 -and $out -match 'Found 0 of') '存在风格差异，先跑 php vendor/bin/php-cs-fixer fix'
+    Get-MatchLine $out 'Found 0 of'
+}
+
+# 3) 自检（不依赖 PHPUnit / 数据库）
+Invoke-Gate 'self-check' {
+    $out = php tests/run.php 2>&1 | Out-String
+    Assert-True ($LASTEXITCODE -eq 0 -and $out -match '(\d+) checks, 0 failed') '自检存在失败项'
+    Get-MatchLine $out '\d+ checks, 0 failed'
+}
+
+# 4) 全量单测（容器内跑，才有 compose DNS 与 redis）
+$dbTargets = @(@{ Name = 'mysql80'; Server = 1 })
+if ($DualDb) { $dbTargets += @{ Name = 'mysql57'; Server = 2 } }
+
+foreach ($target in $dbTargets) {
+    $name = 'phpunit @ ' + $target.Name
+    $server = $target.Server
+    Invoke-Gate $name {
+        $dockerArgs = @(
+            'run', '--rm', '--network', $network,
+            '-v', "${root}:/app", '-w', '/app',
+            '-e', "TYPEPHP_SKELETON_TEST_REDIS_HOST=redis",
+            '-e', 'TYPEPHP_SKELETON_TEST_REDIS_PORT=6379',
+            '-e', "TYPEPHP_SKELETON_DATABASE_DEFAULT_SERVER=$server",
+            $phpImage, 'php', 'vendor/bin/phpunit'
+        )
+        $out = & docker @dockerArgs 2>&1 | Out-String
+        Assert-True ($LASTEXITCODE -eq 0 -and $out -match 'OK \(\d+ tests') '单测未全绿'
+        Get-MatchLine $out 'OK \(\d+ tests'
+    }
+}
+
+if (-not $SkipAot) {
+    # 5) AOT 编译
+    Invoke-Gate 'AOT compile' {
+        $out = docker compose run --rm builder-glibc 2>&1 | Out-String
+        Assert-True ($LASTEXITCODE -eq 0 -and $out -match 'Build successful') 'AOT 编译失败'
+        Get-MatchLine $out 'Successfully compiled'
+    }
+}
+
+if (-not $SkipSmoke) {
+    # 6) 镜像重建 + 端点冒烟
+    Invoke-Gate 'image + smoke' {
+        docker compose build app 2>&1 | Out-Null
+        Assert-True ($LASTEXITCODE -eq 0) '镜像构建失败'
+        docker compose up -d app 2>&1 | Out-Null
+        Assert-True ($LASTEXITCODE -eq 0) '容器启动失败'
+
+        $ready = $false
+        for ($i = 0; $i -lt 30; $i++) {
+            Start-Sleep 1
+            try {
+                $code = (curl.exe -s -o NUL -w '%{http_code}' 'http://127.0.0.1:8080/doctor')
+                if ($code -eq '200') { $ready = $true; break }
+            } catch { }
+        }
+        Assert-True $ready '/doctor 30s 内未就绪'
+
+        $aot = curl.exe -s 'http://127.0.0.1:8080/api/test/aot' | ConvertFrom-Json
+        Assert-True ($aot.data.summary.ok -eq $true -and $aot.data.summary.required_failed -eq 0) 'AOT 语言级门禁未通过'
+
+        foreach ($path in @('/api/test/captcha?debug=1', '/api/test/random', '/api/test/admin', '/api/test/static')) {
+            $code = (curl.exe -s -o NUL -w '%{http_code}' ("http://127.0.0.1:8080" + $path))
+            Assert-True ($code -eq '200') ("端点 " + $path + " 返回 " + $code)
+        }
+
+        $restarts = (docker inspect -f '{{.RestartCount}}' typephp-skeleton-app).Trim()
+        Assert-True ($restarts -eq '0') ("RestartCount=" + $restarts)
+
+        'aot ok, 4 endpoints 200, restarts 0'
+    }
+}
+
+Write-Host ""
+Write-Host "================ 门禁汇总 ================" -ForegroundColor Cyan
+$results | Format-Table -AutoSize Step, Ok, Detail | Out-String -Width 200 | Write-Host
+
+$failed = @($results | Where-Object { -not $_.Ok })
+if ($failed.Count -gt 0) {
+    Write-Host ("{0} 道门禁失败" -f $failed.Count) -ForegroundColor Red
+    exit 1
+}
+
+Write-Host ("{0} 道门禁全部通过" -f $results.Count) -ForegroundColor Green
+exit 0

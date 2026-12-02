@@ -1,0 +1,118 @@
+name: CI
+
+# 六道门禁里，前三道（composer / 风格 / 自检）与第四道（单测 × 双库）在 GitHub 托管 runner 跑；
+# 第五、六道（AOT 编译 + 镜像冒烟）依赖私有编译引擎镜像与 Docker，放在 self-hosted 上手动触发。
+# 本地等价命令：pwsh -NoProfile -File scripts/gate.ps1 -DualDb
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  static:
+    name: static (composer / cs / self-check)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: shivammathur/setup-php@v2
+        with:
+          php-version: '8.4'
+          coverage: none
+
+      - name: composer validate
+        run: composer validate --no-check-publish
+
+      - name: php-cs-fixer
+        run: php vendor/bin/php-cs-fixer fix --dry-run --diff
+
+      - name: self-check
+        run: php tests/run.php
+
+  test:
+    name: phpunit (mysql ${{ matrix.mysql }})
+    runs-on: ubuntu-latest
+    container: phpswoole/swoole:php8.4-alpine
+    strategy:
+      fail-fast: false
+      matrix:
+        mysql: ['8.0', '5.7']
+    services:
+      mysql:
+        image: mysql:${{ matrix.mysql }}
+        env:
+          MYSQL_ROOT_PASSWORD: root
+        ports:
+          - 3306:3306
+        volumes:
+          - ${{ github.workspace }}/docker/mysql80-init:/docker-entrypoint-initdb.d:ro
+        options: >-
+          --health-cmd="mysqladmin ping -h 127.0.0.1 -uroot -proot"
+          --health-interval=5s
+          --health-timeout=3s
+          --health-retries=40
+      redis:
+        image: redis:7-alpine
+        options: >-
+          --health-cmd="redis-cli ping"
+          --health-interval=5s
+          --health-timeout=3s
+          --health-retries=20
+    env:
+      TYPEPHP_DB_HOST: mysql
+      TYPEPHP_DB_PORT: '3306'
+      TYPEPHP_SKELETON_TEST_REDIS_HOST: redis
+      TYPEPHP_SKELETON_TEST_REDIS_PORT: '6379'
+    steps:
+      - uses: actions/checkout@v4
+
+      # 初始化 SQL 是异步跑完的（healthy 只代表 ping 通），先等库表齐再跑用例
+      - name: wait for schema
+        run: |
+          for i in $(seq 1 60); do
+            if php -r '$p=new PDO("mysql:host=".getenv("TYPEPHP_DB_HOST").";port=3306","root","root");
+              $n=(int)$p->query("SELECT COUNT(*) FROM information_schema.tables WHERE table_schema IN (\"typephp_test\",\"typephp_cms\")")->fetchColumn();
+              exit($n >= 20 ? 0 : 1);'; then
+              echo "schema ready ($i)"; exit 0
+            fi
+            sleep 3
+          done
+          echo "schema not ready in 180s" >&2; exit 1
+
+      - name: phpunit
+        run: php vendor/bin/phpunit
+
+  aot:
+    name: aot + image smoke (self-hosted, manual)
+    if: github.event_name == 'workflow_dispatch'
+    runs-on: [self-hosted, linux, x64]
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: build builder image
+        run: docker build -t typephp-skeleton/builder:0.1.0 docker/builder/
+
+      - name: aot compile
+        run: docker compose run --rm builder-glibc
+
+      - name: image + smoke
+        run: |
+          docker compose build app
+          docker compose up -d app
+          for i in $(seq 1 30); do
+            code=$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:8080/doctor || true)
+            [ "$code" = "200" ] && break
+            sleep 1
+          done
+          test "$code" = "200"
+          curl -s http://127.0.0.1:8080/api/test/aot | grep -q '"required_failed":0'
+          for p in /api/test/captcha?debug=1 /api/test/random /api/test/admin /api/test/static; do
+            test "$(curl -s -o /dev/null -w '%{http_code}' "http://127.0.0.1:8080$p")" = "200"
+          done
+          test "$(docker inspect -f '{{.RestartCount}}' typephp-skeleton-app)" = "0"
+          echo "aot + smoke ok"

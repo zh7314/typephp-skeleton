@@ -1,5 +1,6 @@
 # TypephpSkeleton 框架基础建设文档
 
+> 版本：3.1（2026-12-02）。3.1 修订：①E1 六道门禁脚本化（`scripts/gate.ps1`，`-DualDb` 双库）与 CI（`.github/workflows/ci.yml`：static / test 矩阵 / self-hosted AOT）落地，见 §10.30；②§10.1 补 E1 记录；③本地一次跑通 7 道门禁：468 用例 × 双库、AOT 155 文件、4 端点 200、`RestartCount=0`。
 > 版本：3.0（2026-12-02）。3.0 修订：①**移除「复刻 phpMyAdmin 全功能」目标**，定位改为 TypePHP + Swoole 的 AOT 通用框架骨架（webman 对齐），原任务清单归档；②E3 双库矩阵落地：mysql57 走 `profiles: matrix`、共用初始化 SQL，5.7.44 与 8.0 各 468 用例 / 2,082 断言全绿，见 §10.29；③修两个把「常量值」当「生效值」的测试断言，并定下对应纪律。
 > 版本：2.9（2026-12-02）。2.9 修订：①C7 `captcha` 包（纯 PHP SVG 位图字形、算术验证码、一次性校验、状态经 `Contracts\CacheInterface`）落地，见 §10.28；②§10.1 补 C7 完成记录；③全仓 468 用例 / 2011 断言、自检 20 checks、AOT 155 文件，`/api/test/captcha` 生成→校验→重放 200/200/422 实测通过；④C 阶段组件包全部收口（18 个）。
 > 版本：2.8（2026-12-02）。2.8 修订：①C 阶段三接口压测（5 档 × 2 轮）落地并记录基线，见 §10.27；②确认服务端为单进程单事件循环，random/admin 卡在 1.1 核、宿主 16 核闲置，`WORKER_COUNT` 未参与运行；③新增文档《Swoole多核与进程模型.md》，给出 `Swoole\Http\Server` + `worker_num` 的落地清单与 AOT + fork 验证项。
@@ -392,6 +393,7 @@ F1 登录 → F2 鉴权 → F3 日志 → F4 三域 → F5 分类树 → F6–F1
 |---|---|---|
 | A0 工程基线 | 根 `composer.json` 加 `require-dev`（PHPUnit 11.5 / php-cs-fixer 3.x）、`version: 1.0.0` 与 `^1.0` 约束；`.php-cs-fixer.dist.php`（@PSR12 + `declare_strict_types`）；`phpunit.xml`（suites: app / contracts / database） | `composer dump-autoload -o --strict-psr` 零告警；`php-cs-fixer --dry-run` 零差异 |
 | A1 contracts 依赖倒置 | `Request`/`Response` 下沉 contracts；`MiddlewareInterface::process(Request, callable): Response`；新增 `SessionHandlerInterface`、`LoggerInterface`(PSR-3)、`CacheInterface`、`EventDispatcherInterface`、`EventListenerInterface` | contracts 19 用例（含反射锁方法集的 `ContractsTest`） |
+| E1 六道门禁 | `scripts/gate.ps1`（composer / cs / 自检 / phpunit×双库 / AOT / 镜像冒烟，失败非零退出 + 汇总表）；`.github/workflows/ci.yml`（static、test 矩阵 8.0+5.7、self-hosted AOT 手动触发）；手册 §六 改为脚本入口 | 本地 `-DualDb` 一次跑通 **7 道门禁**：468 用例 ×2、AOT 155 文件、4 端点 200、`RestartCount=0`，约 55s（详见 §10.30） |
 | E3 双库矩阵 | mysql57 改为 `profiles: ["matrix"]`（默认不启动）+ healthcheck + 复用同一份初始化 SQL；`TYPEPHP_SKELETON_DATABASE_DEFAULT_SERVER=2` 一键切库；修两个「拿常量当生效值」的测试断言 | 5.7.44 与 8.0 各 **468 用例 / 2,082 断言全绿**；5.7 初始化 24+1 表、字符集正确；AOT 二进制指向 5.7 时 `/api/test/admin` 与 `/api/server/status` 正常（详见 §10.29） |
 | C7 captcha 包 | 新包 `captcha`：`Captcha`（generate/verify/discard，一次性消费、答错计次、可注入时钟）、`SvgRenderer`（5×7 位图逐格画 `<rect>`，无 `<text>`、无 GD）、`Glyphs`（40 字形表）、`CaptchaChallenge` / `CaptchaVerdict`；`config/Captcha.php` 7 常量 + Registry + `support/Captchas.php` 门面；`/api/test/captcha` 与 `/api/test/captcha/verify`、phpunit `captcha` suite、自检第 20 项 | captcha 19 用例 / 59 断言；全仓 468 用例 / 2011 断言 / 0 跳过；自检 20 checks；AOT 编译 155 文件；二进制实测 SVG 6.1KB、答对 200、重放 422、算术题通过（详见 §10.28） |
 | C6 rate-limiter 包 | 新包 `rate-limiter`：`RateLimiter`（attempt/check/reset）、`RateLimitResult`、`InProcessStore`（可注入时钟）、`RedisStore`（INCR + EXPIRE）；`config/RateLimiter.php` 4 常量 + Registry + `support/RateLimits.php` 门面；`/api/test/ratelimit`（超限 429）、phpunit `rate-limiter` suite、自检第 19 项 | rate-limiter 13 用例 / 42 断言；全仓 448 用例 / 1909 断言 / 0 跳过；自检 19 checks；AOT 编译 147 文件；连打 4 次 200/200/200/429、retry_after=10（详见 §10.26） |
@@ -1537,6 +1539,41 @@ AOT 二进制也单独验了一遍：容器 `-e TYPEPHP_SKELETON_DATABASE_DEFAUL
 2. `RegistryCoverageTest::testRegisteredValueEqualsConstant` 用 `Repository::get()` 比常量，环境变量覆盖会让它误报——改为直接调 provider 闭包，保持「键指向真实常量」的原意。
 
 这两条也定下一条纪律：**断言「配置默认值」时必须区分「常量值」和「生效值」**，否则 CI 一旦注入环境变量就红。
+
+---
+
+### 10.30 E1 六道门禁脚本化 + CI（已完成）
+
+**为什么必须脚本化**：这套判据散在文档里时，最容易漏的是第 5、6 道——解释器下全绿、AOT 二进制里 500 的情况，本项目已经踩过（`self` 类型、引用游标、联合类型实参）。脚本把顺序、判据、失败退出固定成一处事实源。
+
+```
+scripts/gate.ps1                  # 单库 + AOT + 镜像冒烟
+scripts/gate.ps1 -DualDb          # 追加 mysql57 全量单测
+scripts/gate.ps1 -SkipAot -SkipSmoke   # 改文档/测试时的快速档
+```
+
+| 门禁 | 判据 | 实现要点 |
+|---|---|---|
+| composer validate | `is valid` | — |
+| php-cs-fixer | `Found 0 of N files` | `--dry-run --diff`，有差异直接失败并给出 diff |
+| self-check | `N checks, 0 failed` | `php tests/run.php`，不依赖 DB |
+| phpunit | `OK (N tests, M assertions)` | 在 `phpswoole/swoole:php8.4-alpine` 里跑，才有 compose DNS 与 redis；`-DualDb` 时 5.7/8.0 各一遍 |
+| AOT compile | `Build successful` | `docker compose run --rm builder-glibc` |
+| image + smoke | `/doctor` 200、`required_failed=0`、4 端点 200、`RestartCount=0` | 轮询 `/doctor` 最多 30s，避免容器没起就 curl |
+
+**CI**（`.github/workflows/ci.yml`）：
+
+| job | 位置 | 覆盖 |
+|---|---|---|
+| static | GitHub 托管 | composer / cs / self-check |
+| test | GitHub 托管，容器 job + services | mysql 8.0、5.7 两档矩阵 + redis；先等初始化 SQL 跑完再测 |
+| aot | self-hosted，`workflow_dispatch` | 编译引擎镜像 + AOT + 镜像 + 冒烟 |
+
+AOT/镜像依赖私有 builder 镜像，托管 runner 拉不到，所以放 self-hosted 手动触发——**不假装它自动绿**。
+新增门禁时两处都要改（`gate.ps1` 与 `ci.yml`），否则会出现“本地绿、CI 不绿”。
+
+**验收**：本地 `pwsh -NoProfile -File scripts/gate.ps1 -DualDb` 一次跑通 **7 道门禁**（双库各一次单测），
+总耗时约 55s（不含冷启动拉镜像）；AOT 155 文件、4 端点 200、`RestartCount=0`。
 
 ---
 

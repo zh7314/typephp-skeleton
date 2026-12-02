@@ -1054,6 +1054,23 @@ Support\Captchas::make()->verify($key, $userInput);           // CaptchaVerdict
 验收：`GET /api/test/captcha?debug=1` 拿 key + answer → `/api/test/captcha/verify` 200 `ok` →
 再打一次 422 `not_found_or_used`；`?type=arithmetic` 走算术题。
 
+## 质量门禁（E1）
+
+提交前一条命令，任一失败即非零退出：
+
+```powershell
+pwsh -NoProfile -File scripts/gate.ps1            # 单库 + AOT + 镜像冒烟
+pwsh -NoProfile -File scripts/gate.ps1 -DualDb    # 追加 mysql57 全量单测
+pwsh -NoProfile -File scripts/gate.ps1 -SkipAot -SkipSmoke   # 快速档
+```
+
+六道：`composer validate` → `php-cs-fixer --dry-run` → 自检（20 checks）→ phpunit（容器内，可选 5.7/8.0 双库）
+→ AOT 编译（`Build successful`）→ 镜像重建 + 端点冒烟（`/doctor`、`/api/test/aot` 的 `required_failed=0`、
+captcha/random/admin/static 全 200、`RestartCount=0`）。
+
+CI 见 `.github/workflows/ci.yml`：托管 runner 跑 static 与单测矩阵（mysql 8.0 / 5.7 + redis），
+AOT 与镜像冒烟依赖私有 builder 镜像，放在 self-hosted runner 上 `workflow_dispatch` 手动触发。
+
 ## 路线图（对应总体规划）
 
 - [x] 骨架：目录 / vendor/typephp-skeleton-core 组件化 / 配置类 / 路由 / Docker 双构建路径
@@ -1087,7 +1104,8 @@ Support\Captchas::make()->verify($key, $userInput);           // CaptchaVerdict
 - [x] C6 rate-limiter 包（固定窗口、进程内 + Redis、429 语义；`/api/test/ratelimit`）
 - [x] C7 captcha 包（纯 PHP SVG 位图字形 / 算术题、一次性校验走 Cache 契约；`/api/test/captcha`）
 - [x] E3 双库矩阵（mysql57 走 `profiles: matrix`，5.7.44 与 8.0 各 468 用例 / 2,082 断言全绿；`TYPEPHP_SKELETON_DATABASE_DEFAULT_SERVER=2` 切库）
-- [ ] D1–D5 通讯基建（WebSocket / TCP / Timer / SSE）、E1–E2/E4 工程化（CI 六道门禁、验收包）
+- [x] E1 六道门禁（`scripts/gate.ps1` 一条命令 + CI：static / phpunit 双库矩阵 / self-hosted AOT）
+- [ ] D1–D5 通讯基建（WebSocket / TCP / Timer / SSE）、E2/E4 工程化（CI 收尾、验收包）
 - [x] G3 AOT 编译（107 文件）+ G6 镜像重建与端点冒烟（2026-12-02，`/api/test/cache`、`/api/test/redis` 全绿，`RestartCount` 0）
 - [ ] T1 **TypePHP IDE Helper**（用户要求排到最后）：为框架类生成 `.phpstorm.meta.php` + 模型属性 docblock，
       让 IDE 认识 `Config\*` 常量、`Model` 的动态列、`Response::json()` 返回类型；详见
