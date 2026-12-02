@@ -835,6 +835,20 @@ MariaDB 一律按「不支持」处理（10.x 起已与 MySQL 分叉，没有 `I
 `file` 存储的 `increment()` 是读-改-写，**不是严格原子**；需要精确计数（限流、验证码重试）请用 `redis` 存储。
 配置在 `config/Cache.php`（STORE / PATH / PREFIX），环境变量 `TYPEPHP_SKELETON_CACHE_*` 覆盖。验收：`GET /api/test/cache`。
 
+## 会话（C3）
+
+`vendor/typephp-skeleton-core/session`：`Session`（惰性 start、`get/set/put/pull/forget/flush`、`regenerate()`、只在脏/fresh 时 `save()`）+
+`SessionManager`（读 cookie 建会话、`commit()` 在 fresh 时下发 `Set-Cookie`、`destroy()` 下发过期 cookie）+
+`FileSessionHandler`（`sess_<id>`、tmp + `rename()`）/ `RedisSessionHandler`（`SET EX`）。
+
+- 会话数据存 JSON：AOT 下不跨进程还原对象，只收标量与数组；坏数据按空会话处理。
+- `regenerate()` **先毁旧 ID 再换新**，旧会话立刻失效（防固定会话攻击）；因此 ID 是可变属性。
+- cookie 全策略走 `config/Session.php`（默认 `HttpOnly`、`SameSite=Lax`、`Secure=false`，生产 HTTPS 记得开）。
+- 环境变量 `TYPEPHP_SKELETON_SESSION_*` 覆盖；容器里切 Redis 存储：`TYPEPHP_SKELETON_SESSION_STORE=redis`。
+
+验收：`curl -c jar http://127.0.0.1:8080/api/test/session` 第一次 `fresh=true` + `Set-Cookie`，
+`curl -b jar` 第二次同 ID、`visits` 递增、不再下发 cookie。
+
 > AOT 实测坑（2026-12-02）：静态属性类型不能写 `?self` —— 编译器会把 `self` 当类名，二进制里报
 > `class TypePhpSkeleton\Redis\self is undefined`；写完整类名即可。规则已进框架文档 §9.2 与 `docs/AOT兼容性检查清单.md`。
 
@@ -985,7 +999,8 @@ DELETE /46 -> 200；再删一次 -> 404
 - [x] B9 CMS 写操作（新增 / 编辑 / 删除 + 白名单校验 + 回读真实行；`NewsWrite`）
 - [x] C0 Redis 服务 + C1 RESP2 客户端（compose `redis:7-alpine`、自写协议、协程连接池、无 `__call`；`/api/test/redis`）
 - [x] C2 cache 包（array / file / redis 三存储，类型标记编码 + Redis `INCRBY` 原子计数；`/api/test/cache`）
-- [ ] C3 session / C4 validation / C5 event / C6 rate-limiter / C7 captcha（C 阶段剩余）
+- [x] C3 session 包（Session/SessionManager、file+redis handler、cookie 下发与 regenerate；`/api/test/session`）
+- [ ] C4 validation / C5 event / C6 rate-limiter / C7 captcha（C 阶段剩余）
 - [ ] D1–D5 通讯基建（WebSocket / TCP / Timer / SSE）、E1–E4 工程化（CI 六道门禁、双库矩阵、验收包）
 - [x] G3 AOT 编译（107 文件）+ G6 镜像重建与端点冒烟（2026-12-02，`/api/test/cache`、`/api/test/redis` 全绿，`RestartCount` 0）
 - [ ] T1 **TypePHP IDE Helper**（用户要求排到最后）：为框架类生成 `.phpstorm.meta.php` + 模型属性 docblock，

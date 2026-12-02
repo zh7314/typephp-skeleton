@@ -1,5 +1,6 @@
 # TypephpSkeleton 框架基础建设文档
 
+> 版本：2.4（2026-12-02）。2.4 修订：①C3 `session` 包（Session/SessionManager/file+redis handler、cookie 下发、regenerate）落地，见 §10.23；②§10.1 补 C3 完成记录；③修 `Exception/SessionException.php` 命名空间漏写 `\Exception` 导致的重复声明，并把 `support/Autoload.php` 的 `require` 改 `require_once`（双 autoloader 下会重复加载）；④全仓 402 用例 / 1717 断言、AOT 112 文件、`/api/test/session` 两连击验收通过。
 > 版本：2.3（2026-12-02）。2.3 修订：①补登 C0（compose Redis 服务）与 C1（RESP2 客户端 + 协程连接池），见 §10.21；②C2 `cache` 包（array/file/redis 三存储）落地，见 §10.22；③§10.1 补两行完成记录；④修 `RepositoryTest` 写死的 38 键断言（C1 起就与实际键数不一致，改为对齐 `Registry::providers()`）；⑤补跑 G3/G6：AOT 107 文件编译 + 镜像重建 + 端点冒烟，并在二进制里抓到 `private static ?self` 的 AOT 缺陷（已修，规则进 §9.2）；⑥测试支持 `TYPEPHP_SKELETON_TEST_REDIS_HOST/PORT` 覆盖，全仓 378 用例可在 compose 网络内一次跑绿。
 > 版本：2.2（2026-12-01）。2.2 修订（任务拆解核对）：①3.1 中间件顺序按 webman 手册更正为「全局→应用→控制器→路由→方法」；②3.2 依赖图补 `schema` 包；③3.3 登记 `captcha → cache`，并明确 rate-limiter 的 Redis 实现归属本包；④`ConnectionInterface` 移入 contracts；⑤A0 补 PHPUnit 与其他包 version/branch-alias（否则 `^1.0` 约束装不上）；⑥新增 SP7（argon2id / 上传目录可写性）与 C0（Redis 服务前置）；⑦工期口径统一为串行 9 周、C 与 D 并行 8 周；⑧第九节红线同步《开发与组件规范》v2.3（`use varint_types`、switch 终止符、新增 T12–T14）。
 > 2.1 修订：新增前提 4 与任务 A0（PSR 编码规范），SP6 增加纯接口包编译验证，G1 门禁并入 PSR-12 风格检查。逐条结论见《开发与组件规范》第九节。
@@ -380,6 +381,7 @@ F1 登录 → F2 鉴权 → F3 日志 → F4 三域 → F5 分类树 → F6–F1
 |---|---|---|
 | A0 工程基线 | 根 `composer.json` 加 `require-dev`（PHPUnit 11.5 / php-cs-fixer 3.x）、`version: 1.0.0` 与 `^1.0` 约束；`.php-cs-fixer.dist.php`（@PSR12 + `declare_strict_types`）；`phpunit.xml`（suites: app / contracts / database） | `composer dump-autoload -o --strict-psr` 零告警；`php-cs-fixer --dry-run` 零差异 |
 | A1 contracts 依赖倒置 | `Request`/`Response` 下沉 contracts；`MiddlewareInterface::process(Request, callable): Response`；新增 `SessionHandlerInterface`、`LoggerInterface`(PSR-3)、`CacheInterface`、`EventDispatcherInterface`、`EventListenerInterface` | contracts 19 用例（含反射锁方法集的 `ContractsTest`） |
+| C3 session 包 | 新包 `session`：`Session`（惰性 start、get/set/put/pull/forget/flush、regenerate 先毁旧再换 ID、只在脏/fresh 时写）、`SessionManager`（cookie 解析/下发、handler 按 store 选型）、`FileSessionHandler`（tmp+rename、ID 校验）、`RedisSessionHandler`（`SET EX`）；`config/Session.php` + Registry 10 键 + `TYPEPHP_SKELETON_SESSION_*`；`GET /api/test/session`、phpunit `session` suite、自检第 16 项；顺带修 Exception 命名空间漏段与 `require`→`require_once` | session 23 用例 / 84 断言；全仓 402 用例 / 1717 断言 / 0 跳过；自检 16 checks；AOT 编译 112 文件；cookie 两连击实测 fresh→非 fresh、visits 递增（详见 §10.23） |
 | C2 cache 包 | 新包 `cache`：`Store` 基类（键前缀 / 类型编码 / 计数器 / `forever`）、`ArrayStore`、`FileStore`（sha1 文件名 + tmp/rename）、`RedisStore`（`INCRBY` 原子计数）、`Cache` 门面；`config/Cache.php` + Registry 3 键 + `TYPEPHP_SKELETON_CACHE_*`；新增 `/api/test/cache`、phpunit `cache` suite、自检第 15 项 | cache 30 用例 / 100 断言；非 DB 分组 217 用例 / 1063 断言 / 2 跳过全绿；自检 15 checks；AOT 编译 107 文件 + 镜像冒烟全绿（scripts 见 §10.22）；顺带修掉 C1 遗留的 `RepositoryTest` 写死键数 38（改为对齐 `Registry::providers()`）（详见 §10.22） |
 | C0+C1 Redis | compose 增 `redis:7-alpine`（关持久化、256MB allkeys-lru、`16379:6379`）；新包 `redis`：`Resp`/`RespReader`/`RedisConnection`/`RedisPool`/`Redis` 门面（无 `__call`、显式命令、键前缀只在门面层）；`config/Redis.php` 8 键 + 环境变量覆盖；`/api/test/redis` 验收 | redis 20 用例 / 47 断言；自检 14 checks（新增 RESP2 编解码）；第一方包增至 12 个；AOT 编译 107 文件（详见 §10.21） |
 | B9 CMS 写操作 | `app/Service/Cms/NewsWrite.php`（白名单 + 长度按字符 + 分类存在 + 枚举区间 + 时间格式 + 写后回读）；`NewsController` 增 `store/update/destroy` + `payload()`（JSON / 表单双支持）；3 条写路由 | 全仓 326 用例 / 1351 断言 / 2 跳过（CmsNewsWriteTest 12 条）；自检 13 checks；AOT 编译 96 文件；二进制实测 201/200/404 + 400 文案（详见 §10.20） |
@@ -1286,6 +1288,46 @@ docker run --rm --network typephp-skeleton_default `
 ```
 
 **E3 双库矩阵**仍未跑（mysql57 段在 compose 里是注释态）；G3/G6 本轮已补。
+
+### 10.23 C3 session 包（已完成）
+
+**一次请求内的会话对象**
+
+| 角色 | 职责 | 关键决定 |
+|---|---|---|
+| `Session` | 惰性 start、`get/has/set/put/pull/forget/flush/all`、`regenerate()`、`save()`、`destroy()` | 惰性读取：只写不读的请求少一次 IO；`save()` 只在「脏」或「fresh」时写，纯读请求不产生写放大 |
+| `SessionManager` | 静态门面：`start(Request)` / `commit(Session, Response)` / `destroy()` / `handler()` / `reset()` | 读 cookie 建会话，非法 ID 直接换新；`commit()` 在 fresh 时下发 `Set-Cookie`，`destroy()` 下发 `Max-Age=0` 过期 cookie |
+| `FileSessionHandler` | 默认存储 | `sess_<id>` 文件、tmp + `rename()` 原子替换、ID 正则校验防路径穿越、目录懒创建、`gc()` 按 mtime 删 |
+| `RedisSessionHandler` | 多实例共享 | 键 `prefix + id`、`SET EX` 带 lifetime、`gc()` 返回 0（Redis 自己过期） |
+
+**为什么数据存 JSON**：和 cache 同一个理由——AOT 下对象模型不能跨进程还原，会话只收标量与数组；坏数据（非 JSON）按空会话处理，不让脏数据把请求打挂。
+
+**`regenerate()` 的顺序不能反**：先 `destroy` 旧 ID，再换 `$this->id` 并置 fresh。反过来会在换 ID 后找不到旧记录，旧会话变成"永久有效"，固定会话攻击的防线就没了。ID 因此是可变属性（非 readonly），这一点和 `Request`/`Response` 的 readonly 风格不同。
+
+**cookie 策略**：`Path` / `Domain` / `Max-Age` / `Expires` / `Secure` / `HttpOnly` / `SameSite` 全部由 `config/Session.php` 驱动，默认 `HttpOnly=true`、`SameSite=Lax`、`Secure=false`（本地 HTTP 调试）。生产上 HTTPS 必须把 `SESSION_SECURE` 打开。
+
+**接线**：`config/Session.php` 10 个常量（STORE/COOKIE_NAME/LIFETIME/PATH/DOMAIN/SECURE/HTTP_ONLY/SAME_SITE/FILE_PATH/REDIS_PREFIX）→ Registry 登记 → `TYPEPHP_SKELETON_SESSION_*` 覆盖；根 composer 加 require 与 autoload-dev；phpunit 新增 `session` suite 与覆盖目录；`support/Autoload.php` 加前缀；`GET /api/test/session` 做端到端验收。
+
+**本轮踩到并修掉的两个坑**
+
+| 坑 | 现象 | 根因与处理 |
+|---|---|---|
+| 命名空间与目录不一致 | `phpunit --testsuite session` 跑到一半 `Cannot redeclare class TypePhpSkeleton\Session\SessionException` | `src/Exception/SessionException.php` 里写成了 `namespace TypePhpSkeleton\Session;`（漏 `\Exception`）。PSR-4 查 `Session\SessionException` 找不到（映射到不存在的 `src/SessionException.php`），而 `Session\Exception\SessionException` 又能加载同一文件，两条引用路径各 require 一次 → 重复声明。改成 `namespace TypePhpSkeleton\Session\Exception;` 后消失 |
+| 双 autoloader 重复 require | 同上现象的另一半原因 | `support/Autoload.php` 用的是 `require` 而非 `require_once`；PHPUnit 下 Composer 与 Support 两个 loader 同时注册，同名文件可能被两边各加载一次。已改 `require_once` |
+
+> 规则：**命名空间必须与目录逐段对应**（PSR-4 不是建议）；任何自定义 autoloader 只能 `require_once`。
+
+**验收**
+
+| 门禁 | 结果 |
+|---|---|
+| 单测 | session 23 用例 / 84 断言（Session 9 + FileSessionHandler 4 + RedisSessionHandler 3 + SessionManager 7） |
+| 全仓单测 | compose 网络内 **402 用例 / 1717 断言全绿、0 跳过**（含 session 与自检新增项） |
+| 自检 | 16 checks, 0 failed（新增 file handler + regenerate 旧 ID 失效） |
+| 风格 | 197 文件零差异 |
+| AOT 编译 | 112 文件，`Build successful`（2026-12-02） |
+| 镜像 | 重建 `typephp-skeleton/app:0.1.0` 后 `RestartCount` 0；`/api/test/cache`、`/api/test/redis`、`/api/server/tables`、`/api/cms/news`、`/api/test/cms` 均 200 |
+| 接口 | `curl -c jar` 第一次：`fresh=true`、`visits=1`、响应带 `Set-Cookie: typephp_session=…; Max-Age=7200; HttpOnly; SameSite=Lax`；`curl -b jar` 第二次：同一 ID、`fresh=false`、`visits=2`、**无** `Set-Cookie` |
 
 ---
 

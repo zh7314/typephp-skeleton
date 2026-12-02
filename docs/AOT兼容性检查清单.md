@@ -139,7 +139,7 @@ class 'TypePhpSkeleton\Redis\self' is undefined
 # ① Zend 侧（防「探针自己写错」）
 php vendor/bin/phpunit --testsuite app
 
-# ② 自检（15 项，含探针必要项汇总）
+# ② 自检（16 项，含探针必要项汇总）
 php tests/run.php
 
 # ③ 二进制侧（真正的门禁）
