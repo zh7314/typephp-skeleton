@@ -49,6 +49,9 @@ final class Middleware
     public static function controllers(): array
     {
         return [
+            // Z7 前台开放接口：请求日志（对齐 webman 的 ApiLog，写 typephp_cms.request_log）
+            // 后台不挂这里：后台走 AdminLogService，两套各记一份会让 MySQL 写入翻倍
+            \App\Controller\Open\OpenController::class => [\App\Middleware\ApiLogMiddleware::class],
             // 例：\App\Controller\Server\StatusController::class => [\App\Middleware\AuthMiddleware::class],
         ];
     }

@@ -2706,6 +2706,42 @@ webman 的 `app/middleware/AdminLog.php` 挂在后台路由组上：**每个 `/a
 `accept-cms.ps1` 的 logout 清掉，请求全是 `code=400 未登录`——而鉴权在写日志之前，本来就不该记。
 判断「日志有没有写」之前，先确认请求本身是 200 + `code=200`。
 
+### 10.56 前台请求日志（`request_log`）与「慢请求」的数据源
+
+`request_log` 一直只有种子的 16 条，因为它没有任何写入方：
+`monitor/slowList` 是用 `return_at - create_at` 现算的，**没有 return_at 就永远是空列表**。
+「请求日志」页和「监控 → 慢请求」两块因此都是死数据。
+
+webman 的做法在 `config/route.php`：`$openMiddleware = [CrossDomain::class, ApiLog::class]`，
+只挂在**前台 5 条路由**上（`/api/open/test`、三个上传、`/api/message/feedback`），
+后台 `/api/admin/*` 走的是另一套 `AdminLog`。这个划分是对的，照抄：
+
+新增 `App\Middleware\ApiLogMiddleware`，挂法用控制器级中间件：
+
+```php
+public static function controllers(): array
+{
+    return [
+        \App\Controller\Open\OpenController::class => [\App\Middleware\ApiLogMiddleware::class],
+    ];
+}
+```
+
+**必须进一次、出一次两次写**：进来 `insert` 一行（method / ip / url / params / header / create_at），
+拿到响应后 `update` 回写 `data` 与 `return_at`。只写请求不写返回，慢请求算不出来。
+成功响应按 webman 的规矩把业务 `data` 摘掉再入库（`{"code":200,"msg":"success"}`），
+响应体截断 60000 字符——`mediumtext` 装得下整页列表，但没这个必要。
+
+**验证**：`/open/test` + `/message/feedback` 各打一次，`request_log` 16 → 18，
+两行的 `return_at` 都有值、`data` 里没有 `data` 字段；`ApiLogMiddlewareTest`（1 项 6 断言）
+断言「写了 / return_at 非空 / 业务 data 不落库」；门禁 567 tests 双库全绿；
+`accept-cms.ps1` 54/54（前台 5 条端点反复跑，`request_log` 从 16 涨到 26，正是期望的行为）。
+
+**单测的一个坑**：`TypePhpSkeleton\Contracts\Response::json($data)` 会把入参包成
+`{"code":0,"data":...}`（框架自己的格式），和兼容层 `ApiResponse` 的 `{"code":200,"msg":...,"data":...}`
+不是一回事。测中间件时要 `new Response(status: 200, body: '{"code":200,...}')` 手写响应体，
+否则断言的「去掉 data 字段」会作用在一个完全不同的结构上。
+
 ---
 
 ## 11 后续任务
