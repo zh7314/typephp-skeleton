@@ -1,6 +1,31 @@
 # typephp-skeleton Docker 运行说明
 
-> 更新时间：2026-11-30　|　compose 文件：`docker-compose.yml`（项目根目录）
+> 更新时间：2026-12-02　|　compose 文件：`docker-compose.yml`（项目根目录）
+
+## 0. 一条命令验收（E4）
+
+前提：本机 Docker 可用、仓库已检出。脚本在 `scripts/accept.ps1`，验收内容与本文档的启动步骤一致。
+
+```powershell
+# 日常回归（镜像已是最新）：起服务 → 等就绪 → 打全部示例端点
+pwsh -NoProfile -File scripts/accept.ps1
+
+# 改过源码：先重编 AOT 镜像，再验收
+pwsh -NoProfile -File scripts/accept.ps1 -Rebuild
+
+# 模拟全新环境：清数据卷（下次 up 重跑初始化 SQL）+ 重编 + 验收
+pwsh -NoProfile -File scripts/accept.ps1 -Fresh
+
+# 只验已经起好的实例（连远程或手工起的服务）
+pwsh -NoProfile -File scripts/accept.ps1 -SkipUp
+```
+
+脚本做六件事：docker 前置 → `compose up`（自动清理旧 compose 项目留下的同名容器）→ 等 `/doctor` 应答 →
+20 个 HTTP 示例端点逐个验 200 + 关键标记 → `/events` 收到 `: connected` → WS 冒烟（握手/welcome/ping-pong/whoami/echo）
+与 TCP `ping → pong`。逐项打 `PASS/FAIL` 并输出汇总表，任一失败退出码 1。
+
+2026-12-02 实测：**27 项全绿**（4 副本 AOT 二进制；启动日志含 `serve: ws relay on channel=ws:relay origin=...` 与
+`serve: websocket on /ws (same port, heartbeat=15s)`）。
 
 ## 1. 服务总览
 
@@ -94,7 +119,7 @@ docker stop typephp-skeleton-app
 
 要点：每个副本是独立进程、独立连接池（N × `pool_max` 要小于 MySQL `max_connections`）；
 限流/计数器等进程内状态会变成每副本一份，需要全局口径的放 Redis；
-SSE 推送已通过 Redis 中继覆盖所有副本（`TYPEPHP_SKELETON_SSE_RELAY_ENABLED=0` 可关，退回单副本语义）；
+SSE 与 WS 推送都已通过 Redis 中继覆盖所有副本（`TYPEPHP_SKELETON_SSE_RELAY_ENABLED=0` / `server.websocket_relay_enabled` 可关，退回单副本语义）；
 `SO_REUSEPORT` 按连接哈希，keep-alive 下连接会粘在某个副本。详见
 [`Swoole多核与进程模型.md`](./Swoole多核与进程模型.md) §十。
 
@@ -123,11 +148,18 @@ docker exec -i typephp-skeleton-mysql80 mysql -uroot -proot < docker/mysql80-ini
 | GET | `/api/test/random` | **测试 API**：返回 0~999999 随机数 |
 | GET | `/api/test/admin` | **测试 API**：admin 表随机取一条（`ORDER BY RAND() LIMIT 1`） |
 | GET | `/api/test/static` | **测试 API**：返回静态文件 `public/test/demo.html`（经 `Response::file()`） |
-| WS | `/ws?uid=` | WebSocket（与 HTTP 同端口）：`ping`→`pong`、`whoami`、其它文本回 `echo:` |
+| WS | `/ws?uid=` | WebSocket（与 HTTP 同端口）：`ping`→`pong`、`whoami`、其它文本回 `echo:`；空闲 15s（`WS 心跳`）发 ping |
 | GET | `/api/test/timer` | **测试 API**：定时任务观测（ticks / once_ran / boom_runs / uptime） |
 | GET | `/api/test/sse/push?channel=room&msg=hi` | **测试 API**：往 SSE 频道推一条，返回 `pid` / `sent`（本副本命中）/ `relayed`（是否已发中继） |
+| GET | `/api/test/ws/push?uid=42&msg=hi` | **测试 API**：往 WS 连接推一条（带 `uid` 定向，缺省广播），返回 `sent` / `relayed` / `connections` |
 | SSE | `/events?channel=room&uid=` | SSE 事件流（与 HTTP 同端口，不进路由表）：先发 `: connected`，空闲按心跳 `: ping` |
 | TCP | `9502`（独立端口） | 原生 TCP：默认 `line` 协议（`\n` 分帧），`TYPEPHP_SKELETON_TCP_PROTOCOL=length_prefix` 切 4 字节长度头；`ping`→`pong`、其它→`echo:` |
+
+C 阶段组件验收端点（每个都带 `probe` 字段，便于脚本断言）：`/api/test/redis`、`/api/test/cache`、`/api/test/session`、
+`/api/test/validation`、`/api/test/event`、`/api/test/ratelimit`、`/api/test/captcha?debug=1`、`/api/test/aot`。
+
+CMS 示例（B8/B9，库里有种子数据）：`GET /api/cms/news`（筛选/排序分页）、`GET /api/cms/news/{id}`、
+`GET /api/cms/cate/tree`、`POST /api/cms/news`、`PUT /api/cms/news/{id}`、`DELETE /api/cms/news/{id}`。
 
 示例：
 
@@ -169,7 +201,7 @@ docker run --rm --network typephp-skeleton_default -v "${PWD}:/app" -w /app `
 ```
 
 `TYPEPHP_SKELETON_DATABASE_DEFAULT_SERVER=2` 是唯一的切换开关（`config/Database.php` 的 SERVERS 2 指向 `mysql57:3306`）。
-2026-12-02 实测：5.7.44 与 8.0 各跑一遍，均 509 用例全绿；AOT 二进制指向 5.7 时 `/api/test/admin` 与 `/api/server/status` 正常。
+2026-12-02 实测：5.7.44 与 8.0 各跑一遍，均 519 用例全绿；AOT 二进制指向 5.7 时 `/api/test/admin` 与 `/api/server/status` 正常。
 初始化脚本是 SQL 层面的兼容性证明——同一份 DDL/种子数据两边都能执行。
 
 ## 5. 架构说明

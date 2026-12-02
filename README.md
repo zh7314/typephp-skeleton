@@ -1221,7 +1221,8 @@ docker run --rm --network typephp-skeleton_default -v "${PWD}:/app" -w /app \
 - [x] D2/D5.2 WS 心跳统一 + 跨副本中继（`Heartbeat` 统一 SSE/WS「空闲满间隔发心跳」语义，WS 心跳秒数改配置；
       `WsRelay` + `RegistryHolder::sendToUid/broadcastAll` 走 Redis 中继、origin 去重；`/api/test/ws/push` 验收端点）
 - [x] D3 原生 TCP（`line` / `length_prefix` 拆帧 + `FrameDecoder` 半包/粘包/超限单测 + 多副本 REUSEPORT；9502 实测 ping/echo）
-- [ ] E4 验收包
+- [x] E4 验收包（`scripts/accept.ps1` 一条命令：编排 → 就绪 → 20 个 HTTP 端点 → SSE 首帧 → WS 冒烟 → TCP 探活，27 项全绿；
+      自动清理旧 compose 项目残留同名容器；`-Rebuild` / `-Fresh` / `-SkipUp` 三种模式）
 - [x] G3 AOT 编译（161 文件）+ G6 镜像重建与端点冒烟（2026-12-02，`/api/test/cache`、`/api/test/redis` 全绿，`RestartCount` 0）
 - [ ] T1 **TypePHP IDE Helper**（用户要求排到最后）：为框架类生成 `.phpstorm.meta.php` + 模型属性 docblock，
       让 IDE 认识 `Config\*` 常量、`Model` 的动态列、`Response::json()` 返回类型；详见
@@ -1235,8 +1236,11 @@ docker run --rm --network typephp-skeleton_default -v "${PWD}:/app" -w /app \
 
 ## 验收基线
 
+0. `pwsh -NoProfile -File scripts/accept.ps1`（E4 验收包）一条命令全绿：起容器 → 等 `/doctor` →
+   20 个 HTTP 端点 → `/events` 收 `: connected` → WS 冒烟 → TCP `ping→pong`，共 27 项；
+   改过源码用 `-Rebuild`，模拟全新环境用 `-Fresh`（会清数据卷）
 1. `php tests/run.php` 全 PASS（23 项，断言逻辑在 `support/SelfCheck.php`，与 `tests/SelfCheckTest.php` 共用同一份）
-2. `php vendor/bin/phpunit` 全绿（contracts + database + orm + schema + http + server + route + kernel + log + config + cors 共 326 用例（含 SelfCheckTest / AotCompatTest / CmsModelTest / CmsNewsQueryTest / CmsNewsWriteTest）；连不到 MySQL 时 database / schema / Cms* 集成用例自动 skip）
+2. `php vendor/bin/phpunit` 全绿（519 用例 / 2,471 断言，mysql80 与 mysql57 各一遍；连不到 MySQL 时 database / schema / Cms* 集成用例自动 skip）
 3. `php vendor/bin/php-cs-fixer fix --dry-run` 零差异
 4. `docker compose build app` 编译零报错、容器可启动
 5. `curl http://localhost:8080/` 返回 TypePhpSkeleton JSON

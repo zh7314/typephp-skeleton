@@ -1924,6 +1924,50 @@ length_prefix:   同上（--protocol=length_prefix）
 
 ---
 
+### 10.39 E4 验收包：一条命令从零验到底（已完成）
+
+**动机**：§4 里 E4 的定义是「种子数据、示例接口清单、`docs/` 更新，全新环境按文档一条命令跑起来」。
+此前三种能力分散在三个地方：`docs/Docker运行说明.md` 写怎么起、README 贴了几个 curl、
+`gate.ps1 -SkipAot` 只跑 CI 静态检查——没有一处能回答「这套东西现在到底是不是好的」。
+另外 compose 项目从 `typephp-test` 改名成 `typephp-skeleton` 后，旧项目残留的同名容器
+（`typephp-skeleton-app` 处于 exited）会直接挡住 `docker compose up`，报
+`Conflict. The container name ... is already in use`，对「全新环境跑起来」是硬阻断。
+
+**交付物**：
+
+| 交付物 | 内容 |
+|---|---|
+| `scripts/accept.ps1` | 六段式验收：docker 前置 → `compose up`（先清理「同名 + 已停止 + 非本项目」的残留容器）→ 轮询 `/doctor`（90s）→ 20 个 HTTP 端点逐个验 200 + 关键标记 → `/events` 2s 内收 `: connected` → WS 冒烟（`scripts/ws-client.php`，按退出码判定）+ TCP 9502 `ping → pong`。逐项 PASS/FAIL + 汇总表，失败退出码 1 |
+| 四个开关 | 默认（不编译，最快回归）、`-Rebuild`（重编 AOT 镜像）、`-Fresh`（`down -v` + 重编，模拟全新环境）、`-SkipUp`（只验已起的实例，可指向远程 `-BaseUrl`） |
+| `docs/Docker运行说明.md` | 新增 §0「一条命令验收」，补全示例接口清单（C 阶段 8 个组件端点、CMS 读写、`/api/test/ws/push`），多副本段落补 WS 中继 |
+
+**断言口径**（为什么不是「有 200 就算过」）：每个端点除 200 外还要求响应非空，
+关键项要求出现标记串——`/api/test/timer` 必须含 `"probe":"timer"`、`/api/test/ws/push` 必须含 `"probe":"ws"`、
+`/api/test/sse/push` 必须含 `relayed` 字段（证明中继开关生效而不是静默降级）。
+SSE 用 `curl -N --max-time 2` 抓首帧，WS 用真协程客户端跑完整剧本，TCP 用 `TcpClient` 直接对话——
+都走真实网络栈，不 mock。
+
+**验收**：`pwsh -NoProfile -File scripts/accept.ps1` → **27 项全绿**（2026-12-02，4 副本 AOT 二进制）。
+启动日志同时出现 4 组：
+
+```
+serve: sse relay on channel=sse:relay origin=<host>:<pid>
+serve: ws relay on channel=ws:relay origin=<host>:<pid>
+serve: websocket on /ws (same port, heartbeat=15s)
+serve: listening on 0.0.0.0:8080 (... reuse_port: on ...)
+```
+
+**边界（刻意不做）**：
+
+1. **不把 accept 塞进门禁**：它要起 4 个容器、重建镜像，属于「交付前人工验收」，
+   CI 里用 `gate.ps1` 的静态 + phpunit 双库矩阵即可；两条链路职责分开。
+2. **不验证跨副本业务语义**：`/api/test/ws/push` 只证明「本副本命中 + 已发中继」，
+   「远端副本的客户端真收到了」需要多客户端编排，已有 D5.1 的 4 副本实测与
+   §10.38 的真 Redis 脚本覆盖，不重复做进 accept。
+3. **`-Fresh` 会删数据卷**：脚本不弹二次确认（靠调用者显式传参表达意图），文档已标红说明。
+
+---
+
 ## 11 后续任务
 
 | # | 任务 | 为什么排最后 | 交付物 | 验收 |
