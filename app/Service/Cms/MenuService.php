@@ -22,8 +22,8 @@ use TypePhpSkeleton\Orm\Query\Builder;
  */
 final class MenuService
 {
-    /** 超级管理员标记（见类注释） */
-    public const IS_ADMIN = 10;
+    /** 超级管理员标记（见类注释）；权威定义在 PermissionService，这里只留别名 */
+    public const IS_ADMIN = PermissionService::SUPER_ADMIN;
 
     /** @return array{dashboardGrid: list<mixed>, permissions: list<string>, menu: list<array<string, mixed>>} */
     public static function menu(array $admin): array
@@ -56,7 +56,7 @@ final class MenuService
     /** @param array<string, mixed> $admin */
     private static function isSuper(array $admin): bool
     {
-        return (int) ($admin['is_admin'] ?? 0) === self::IS_ADMIN;
+        return PermissionService::isSuper($admin);
     }
 
     /**
@@ -113,49 +113,14 @@ final class MenuService
     }
 
     /**
-     * 管理员 → 组 → 权限 id 集合（`admin_group.permission_ids` 是逗号分隔的字符串）。
+     * 管理员 → 组 → 权限 id 集合（解析逻辑在 PermissionService，菜单与接口鉴权共用一份）。
      *
      * @param array<string, mixed> $admin
      * @return list<int>
      */
     private static function permissionIds(array $admin): array
     {
-        $groupIds = self::splitIds((string) ($admin['admin_group_ids'] ?? ''));
-        if ($groupIds === []) {
-            return [];
-        }
-
-        $groupRows = (new Builder())
-            ->table('typephp_cms.admin_group')
-            ->whereIn('id', $groupIds)
-            ->get();
-
-        $ids = [];
-        foreach ($groupRows as $row) {
-            foreach (self::splitIds((string) ($row['permission_ids'] ?? '')) as $id) {
-                $ids[$id] = $id;
-            }
-        }
-
-        return array_values($ids);
-    }
-
-    /** @return list<int> */
-    private static function splitIds(string $text): array
-    {
-        $ids = [];
-        foreach (explode(',', $text) as $part) {
-            $part = trim($part);
-            if ($part === '' || !ctype_digit($part)) {
-                continue;
-            }
-            $id = (int) $part;
-            if ($id > 0) {
-                $ids[$id] = $id;
-            }
-        }
-
-        return array_values($ids);
+        return PermissionService::permissionIds($admin);
     }
 
     /**

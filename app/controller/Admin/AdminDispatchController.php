@@ -6,6 +6,7 @@ namespace App\Controller\Admin;
 
 use App\Service\Cms\AdminAuthService;
 use App\Service\Cms\AdminLogService;
+use App\Service\Cms\PermissionService;
 use Support\AdminResource;
 use Support\ApiResponse;
 use TypePhpSkeleton\Contracts\Request;
@@ -58,6 +59,13 @@ final class AdminDispatchController
 
         // 操作日志（对齐 webman 的 AdminLog 中间件）：写在鉴权之后，才拿得到 admin_id/real_name
         AdminLogService::write($request, $admin, $resource, $action);
+
+        // Z9 接口级权限（对齐 webman 的 AdminCheck）：token 只说明「你是谁」，
+        // 这里回答「你能不能调这个模块」。被拒的请求也留在操作日志里，便于事后追。
+        $deny = PermissionService::check($admin, (string) $request->path);
+        if ($deny !== null) {
+            return ApiResponse::fail($deny);
+        }
 
         // Z6 监控：不是表资源，单独分流
         if ($resource === 'monitor') {

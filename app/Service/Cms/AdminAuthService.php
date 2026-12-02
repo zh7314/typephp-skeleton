@@ -30,8 +30,8 @@ final class AdminAuthService
     /** 正常状态码（10 正常 / 20 禁登） */
     public const STATUS_ACTIVE = 10;
 
-    /** 超级管理员标记：跳过权限校验 */
-    public const IS_ADMIN = 99;
+    /** 超级管理员标记：`admin.is_admin = 10` 跳过权限校验（99 是普通管理员） */
+    public const IS_ADMIN = PermissionService::SUPER_ADMIN;
 
     /** 存量密码算法，别改（技术债：后续单独迁 bcrypt 并双写） */
     public static function hashPassword(string $password, string $salt): string

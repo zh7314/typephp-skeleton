@@ -2754,8 +2754,57 @@ public static function controllers(): array
 
 **单测的一个坑**：`TypePhpSkeleton\Contracts\Response::json($data)` 会把入参包成
 `{"code":0,"data":...}`（框架自己的格式），和兼容层 `ApiResponse` 的 `{"code":200,"msg":...,"data":...}`
-不是一回事。测中间件时要 `new Response(status: 200, body: '{"code":200,...}')` 手写响应体，
+不是一回事。测中间件时要 `new Response(status: 200, body: '{"code":200,"msg":...}')` 手写响应体，
 否则断言的「去掉 data 字段」会作用在一个完全不同的结构上。
+
+### 10.57 接口级权限：token 只证明「你是谁」（Z9）
+
+到 Z8 结束，`AdminDispatchController` 只做了一件事：拿 token 查出管理员，查不到就拒绝。
+**背后没有任何权限判断** —— 任何一个后台账号（8 个种子普通管理员里任意一个）都能调 24 个资源的
+全部动作，包括 `admin/add`（给自己建个超管）和 `adminGroup/save`（给自己所在的组加权限）。
+
+前端不是没做权限：`getMenu` 返回的 `permissions` 数组会把没有的菜单和按钮藏掉。但那只防手滑 ——
+请求是裸 HTTP，拿 `X-Token` 直接 POST 就进去了。参考实现的 `AdminCheck` 中间件正是在 HTTP 层堵这个口。
+
+**规则（与 `CommonService::permissionCheck()` 一致，别自己发明）**：
+
+1. `admin.is_admin = 10` 是超级管理员，直接放行。
+   **注意方向**：种子里只有 `admin`(id=5) 是 10，其余 8 个账号是 99 且分属权限递减的组 2~5。
+   如果照着「99 是超管」写，等于所有人都放行，权限体系形同不存在。
+   `AdminAuthService::IS_ADMIN` 这个常量原来是 99（写反了，且没人用），已改成引用 `PermissionService::SUPER_ADMIN`。
+2. 登录态公共接口走白名单：登录/登出/取菜单/7 棵分类树/上传/`monitor/overview`（照抄 `$allowUrl`）。
+3. 其余请求：`管理员 → admin_group_ids → 组.permission_ids → admin_permission.path`，
+   请求 path **直接命中**（接口级权限，种子里只有 monitor 那 4 条 `is_menu=20`）或
+   **按模块前缀映射到菜单 path 后命中**，才算有权限。
+
+**模块映射最容易写错的地方**：必须按「前缀 + `/`」判等且取最长前缀。否则
+`/api/admin/adminLog/getList` 会被 `/api/admin/admin`（管理员）吞掉，变成「看操作日志的人需要有管理员权限」——
+而实际意图恰恰相反：操作日志是给「不是管理员的人」审计用的。
+
+**与参考实现的差异**：拒绝文案不用 `没有权限1/2/3`（原版的调试残留，前端直接弹给用户看），
+改成「没有访问该模块的权限」/「当前账号未分配权限组，请联系超级管理员」。
+另补了 `file` 资源的映射（原版没有这个资源，我们多出来一张上传记录表）。
+
+**验证**（`.doubao/perm-check.ps1`，11 项全过）：
+
+| 账号 | 请求 | 期望 | 实际 |
+|---|---|---|---|
+| admin(超管) | `news/getList`、`adminLog/getList`、`monitor/slowList` | 200 | 200 |
+| zhangwei(组 2) | `news/getList`、`product/getList` | 200 | 200 |
+| zhangwei | `admin/getList`、`adminGroup/getList`、`adminLog/getList`、`monitor/slowList` | 400 | 400 + 没有访问该模块的权限 |
+| zhangwei | `monitor/overview`、`getMenu` | 200（白名单） | 200 |
+
+`getMenu` 返回的菜单只剩 22 个 path（`/home*` + `/website*`），没有 `/system/*`；
+浏览器里以 zhangwei 登录后直接访问 `#/system/admin/index`，前端守卫显示「无权限或找不到页面」，
+与后端返回一致 —— 菜单过滤和接口拒绝用的是同一份权限数据。
+
+测试脚本要临时给 zhangwei 设一个已知密码（种子账号密码未知），跑完 `finally` 里按旧 hash 写回，
+`restored=True` 已验证。单测 `PermissionServiceTest`（10 项 37 断言）覆盖超管、白名单、
+逗号串解析、最长前缀、种子数据的两类账号；`MenuServiceTest` 等 11 项无回归。
+
+**一个附带好处**：`permissionIds()` 每次请求直接查库（两条小结果集），没有进程内缓存，
+所以后台改完某个组的权限**立刻生效**，不需要重启或等缓存过期。代价是每个后台请求多 1~2 次
+覆盖索引查询，实测对 `news/getList` 的耗时没有可感知影响（日志页 100 次平均仍在 11~12 ms 量级）。
 
 ---
 
@@ -2906,6 +2955,7 @@ T1 的已知难点（先记下来，做的时候少踩一遍）：
 | Z8.3 | **已完成（§10.54）** 对照 webman 参考实现修三处「HTTP 200 但功能坏了」：列表搜索（前端传列名，后端只认 keyword）、编辑弹窗正文空白（列表裁了 content）、`select('*')` 泄露 password/salt/token + `pics:null` 崩前端 | `ResourceService::filtered()/stripSecret()`、`AdminResource`（去掉 3 处 list 裁剪） | 搜索 exact/prefix/miss/clear 四态正确；TinyMCE 正文落库并在编辑弹窗回显；admin 行不再带口令列 |
 | Z8.4 | **已完成（§10.55）** 后台操作日志 `admin_log`（对齐 AdminLog 中间件） | `app/Service/Cms/AdminLogService.php`、`AdminDispatchController`/`AdminAuthController` 接入 | `/system/log/index` 显示 101 条、登录行 password 打码、日志页自身不自激；100 次请求平均 11.5 ms |
 | Z8.5 | **已完成（§10.56）** 前台请求日志 `request_log`（`monitor/slowList` 的数据源） | `app/middleware/ApiLogMiddleware.php`、`config/Middleware.php` | `/open/test` + `/message/feedback` 写入两行且 `return_at` 有值；门禁 567 tests 双绿 |
+| Z9 | **已完成（§10.57）** 接口级权限：`is_admin=10` 超管 / 登录态白名单 / 组→权限 id→path（直接命中或模块前缀映射） | `app/Service/Cms/PermissionService.php`、`AdminDispatchController` 接入、`MenuService` 复用解析 | 11 项接口实测全过：普通管理员碰 `/system/*` 与 `monitor/slowList` 一律 code=400，website 模块照常；UI 直接访问 `#/system/admin/index` 被守卫拦 |
 
 ### 12.7 风险与待确认（做之前先定）
 
@@ -2918,6 +2968,8 @@ T1 的已知难点（先记下来，做的时候少踩一遍）：
 5. **14 条无后端的 `/system/*`、`/file*`**：已核实——这些路径在 `admin_permission` 里没有菜单项，
    前端进不去（直接敲 URL 会被路由守卫拦成「无权限或找不到页面」），不需要在兼容层凭空实现。
 6. **关系命名**：webman 版 `with(['news_cate'])` 的键名会直接出现在接口里，TypePHP 侧 `News::cate()` 要映射成 `news_cate` 键，不能顺手改名。
+7. **权限判定以 `is_admin=10` 为准**（§10.57）：库里只有 `admin` 是 10，其余种子账号是 99 且分属权限递减的组。
+   不要被「99 像超管」的直觉骗到，也不要把 `is_admin` 当成 `status` 用（后者 10 才是启用）。
 
 **已知未做（有意留白，不是漏掉）**：
 
