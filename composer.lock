@@ -4,7 +4,7 @@
         "Read more about it at https://getcomposer.org/doc/01-basic-usage.md#installing-dependencies",
         "This file is @generated automatically"
     ],
-    "content-hash": "8c528ab66cc899fbade265227094817b",
+    "content-hash": "437e5d3a57d93239850e69fb0efa7d2f",
     "packages": [
         {
             "name": "typephp-skeleton-core/cache",
@@ -282,6 +282,34 @@
                 "GPL-3.0-or-later"
             ],
             "description": "TypePhpSkeleton ORM: parameter-bound query builder + model base",
+            "transport-options": {
+                "symlink": false,
+                "relative": true
+            }
+        },
+        {
+            "name": "typephp-skeleton-core/rate-limiter",
+            "version": "1.0.0",
+            "dist": {
+                "type": "path",
+                "url": "vendor/typephp-skeleton-core/rate-limiter",
+                "reference": "64debee5f6203e59aebf7b9f817815343b9ccfa5"
+            },
+            "require": {
+                "php": ">=8.4",
+                "typephp-skeleton-core/contracts": "^1.0",
+                "typephp-skeleton-core/redis": "^1.0"
+            },
+            "type": "library",
+            "autoload": {
+                "psr-4": {
+                    "TypePhpSkeleton\\RateLimiter\\": "src/"
+                }
+            },
+            "license": [
+                "GPL-3.0-or-later"
+            ],
+            "description": "TypePhpSkeleton rate limiter: fixed-window counters, in-process and Redis stores",
             "transport-options": {
                 "symlink": false,
                 "relative": true

@@ -445,6 +445,26 @@ final class TestController
     }
 
     /**
+     * GET /api/test/ratelimit：C6 验收——默认 3 次 / 10 秒，`?key=` 可切换桶。
+     *
+     * 连打 4 次：前 3 次 allowed=true、remaining 递减，第 4 次 allowed=false + retry_after>0。
+     */
+    public function ratelimit(Request $request): Response
+    {
+        $started = microtime(true);
+        $key = (string) ($request->query['key'] ?? 'demo');
+        $result = \Support\RateLimits::attempt($key);
+
+        return Response::json([
+            'probe' => 'ratelimit',
+            'driver' => (string) \TypePhpSkeleton\Config\Repository::get('rate_limiter.driver', 'inprocess'),
+            'key' => $key,
+            'result' => $result->toArray(),
+            'elapsed_ms' => round((microtime(true) - $started) * 1000, 3),
+        ], $result->allowed ? 200 : 429);
+    }
+
+    /**
      * GET /api/test/event：C5 验收——类型化事件 + 3 个监听器，`?blocked=1` 演示停止传播。
      */
     public function event(Request $request): Response

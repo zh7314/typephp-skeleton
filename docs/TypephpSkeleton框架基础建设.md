@@ -1,5 +1,6 @@
 # TypephpSkeleton 框架基础建设文档
 
+> 版本：2.7（2026-12-02）。2.7 修订：①C6 `rate-limiter` 包（固定窗口、进程内 + Redis 存储、429 语义）落地，见 §10.26；②§10.1 补 C6 完成记录；③全仓 448 用例 / 1909 断言、自检 19 checks、AOT 147 文件，`/api/test/ratelimit` 连打 4 次 200/200/200/429 实测通过。
 > 版本：2.6（2026-12-02）。2.6 修订：①C5 `event` 包（类型化事件、类监听器、停止传播、实例缓存）落地，见 §10.25；②§10.1 补 C5 完成记录；③全仓 434 用例 / 1842 断言、自检 18 checks、AOT 142 文件，`/api/test/event` 与 `?blocked=1` 两条链路实测通过。
 > 版本：2.5（2026-12-02）。2.5 修订：①C4 `validation` 包（18 条内置规则、点号字段、ValidationException）落地，见 §10.24；②§10.1 补 C4 完成记录；③二进制实测抓到 3 个新 AOT 缺陷（引用变量重绑、游标变量类型锁死、联合类型实参分派），修复方式进 §10.24 与《开发与组件规范》T17；④全仓 422 用例 / 1814 断言、自检 17 checks、AOT 134 文件、`/api/test/validation` 实测通过。
 > 版本：2.4（2026-12-02）。2.4 修订：①C3 `session` 包（Session/SessionManager/file+redis handler、cookie 下发、regenerate）落地，见 §10.23；②§10.1 补 C3 完成记录；③修 `Exception/SessionException.php` 命名空间漏写 `\Exception` 导致的重复声明，并把 `support/Autoload.php` 的 `require` 改 `require_once`（双 autoloader 下会重复加载）；④全仓 402 用例 / 1717 断言、AOT 112 文件、`/api/test/session` 两连击验收通过。
@@ -383,6 +384,7 @@ F1 登录 → F2 鉴权 → F3 日志 → F4 三域 → F5 分类树 → F6–F1
 |---|---|---|
 | A0 工程基线 | 根 `composer.json` 加 `require-dev`（PHPUnit 11.5 / php-cs-fixer 3.x）、`version: 1.0.0` 与 `^1.0` 约束；`.php-cs-fixer.dist.php`（@PSR12 + `declare_strict_types`）；`phpunit.xml`（suites: app / contracts / database） | `composer dump-autoload -o --strict-psr` 零告警；`php-cs-fixer --dry-run` 零差异 |
 | A1 contracts 依赖倒置 | `Request`/`Response` 下沉 contracts；`MiddlewareInterface::process(Request, callable): Response`；新增 `SessionHandlerInterface`、`LoggerInterface`(PSR-3)、`CacheInterface`、`EventDispatcherInterface`、`EventListenerInterface` | contracts 19 用例（含反射锁方法集的 `ContractsTest`） |
+| C6 rate-limiter 包 | 新包 `rate-limiter`：`RateLimiter`（attempt/check/reset）、`RateLimitResult`、`InProcessStore`（可注入时钟）、`RedisStore`（INCR + EXPIRE）；`config/RateLimiter.php` 4 常量 + Registry + `support/RateLimits.php` 门面；`/api/test/ratelimit`（超限 429）、phpunit `rate-limiter` suite、自检第 19 项 | rate-limiter 13 用例 / 42 断言；全仓 448 用例 / 1909 断言 / 0 跳过；自检 19 checks；AOT 编译 147 文件；连打 4 次 200/200/200/429、retry_after=10（详见 §10.26） |
 | C5 event 包 | 新包 `event`：`Event` 基类（stopPropagation）、`Dispatcher`（按事件类名索引、注册幂等、实例按类缓存、按序执行）、`InvalidListener`；`config/Event.php::LISTENERS` + Registry `event.listeners` + `support/Events.php` 门面；示例 `App\Event\UserRegistered` + 3 个监听器、`/api/test/event`、phpunit `event` suite、自检第 18 项 | event 11 用例 / 21 断言；全仓 434 用例 / 1842 断言 / 0 跳过；自检 18 checks；AOT 编译 142 文件；二进制实测顺序链路与 `?blocked=1` 停止传播（详见 §10.25） |
 | C4 validation 包 | 新包 `validation`：`Validator`（规则串/数组解析、nullable/sometimes、点号字段、只回第一条错误）、`RuleRegistry`（18 条规则 `match` 显式分发）、`Rules/*` 18 个规则类、`Arr` 点号读写、`ValidationException`；新增 `/api/test/validation`、phpunit `validation` suite、自检第 17 项 | validation 19 用例 / 96 断言；全仓 422 用例 / 1814 断言 / 0 跳过；自检 17 checks；AOT 编译 134 文件；二进制实测合法子集裁剪 + 5 条中文错误文案（详见 §10.24） |
 | C3 session 包 | 新包 `session`：`Session`（惰性 start、get/set/put/pull/forget/flush、regenerate 先毁旧再换 ID、只在脏/fresh 时写）、`SessionManager`（cookie 解析/下发、handler 按 store 选型）、`FileSessionHandler`（tmp+rename、ID 校验）、`RedisSessionHandler`（`SET EX`）；`config/Session.php` + Registry 10 键 + `TYPEPHP_SKELETON_SESSION_*`；`GET /api/test/session`、phpunit `session` suite、自检第 16 项；顺带修 Exception 命名空间漏段与 `require`→`require_once` | session 23 用例 / 84 断言；全仓 402 用例 / 1717 断言 / 0 跳过；自检 16 checks；AOT 编译 112 文件；cookie 两连击实测 fresh→非 fresh、visits 递增（详见 §10.23） |
@@ -1407,6 +1409,37 @@ docker run --rm --network typephp-skeleton_default `
 | AOT 编译 | 142 文件，`Build successful` |
 | 镜像 | 重建后 `RestartCount` 0；7 个验收端点全 200 |
 | 接口 | 普通请求 `handled_by=["AssignDefaultRole","SendWelcomeMail","WriteAuditLog"]`、`stopped=false`、0.028ms；`?blocked=1` 时只剩前两个、`stopped=true` |
+
+### 10.26 C6 rate-limiter 包（已完成）
+
+**固定窗口，两种存储一套判定**
+
+| 角色 | 职责 |
+|---|---|
+| `RateLimiter` | `attempt(key)` 记一次并判定；`check(key)` 只读；`reset(key)` 清零。`remaining / retryAfter / resetAt` 只算一份 |
+| `InProcessStore` | 进程内 `array` 桶，`hit/peek/clear`；时间源 `now()` 独立，测试用子类推进时钟 |
+| `RedisStore` | `INCR` + 首次 `EXPIRE`，`peek` 读值与 TTL；`del` 清零 |
+| `RateLimitResult` | 只读结果（allowed / limit / remaining / retry_after / reset_at / count），可直接 `toArray()` |
+
+**为什么固定窗口**：内存 O(1)、实现简单；代价是窗口边界可能放过接近 2 倍流量。登录、发信、验证码这类「不需要绝对精确、只要拦住脚本」的场景够用；要平滑必须滑动窗口/令牌桶，C 阶段不做。
+
+**进程内 vs Redis**：`InProcessStore` 每个 worker 各算各的、重启清零，只适合单机兜底；多实例精确限流必须 `redis` 驱动（`TYPEPHP_SKELETON_RATE_LIMITER_DRIVER=redis`）。
+
+**Redis 的原子性取舍**：`INCR` 本身原子，「count == 1 才 EXPIRE」在极端并发下可能漏一次 EXPIRE，key 最多晚一个窗口过期，不会漏限流；严格原子要 Lua `EVAL`，redis 包暂不提供。与 cache 的 `INCRBY` 结论一致。
+
+**接线**：`config/RateLimiter.php` 4 个常量（DRIVER/LIMIT/WINDOW/PREFIX）→ Registry 登记 → `support/RateLimits.php` 门面按驱动装配 → `GET /api/test/ratelimit`（超限返回 HTTP 429）。第一方包累计 **17 个**。
+
+**验收**
+
+| 门禁 | 结果 |
+|---|---|
+| 单测 | rate-limiter 13 用例 / 42 断言（进程内 4 + 判定 6 + Redis 集成 3） |
+| 全仓单测 | compose 网络内 **448 用例 / 1909 断言全绿、0 跳过** |
+| 自检 | 19 checks, 0 failed（新增「3 次放行、第 4 次拒绝且 retry_after>0」） |
+| 风格 | 248 文件零差异 |
+| AOT 编译 | 147 文件，`Build successful` |
+| 镜像 | 重建后 `RestartCount` 0 |
+| 接口 | 同一 key 连打 4 次：`200 / 200 / 200 / 429`，`count` 1→4、`remaining` 2→0，第 4 次 `retry_after=10`、耗时 <0.1ms |
 
 ---
 

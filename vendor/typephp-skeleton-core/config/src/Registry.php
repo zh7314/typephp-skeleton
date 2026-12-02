@@ -100,6 +100,12 @@ final class Registry
 
             // config/Event.php
             'event.listeners' => static fn (): array => \Config\Event::LISTENERS,
+
+            // config/RateLimiter.php
+            'rate_limiter.driver' => static fn (): string => \Config\RateLimiter::DRIVER,
+            'rate_limiter.limit' => static fn (): int => \Config\RateLimiter::LIMIT,
+            'rate_limiter.window' => static fn (): int => \Config\RateLimiter::WINDOW,
+            'rate_limiter.prefix' => static fn (): string => \Config\RateLimiter::PREFIX,
         ];
     }
 
@@ -118,6 +124,7 @@ final class Registry
             'cache' => \Config\Cache::class,
             'session' => \Config\Session::class,
             'event' => \Config\Event::class,
+            'rate_limiter' => \Config\RateLimiter::class,
         ];
     }
 }

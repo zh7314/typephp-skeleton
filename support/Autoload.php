@@ -33,6 +33,7 @@ final class Autoload
         'TypePhpSkeleton\\Session\\' => 'vendor/typephp-skeleton-core/session/src/',
         'TypePhpSkeleton\\Validation\\' => 'vendor/typephp-skeleton-core/validation/src/',
         'TypePhpSkeleton\\Event\\' => 'vendor/typephp-skeleton-core/event/src/',
+        'TypePhpSkeleton\\RateLimiter\\' => 'vendor/typephp-skeleton-core/rate-limiter/src/',
     ];
 
     public static function boot(): void

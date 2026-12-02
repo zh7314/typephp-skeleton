@@ -205,6 +205,26 @@ final class SelfCheck
         );
         \Support\Events::reset();
 
+        // 16. 限流（C6）：进程内存储 3 次额度，第 4 次拒绝且 retry_after > 0
+        $limiter = new \TypePhpSkeleton\RateLimiter\RateLimiter(
+            new \TypePhpSkeleton\RateLimiter\InProcessStore(),
+            3,
+            10,
+            'selfcheck:'
+        );
+        $allowed = 0;
+        for ($i = 0; $i < 3; $i++) {
+            if ($limiter->attempt('k')->allowed) {
+                $allowed++;
+            }
+        }
+        $denied = $limiter->attempt('k');
+        $check(
+            'rate limiter (3 allowed, 4th denied with retry_after)',
+            $allowed === 3 && $denied->allowed === false && $denied->retryAfter > 0 && $denied->count === 4,
+            'allowed=' . $allowed . ' 4th=' . var_export($denied->allowed, true) . ' retry=' . $denied->retryAfter
+        );
+
         return $cases;
     }
 

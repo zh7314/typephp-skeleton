@@ -1014,6 +1014,22 @@ Support\Events::dispatch(new UserRegistered(42, 'user@example.com'));
 
 验收：`GET /api/test/event`（3 个监听器按序执行）、`GET /api/test/event?blocked=1`（第 2 个监听器停止传播）。
 
+## 限流（C6）
+
+`vendor/typephp-skeleton-core/rate-limiter`：固定窗口计数，`InProcessStore`（单机兜底）与 `RedisStore`（多实例，`INCR` + `EXPIRE`）两种存储，判定逻辑只写一份。
+
+```php
+$result = Support\RateLimits::attempt('login:1.2.3.4');   // 默认 3 次 / 10 秒
+$result->allowed;      // false 时接口应回 429
+$result->remaining;    // 剩余额度
+$result->retryAfter;   // 窗口剩余秒数（放行时为 0）
+```
+
+配置在 `config/RateLimiter.php`（DRIVER / LIMIT / WINDOW / PREFIX），环境变量 `TYPEPHP_SKELETON_RATE_LIMITER_*` 覆盖；
+多实例把 `DRIVER=redis` 打开。进程内实现**每个 worker 各算各的**，只适合开发与兜底。
+
+验收：`GET /api/test/ratelimit` 连打 4 次 → 200 / 200 / 200 / 429。
+
 ## 路线图（对应总体规划）
 
 - [x] 骨架：目录 / vendor/typephp-skeleton-core 组件化 / 配置类 / 路由 / Docker 双构建路径
@@ -1044,7 +1060,8 @@ Support\Events::dispatch(new UserRegistered(42, 'user@example.com'));
 - [x] C3 session 包（Session/SessionManager、file+redis handler、cookie 下发与 regenerate；`/api/test/session`）
 - [x] C4 validation 包（18 条内置规则、点号字段、ValidationException；`/api/test/validation`）
 - [x] C5 event 包（类型化事件、类监听器、停止传播；`/api/test/event`）
-- [ ] C6 rate-limiter / C7 captcha（C 阶段剩余）
+- [x] C6 rate-limiter 包（固定窗口、进程内 + Redis、429 语义；`/api/test/ratelimit`）
+- [ ] C7 captcha（C 阶段剩余）
 - [ ] D1–D5 通讯基建（WebSocket / TCP / Timer / SSE）、E1–E4 工程化（CI 六道门禁、双库矩阵、验收包）
 - [x] G3 AOT 编译（107 文件）+ G6 镜像重建与端点冒烟（2026-12-02，`/api/test/cache`、`/api/test/redis` 全绿，`RestartCount` 0）
 - [ ] T1 **TypePHP IDE Helper**（用户要求排到最后）：为框架类生成 `.phpstorm.meta.php` + 模型属性 docblock，
