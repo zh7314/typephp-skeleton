@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace App\Controller\Admin;
 
 use App\Service\Cms\AdminAuthService;
+use App\Service\Cms\AdminLogService;
 use Support\AdminInput;
 use Support\ApiResponse;
 use Support\Captchas;
@@ -61,6 +62,8 @@ final class AdminAuthController
                 AdminInput::get($request, 'code'),
             );
 
+            AdminLogService::write($request, $admin, 'admin', 'login');
+
             return ApiResponse::ok([
                 'token' => (string) ($admin['token'] ?? ''),
                 'name' => (string) ($admin['name'] ?? ''),
@@ -82,6 +85,7 @@ final class AdminAuthController
             $admin = $this->currentAdmin($request);
             if ($admin !== null) {
                 AdminAuthService::logout((int) ($admin['id'] ?? 0));
+                AdminLogService::write($request, $admin, 'admin', 'logout');
             }
 
             // token 已失效也回成功：登出的语义是「清掉本地凭证」，不该拦住前端跳登录页
@@ -125,6 +129,8 @@ final class AdminAuthController
                 AdminInput::get($request, 'newPassword'),
                 AdminInput::get($request, 'confirmNewPassword'),
             );
+
+            AdminLogService::write($request, $admin, 'admin', 'changePwd');
 
             return ApiResponse::ok(null, '修改成功');
         } catch (\InvalidArgumentException $e) {

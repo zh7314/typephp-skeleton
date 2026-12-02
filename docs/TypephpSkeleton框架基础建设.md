@@ -2661,6 +2661,39 @@ config 4、log 10/48、apiLog 10/16——**25/25 全部 0 失败请求、0 conso
    `admin.token`（单 token 设计），浏览器里的旧 cookie 立刻失效，页面表现是「表格永远暂无数据」。
    顺序必须是：先跑接口验收，再跑 `login.mjs` 刷新浏览器登录态，最后跑 UI 脚本。
 
+### 10.55 操作日志一直不写（`admin_log` 是死表）
+
+webman 的 `app/middleware/AdminLog.php` 挂在后台路由组上：**每个 `/api/admin/*` 请求写一行
+`admin_log`**，前端「操作日志」页读的就是这张表。兼容层从 Z1 到 Z8 都没实现这一层，
+所以那个页面永远只有种子里的 48 条，用户改十条新闻也不会多出一条 —— 看起来像「日志功能坏了」。
+
+新增 `app/Service/Cms/AdminLogService.php`，在三个位置接入：
+
+| 位置 | 记什么 |
+|---|---|
+| `AdminDispatchController::resolve()` 鉴权之后 | 24 个资源的所有 action（含未实现的 → 顺手暴露「有人调了不存在的接口」） |
+| `AdminAuthController::login()` 成功分支 | `admin/login`，`admin_id` 这时才知道 |
+| `logout` / `changePwd` | 登出与改密是敏感操作，必须留痕 |
+
+字段按 webman 对齐：`method` / `url` / `route_name`（`resource/action`）/ `path`（带 query）/
+`request_ip` / `data`（请求体 JSON）/ `admin_id` / `admin_name` / `route_desc`。
+
+**两处刻意偏离原版**：
+
+1. **不记 `adminLog/*` 和 `monitor/*`**。原版会记，于是「操作日志」页每翻一页就多一条自己的日志，
+   刷新几次表就涨几十行；监控页 5 秒轮询一次更是刷屏。这两个资源是纯读、纯旁路，跳过。
+2. **`data` 里的口令打码**。原版把 `$request->all()` 整个 `json_encode` 进库，登录请求的明文密码
+   就这么存进了 `admin_log.data`。这里对 `password` / `newPassword` / `oldPassword` /
+   `userPassword` / `confirmNewPassword` / `token` 统一写 `***`。
+
+`route_desc` 优先查 `admin_permission.path`（原版做法），查不到退化成「资源中文名 - 动作中文」
+（`新闻 - 列表`）。种子权限表里只有 monitor 那 4 条是 API 路径，其余全是前端路由，
+所以原版这一列其实大面积空白。
+
+**验证**：`AdminLogServiceTest`（2 项）覆盖「写进去了 / 口令没明文 / 自身不记」；
+接口实测 `news/getList` 后 `admin_log` 52 → 53，新行 `route_desc='新闻 - 列表'`、
+`admin_name='超级管理员222'`、`request_ip=172.26.0.1`；`adminLog/getList` 前后 count 不变（不自激）。
+
 ---
 
 ## 11 后续任务

@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace App\Controller\Admin;
 
 use App\Service\Cms\AdminAuthService;
+use App\Service\Cms\AdminLogService;
 use Support\AdminResource;
 use Support\ApiResponse;
 use TypePhpSkeleton\Contracts\Request;
@@ -54,6 +55,9 @@ final class AdminDispatchController
         if ($admin === null) {
             return ApiResponse::fail('未登录或登录已过期');
         }
+
+        // 操作日志（对齐 webman 的 AdminLog 中间件）：写在鉴权之后，才拿得到 admin_id/real_name
+        AdminLogService::write($request, $admin, $resource, $action);
 
         // Z6 监控：不是表资源，单独分流
         if ($resource === 'monitor') {
