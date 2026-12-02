@@ -485,6 +485,17 @@ final class TestController
     }
 
     /**
+     * GET /api/test/timer：D4 验收——进程内定时任务是否在跑、异常是否隔离。
+     *
+     * 计数器是进程内的（多副本时每个副本各一份），所以响应带 pid；
+     * `ticks` 应随 uptime 增长，`once_ran` 最多 1，`boom_runs` 增长但 ticks 不受影响。
+     */
+    public function timer(Request $request): Response
+    {
+        return Response::json(['probe' => 'timer'] + \App\Timer\DemoTimers::snapshot());
+    }
+
+    /**
      * GET /api/test/captcha/verify：C7 验收——一次性校验。
      *
      * 正确返回 200；错误/过期/重放统一 422，`reason` 区分具体原因。

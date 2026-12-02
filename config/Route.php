@@ -66,6 +66,8 @@ final class Route
         // C7 验收用：生成 SVG/算术验证码（?type=arithmetic，?debug=1 回填答案），校验一次性
         $routes->get('/api/test/captcha', [TestController::class, 'captcha']);
         $routes->get('/api/test/captcha/verify', [TestController::class, 'captchaVerify']);
+        // D4 验收：进程内定时任务（tick / after / 异常隔离）
+        $routes->get('/api/test/timer', [TestController::class, 'timer']);
 
         // B8 后台只读接口：筛选 / 排序 / 详情 / 分类树（全部走 Builder，排序字段走白名单）
         $routes->get('/api/cms/news', [NewsController::class, 'index']);

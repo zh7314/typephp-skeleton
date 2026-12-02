@@ -11,6 +11,7 @@ use TypePhpSkeleton\Http\SwooleRequestAdapter;
 use TypePhpSkeleton\Http\SwooleResponseWriter;
 use TypePhpSkeleton\Server\Connection\ConnectionRegistry;
 use TypePhpSkeleton\Server\Listener\WebSocketListener;
+use TypePhpSkeleton\Server\Timer\TimerService;
 
 /**
  * Swoole 协程 HTTP 监听器（Swoole 类型边界之一）。
@@ -31,6 +32,7 @@ final class HttpServer
         private readonly bool $compression = true,
         private readonly ?WebSocketHandlerInterface $webSocketHandler = null,
         private readonly string $webSocketPath = '/ws',
+        private readonly ?TimerService $timers = null,
     ) {
     }
 
@@ -74,6 +76,11 @@ final class HttpServer
             $self->drain($server, $inflight);
         });
         echo 'serve: drain trigger armed (flag: ' . $this->config->drainFlagFile . ', poll: 50ms)' . "\n";
+
+        if ($this->timers !== null) {
+            $this->timers->start();
+            echo 'serve: timers started (tasks=' . $this->timers->count() . ', sweep=' . $this->timers->sweepSeconds() . "s)\n";
+        }
 
         echo 'serve: listening on ' . $this->config->address()
             . ' (Swoole 协程 HTTP, pid: ' . getmypid()
@@ -128,6 +135,10 @@ final class HttpServer
         }
         $inflight->beginDrain();
         echo 'shutdown: draining (inflight=' . $inflight->count() . ")\n";
+        // 先停定时任务：否则调度协程可能在排空期间继续写响应/日志
+        if ($this->timers !== null) {
+            $this->timers->stop();
+        }
         $drained = $inflight->waitUntilIdle(
             (float) $this->config->gracefulTimeout,
             static function (float $seconds): void {

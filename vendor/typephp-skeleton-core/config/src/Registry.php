@@ -46,6 +46,10 @@ final class Registry
             'server.drain_flag_file' => static fn (): string => \Config\Server::DRAIN_FLAG_FILE,
             'server.websocket_path' => static fn (): string => \Config\Server::WEBSOCKET_PATH,
 
+            // config/Timer.php
+            'timer.enabled' => static fn (): bool => \Config\Timer::ENABLED,
+            'timer.sweep_seconds' => static fn (): float => \Config\Timer::SWEEP_SECONDS,
+
             // config/Database.php
             'database.servers' => static fn (): array => \Config\Database::SERVERS,
             'database.default_server' => static fn (): int => \Config\Database::DEFAULT_SERVER,
@@ -137,6 +141,7 @@ final class Registry
             'event' => \Config\Event::class,
             'rate_limiter' => \Config\RateLimiter::class,
             'captcha' => \Config\Captcha::class,
+            'timer' => \Config\Timer::class,
         ];
     }
 }

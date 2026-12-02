@@ -1066,7 +1066,7 @@ pwsh -NoProfile -File scripts/gate.ps1 -SkipAot -SkipSmoke   # 快速档
 
 六道：`composer validate` → `php-cs-fixer --dry-run` → 自检（20 checks）→ phpunit（容器内，可选 5.7/8.0 双库）
 → AOT 编译（`Build successful`）→ 镜像重建 + 端点冒烟（`/doctor`、`/api/test/aot` 的 `required_failed=0`、
-captcha/random/admin/static 全 200、`RestartCount=0`）。
+captcha/random/admin/static/timer 全 200、`RestartCount=0`）。
 
 CI 见 `.github/workflows/ci.yml`：托管 runner 跑 static 与单测矩阵（mysql 8.0 / 5.7 + redis），
 AOT 与镜像冒烟依赖私有 builder 镜像，放在 self-hosted runner 上 `workflow_dispatch` 手动触发。
@@ -1108,6 +1108,20 @@ docker run --rm --network typephp-skeleton_default -v "${PWD}:/app" -w /app \
   `Call to undefined method`（AOT 下表现为握手成功但收不到帧）；每条 WS 连接占一个协程；
 - 已知边界：注册表是进程内的，多副本下广播只覆盖本副本，跨副本要接 Redis。
 
+## 定时任务（D4）
+
+进程内 `TimerService`（不用 `Swoole\Timer`——AOT 下会静默退出）：
+
+```php
+$timers = new TimerService(0.05, null, $errorHandler);
+$timers->tick('report.metrics', 60.0, fn () => Metrics::flush());
+$timers->after('bootstrap.warmup', 3.0, fn () => Cache::warm());
+```
+
+- 先推进 next 再执行 → 回调抛异常不会连触发；慢任务不补跑积压；任务异常隔离；
+- `Config\Timer::ENABLED` 总开关（`TYPEPHP_SKELETON_TIMER_ENABLED=0` 可关），`SWEEP_SECONDS` 默认 0.05；
+- 验收：`curl http://localhost:8080/api/test/timer`，`ticks` 应≈`uptime`、`once_ran` 恒为 1、`boom_runs` 增长但 ticks 不受影响。
+
 ## 路线图（对应总体规划）
 
 - [x] 骨架：目录 / vendor/typephp-skeleton-core 组件化 / 配置类 / 路由 / Docker 双构建路径
@@ -1145,7 +1159,8 @@ docker run --rm --network typephp-skeleton_default -v "${PWD}:/app" -w /app \
 - [x] E0 多副本扩容（`TYPEPHP_SERVER_WORKERS=N` + `SO_REUSEPORT`：random 2.6–3.0×、admin 1.36×、static 1.87×；`docker stop` 0.4s 优雅退出）
 - [x] D1 连接注册表（`ConnectionRegistry`：connectionId / uid / group、sendToUid/Group、断连摘索引、`closeAll`）
 - [x] D2 WebSocket（同端口 `/ws` 升级 + `recv()` 收帧循环 + 回声示例；AOT 实测 upgrade/ping/echo/close 全通）
-- [ ] D3–D5 通讯基建（TCP 协议 / Timer / SSE）、E2/E4 工程化（CI 收尾、验收包）
+- [x] D4 定时任务（`TimerService`：tick/after/取消/异常隔离/不补跑积压；`/api/test/timer` 实测 ticks≈uptime）
+- [ ] D3 / D5 通讯基建（TCP 协议 / SSE）、E2/E4 工程化（CI 收尾、验收包）
 - [x] G3 AOT 编译（107 文件）+ G6 镜像重建与端点冒烟（2026-12-02，`/api/test/cache`、`/api/test/redis` 全绿，`RestartCount` 0）
 - [ ] T1 **TypePHP IDE Helper**（用户要求排到最后）：为框架类生成 `.phpstorm.meta.php` + 模型属性 docblock，
       让 IDE 认识 `Config\*` 常量、`Model` 的动态列、`Response::json()` 返回类型；详见
@@ -1171,3 +1186,4 @@ docker run --rm --network typephp-skeleton_default -v "${PWD}:/app" -w /app \
 10. `curl "http://localhost:8080/api/test/cms?page=1&pageSize=5"` 返回 `table=typephp_cms.news`、`page.total=24`、`first_news_cate.name` 非空、`permission_roots=3`（B7）
 11. `curl "http://localhost:8080/api/cms/news?cate=6&sortBy=create_at&sortDir=desc"` 返回只含 `news_cate_id=6`；`sortBy=evil` → 400；`/api/cms/news/999999` → 404（B8）
 12. `POST /api/cms/news` 建一条 → 201 且响应里的 `count/admin_id/create_at` 与 `SELECT` 结果一致；`PUT` 只改传入字段；`DELETE` 两次依次 200 / 404（B9）
+

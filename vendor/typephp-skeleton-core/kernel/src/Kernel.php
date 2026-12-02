@@ -70,12 +70,26 @@ final class Kernel
 
         $wsPath = (string) \TypePhpSkeleton\Config\Repository::get('server.websocket_path', '/ws');
 
+        // D4：定时任务宿主。关闭开关时传 null，服务端不会起调度协程。
+        $timers = null;
+        if ((bool) \TypePhpSkeleton\Config\Repository::get('timer.enabled', true)) {
+            $timers = new \TypePhpSkeleton\Server\Timer\TimerService(
+                (float) \TypePhpSkeleton\Config\Repository::get('timer.sweep_seconds', 0.05),
+                null,
+                static function (string $name, \Throwable $e): void {
+                    echo 'timer: task failed name=' . $name . ' ' . $e->getMessage() . "\n";
+                },
+            );
+            \App\Timer\DemoTimers::boot($timers);
+        }
+
         \TypePhpSkeleton\Server\ServerManager::run(
             RouterHandler::make(),
             \TypePhpSkeleton\Server\ListenConfig::fromConfig(),
             (bool) \TypePhpSkeleton\Config\Repository::get('server.http_compression', true),
             $wsPath === '' ? null : new \App\WebSocket\EchoHandler(),
             $wsPath,
+            $timers,
         );
     }
 

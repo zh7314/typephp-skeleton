@@ -1,5 +1,6 @@
 # TypephpSkeleton 框架基础建设文档
 
+> 版本：3.4（2026-12-02）。3.4 修订：①D4 `TimerService` 落地（tick/after/命名取消/异常隔离/慢任务不补跑积压），9 用例 34 断言；②AOT 二进制实测：`/api/test/timer` 的 ticks 随 uptime 增长、`once_ran=1`、`boom_runs` 增长且不影响 ticks；③`Config\Timer`（ENABLED / SWEEP_SECONDS）与 `timer.*` 注册表键；④持连接下 `docker stop` 0.37s / exit 0。
 > 版本：3.3（2026-12-02）。3.3 修订：①D1 `ConnectionRegistry`（connectionId / uid / group 三索引、断连自动摘除）落地，9 用例 131 断言；②D2 WebSocket 落地：同端口 `/ws` 升级 + 收帧循环 + 回声示例，AOT 二进制实测 upgrade/welcome/ping-pong/echo/close 全通过；③SP3 结论修正：`Swoole\Http\Response` 无 `on()`，WS 必须用阻塞 `recv()` 循环，每条连接占一个协程；④8 副本对照数据补入压测报告（random 回落、admin +27%）。
 > 版本：3.2（2026-12-02）。3.2 修订：①多副本扩容落地（entrypoint 拉起 N 副本 + `SO_REUSEPORT`），副本数默认 `auto`=`min(nproc, 4)`，见 §10.31；②修 `DrainTrigger` 删标记文件导致多副本只有 1 个退出的缺陷（单测改为断言 flag 保留给兄弟副本）；③实测 1 vs 4 副本：random 2.6–3.0×、admin 1.36×、static 1.87×，`docker stop` 0.4s / exit 0；④7 道门禁 469 用例 × 双库全绿；⑤副本崩溃自愈列为 T2 待决策（用户要求先不处理）。
 > 版本：3.1（2026-12-02）。3.1 修订：①E1 六道门禁脚本化（`scripts/gate.ps1`，`-DualDb` 双库）与 CI（`.github/workflows/ci.yml`：static / test 矩阵 / self-hosted AOT）落地，见 §10.30；②§10.1 补 E1 记录；③本地一次跑通 7 道门禁：468 用例 × 双库、AOT 155 文件、4 端点 200、`RestartCount=0`。
@@ -1678,6 +1679,47 @@ $response->upgrade();
 
 **已知边界**：注册表是进程内的，4 副本下 `sendToUid/broadcast` 只覆盖本副本（跨副本要接 Redis 订阅）；
 心跳超时策略目前是「recv 30s 超时 → ping 探活失败即断」，没有独立的 idle 计时器。
+
+---
+
+### 10.33 D4 进程内定时任务（已完成）
+
+**为什么自己写**：`Swoole\Timer::tick` 在 AOT 下会让进程静默退出（exit 255，A3 阶段实测），
+所以调度器是「一个协程 + 50ms 轮询 + 自己算到期时间」，不碰 Swoole 的 Timer。
+
+| 能力 | 方法 | 说明 |
+|---|---|---|
+| 周期 | `tick(name, interval, callback)` | 同名覆盖注册 |
+| 一次性 | `after(name, delay, callback)` | 触发后自动摘除 |
+| 取消 | `cancel(name)` / `has` / `names` | 命名管理，返回 bool |
+| 执行 | `runDue(?now)` | 纯逻辑，可喂假时间单测；返回本次触发条数 |
+| 生命周期 | `start()` / `stop()` / `isRunning()` | 由 `HttpServer` 在 listen 前启动、drain 开始时停止 |
+| 观测 | `stats()` | tasks / runs / errors / last_run_at / running |
+
+三条关键语义：
+
+1. **先推进 next 再执行回调**：回调抛异常、重入或耗时都不会造成同一周期连触发；
+2. **慢任务不补跑积压**：落后时直接把 next 设到「now + interval」，避免卡顿后的雪崩；
+3. **异常隔离**：每个任务独立 try/catch，错误计数 + 回调名上报，其它任务照常跑。
+
+**二进制实测**（`/api/test/timer`，4 副本，各副本独立计数）：
+
+```
+uptime 9.98  ticks=9  once_ran=1 boom_runs=1
+uptime 14.07 ticks=14 once_ran=1 boom_runs=2
+uptime 17.16 ticks=17 once_ran=1 boom_runs=3
+日志: timer: task failed name=demo.boom demo task failure (expected)
+```
+
+ticks ≈ uptime（1s 任务没被 5s 抛异常任务拖垮）、`once_ran` 恒为 1、`boom_runs` 正常增长——
+三项一起证明「周期 / 一次性 / 异常隔离」都成立。停机 `docker stop` 0.37s、exit 0。
+
+**配置**：`Config\Timer::ENABLED`（总开关，关闭时 Kernel 传 null，不注册任务也不起调度协程）、
+`SWEEP_SECONDS`（默认 0.05）；注册表键 `timer.enabled` / `timer.sweep_seconds`，可用
+`TYPEPHP_SKELETON_TIMER_ENABLED=0` 关闭。
+
+**边界**：精度是 sweep 级（50ms），不适合毫秒级定时；任务跑在调度协程里，长阻塞任务会拖慢同进程其它任务
+（要并行就自己 `Coroutine::create`）；计数器/状态是进程内的，多副本各一份。
 
 ---
 
