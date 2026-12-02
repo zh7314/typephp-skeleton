@@ -2886,12 +2886,30 @@ T1 的已知难点（先记下来，做的时候少踩一遍）：
 | Z5 | **已完成（§10.45）** 上传：`uploadPic` / `uploadFile`（白名单 jpg/jpeg/png/gif + 附件白名单、`public/upload/` 落盘、随机重命名、`file` 台账、图片内容嗅探）+ 修 `file.create_at` 为 int 时间戳 | `app/controller/Admin/UploadController.php` | 上传后 `curl` 能取回文件；非法扩展名 400 |
 | Z6 | **已完成（§10.46）** 监控：`monitor/{overview,tableStatus,slowList,cleanSlow}`（`tableStatus` 读 `information_schema.TABLES`，`slowList` 在 SQL 里现算 `return_at-create_at`，`cleanSlow` 有 100ms/1 天下限） | `app/Service/Cms/MonitorService.php`、`app/controller/Admin/MonitorController.php` | 四个端点均返回 code 200；tableStatus 与 `/api/server/tables` 数据一致 |
 | Z7 | **已完成（§10.47）** 前台收尾：`OpenController`（`/open/test` + 3 个前台上传 + `/message/feedback`）、`UploadService` 抽取、`getVersion`、限流改 Redis 共享 + `RateLimits::allow()` fail-open | `app/controller/Open/OpenController.php`、`app/Service/Cms/UploadService.php`、`Support\RateLimits::allow()` | 前台 5 条端点实测通过；4 副本下限流真实生效（3 次后 400）；`getVersion` 无 token 可用。**admin_ui 浏览器联调未做**：前端目录不在本机，改用「契约自查 + 端到端 curl 覆盖」 |
+| Z8 | **已完成（§10.51/§10.52）** 真实 admin_ui 联调：headless Edge + CDP 跑 25 页；修 3 处出参契约（`monitor/overview` 嵌套、`tableStatus` 裸数组、`cleanSlow` 返回 `deleted`、上传补 `src`/`fileName`）、CORS 补 `X-Token`；20 个新增弹窗真提交，修 1364（非空无默认列补默认值） | `.doubao/ui/*.mjs`（gitignore）、`MonitorService`、`UploadService`、`config/Cors.php`、`ResourceService::fillRequired()` | 25 页 24 通 1 崩（`/system/log` 路径写成 `/system/log/index` 才对）；20 个新增 19 落库 1 是前端串接口；22 张表 count 回基线 |
+| Z8.2 | **已完成（§10.53）** dashboard 近 14 天趋势 `business.content_trend`；个人中心改密全链路（含 SQL 回滚护栏） | `MonitorService::contentTrend()`、`.doubao/ui/trend-check.mjs`、`change-pwd.mjs` | 趋势图 `canvas=2` 且空态消失；改密 code 200 + 库内 hash 变化 + `restored=true` |
+| Z8.3 | **已完成（§10.54）** 对照 webman 参考实现修三处「HTTP 200 但功能坏了」：列表搜索（前端传列名，后端只认 keyword）、编辑弹窗正文空白（列表裁了 content）、`select('*')` 泄露 password/salt/token + `pics:null` 崩前端 | `ResourceService::filtered()/stripSecret()`、`AdminResource`（去掉 3 处 list 裁剪） | 搜索 exact/prefix/miss/clear 四态正确；TinyMCE 正文落库并在编辑弹窗回显；admin 行不再带口令列 |
+| Z8.4 | **已完成（§10.55）** 后台操作日志 `admin_log`（对齐 AdminLog 中间件） | `app/Service/Cms/AdminLogService.php`、`AdminDispatchController`/`AdminAuthController` 接入 | `/system/log/index` 显示 101 条、登录行 password 打码、日志页自身不自激；100 次请求平均 11.5 ms |
+| Z8.5 | **已完成（§10.56）** 前台请求日志 `request_log`（`monitor/slowList` 的数据源） | `app/middleware/ApiLogMiddleware.php`、`config/Middleware.php` | `/open/test` + `/message/feedback` 写入两行且 `return_at` 有值；门禁 567 tests 双绿 |
 
 ### 12.7 风险与待确认（做之前先定）
 
 1. **密码算法**：`md5(md5(pwd + salt))` 是既成事实，兼容期只能照抄；单独排一条技术债，后续加 bcrypt 并双写迁移。
 2. **硬删除**：`delete` 真删行，`GlobalCode::DELETE=99` 的软删约定在 webman 版没落地；照现状复刻，但要在文档里标明，避免以后误以为有回收站。
-3. **过滤是精确匹配**：`title` 传"秋叶原"只能命中标题完全等于"秋叶原"的记录。前端搜索框若依赖模糊，需要单独确认后再加 `LIKE`（B8 的 `whereAnyLike` 已具备能力）。
+3. **过滤是精确匹配**：`filters` 白名单（`is_show`、`platform`、`news_cate_id`…）仍是精确匹配，
+   这点保持不变。**搜索列已改为 LIKE**（§10.54）：前端把 `title`/`name` 这类列名直接并进表格请求，
+   只认 `keyword` 会让搜索框静默失效，所以 `search` 白名单的列一律 `%值%` 模糊。
 4. **验证码依赖 Redis**：C0 的 `redis` 服务是硬前置；Redis 不可用时 `getCaptcha` 必须明确报错，不能静默降级。
-5. **14 条无后端的 `/system/*`、`/file*`**：需要确认前端是否保留这些页面，不保留就从 `admin_ui` 里删掉调用，别在 Z 阶段凭空实现。
+5. **14 条无后端的 `/system/*`、`/file*`**：已核实——这些路径在 `admin_permission` 里没有菜单项，
+   前端进不去（直接敲 URL 会被路由守卫拦成「无权限或找不到页面」），不需要在兼容层凭空实现。
 6. **关系命名**：webman 版 `with(['news_cate'])` 的键名会直接出现在接口里，TypePHP 侧 `News::cate()` 要映射成 `news_cate` 键，不能顺手改名。
+
+**已知未做（有意留白，不是漏掉）**：
+
+- **多图上传没走真实选文件**：`sc-upload-multiple` 只在编辑弹窗挂载时验证了不崩（`pics` NULL → 空串），
+  没做「选两张图 → 上传 → 拿到 `a.png,b.png` → 保存」。单图上传已完整验证。
+- **`productCate` 页新增/编辑写的是 `news_cate` 表**：`admin_ui` 自身调
+  `$API.website.newsCate.add/save/getTree`，属于前端 bug，兼容层无法修，已记录待报上游。
+- **`request_log` / `admin_log` 没有自动清理**：两张表只会增。原版也没有，需要时用后台的删除按钮或定时任务。
+- **`.doubao/ui/*.mjs` 那套 CDP 巡检脚本没进仓库**：依赖本机 Edge + dev server，属于手动验收工具，
+  换机器即失效；要固化应先抽掉硬编码路径并加启动前置检查。
