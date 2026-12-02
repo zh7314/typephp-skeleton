@@ -2694,6 +2694,18 @@ webman 的 `app/middleware/AdminLog.php` 挂在后台路由组上：**每个 `/a
 接口实测 `news/getList` 后 `admin_log` 52 → 53，新行 `route_desc='新闻 - 列表'`、
 `admin_name='超级管理员222'`、`request_ip=172.26.0.1`；`adminLog/getList` 前后 count 不变（不自激）。
 
+前端页面是 `/system/log/index`（**不是** `/system/log`，后者会让守卫直接报「无权限或找不到页面」，
+权限表 id=32 的 path 就是带 `/index` 的）。实测该页 `共 101 条`，每行显示
+「留言 - 列表 · /api/admin/message/getList」，登录那条的请求参数是
+`{"username":"admin","password":"***",...}` —— 打码在页面上直接可见。
+
+**代价**：100 次 `news/getList` 顺序压测，平均 11.5 ms/请求（含 1 次 `insert`），
+`admin_log` 增加正好 100 行。这个量级对后台够用；真到高并发再考虑异步队列落盘。
+
+**压测时踩的假象**：第一次压测得到「100 次请求只写 32 条日志」，原因是那串 token 早已被
+`accept-cms.ps1` 的 logout 清掉，请求全是 `code=400 未登录`——而鉴权在写日志之前，本来就不该记。
+判断「日志有没有写」之前，先确认请求本身是 200 + `code=200`。
+
 ---
 
 ## 11 后续任务
