@@ -2651,6 +2651,21 @@ config 4、log 10/48、apiLog 10/16——**25/25 全部 0 失败请求、0 conso
 | 删除 | 列表消失，`news` 回到 24 条基线 |
 | 网络失败 / console 错误 | 0 / 0 |
 
+**多图上传补测（`pics` 字段，`sc-upload-multiple`）**
+
+之前只验证了「编辑弹窗挂载不崩」，这轮把选文件也走通（`upload-multi.mjs`）：
+`DOM.setFileInputFiles` 一次塞两个文件 → 两次 `/api/admin/uploadPic` 都 code=200 →
+`form.pics` 变成 `/upload/…/a.png,/upload/…/b.png` → 保存后库里 `pics` 两条 →
+重开编辑弹窗，`sc-upload-multiple` 的 `modelValue` 两条、缩略图两张 → 删除后列表消失。
+
+两个坑：
+
+- 多图组件的 file input 是弹窗里的**第二个**（第 1 个是封面单图，`multiple=false`），
+  按 `accept` 分辨不出来，得看 `el.multiple`。
+- 校验「编辑是否回显」不要去猜父组件的方法名（`save` / `submit` 各家不同），
+  直接读 `document.querySelector('.sc-upload-multiple').__vueParentComponent.props.modelValue`，
+  这才是 `el-upload` 真正拿到的值。
+
 **脚本自己的两个坑，记下来免得重复踩**：
 
 1. `docker exec mysql -e "...WHERE title='中文'"` 在 Windows 上会因控制台编码把中文变成 `?`，
@@ -2906,8 +2921,7 @@ T1 的已知难点（先记下来，做的时候少踩一遍）：
 
 **已知未做（有意留白，不是漏掉）**：
 
-- **多图上传没走真实选文件**：`sc-upload-multiple` 只在编辑弹窗挂载时验证了不崩（`pics` NULL → 空串），
-  没做「选两张图 → 上传 → 拿到 `a.png,b.png` → 保存」。单图上传已完整验证。
+- **多图上传已补测**（§10.54）：选两个文件 → 两次上传 → `pics` 逗号拼接 → 落库 → 编辑回显两张 → 删除。
 - **`productCate` 页新增/编辑写的是 `news_cate` 表**：`admin_ui` 自身调
   `$API.website.newsCate.add/save/getTree`，属于前端 bug，兼容层无法修，已记录待报上游。
 - **`request_log` / `admin_log` 没有自动清理**：两张表只会增。原版也没有，需要时用后台的删除按钮或定时任务。
