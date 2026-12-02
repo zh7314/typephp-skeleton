@@ -6,6 +6,7 @@ namespace Config;
 
 use App\Controller\Admin\AdminAuthController;
 use App\Controller\Admin\AdminDispatchController;
+use App\Controller\Admin\AdminMenuController;
 use App\Controller\Cms\NewsController;
 use App\Controller\IndexController;
 use App\Controller\Server\StatusController;
@@ -74,6 +75,16 @@ final class Route
         $routes->get('/api/test/sse/push', [TestController::class, 'ssePush']);
         // E 验收：往 WS 连接推一条（?uid=u1 定向，缺省广播；跨副本走 Redis 中继）
         $routes->get('/api/test/ws/push', [TestController::class, 'wsPush']);
+
+        // Z4 菜单与下拉树（单段路径，进不了通配形态）
+        $routes->post('/api/admin/getMenu', [AdminMenuController::class, 'getMenu']);
+        $routes->post('/api/admin/getGroupTree', [AdminMenuController::class, 'groupTree']);
+        $routes->post('/api/admin/getMenuTree', [AdminMenuController::class, 'menuTree']);
+        $routes->post('/api/admin/getNewsCateTree', [AdminMenuController::class, 'newsCateTree']);
+        $routes->post('/api/admin/getVideoCateTree', [AdminMenuController::class, 'videoCateTree']);
+        $routes->post('/api/admin/getProductCateTree', [AdminMenuController::class, 'productCateTree']);
+        $routes->post('/api/admin/getDownloadCateTree', [AdminMenuController::class, 'downloadCateTree']);
+        $routes->post('/api/admin/getBannerCateTree', [AdminMenuController::class, 'bannerCateTree']);
 
         // Z1 后台兼容层：前端全部 POST /api/admin/{resource}/{action}；
         // 未实现的 action 由控制器回 code=404 但 HTTP 仍 200（docs §12.1）

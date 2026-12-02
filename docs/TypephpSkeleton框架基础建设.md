@@ -2161,6 +2161,44 @@ curl -s -X POST http://127.0.0.1:8080/api/admin/noSuch/action
 
 ---
 
+### 10.44 Z4 菜单与下拉树：getMenu + 7 棵 get*Tree（已完成）
+
+**动机**：登录后前端第一件事就是拉菜单。菜单不对，`admin_ui` 左侧栏是空的，后面所有页面都进不去。
+7 棵下拉树则是各列表页「分类选择器」的数据源——它们和菜单共用同一套「自关联表折成树」的逻辑。
+
+**交付物**：
+
+| 交付物 | 内容 |
+|---|---|
+| `app/Service/Cms/MenuService.php` | `menu($admin)`：`{dashboardGrid, permissions, menu}`；`tree($table)`：`id/parent_id` 折成带 `children` 的树；`permissionIds()`：管理员 → 组 → 逗号分隔权限 id |
+| `app/controller/Admin/AdminMenuController.php` | `getMenu` + 7 个树方法（各一行转调 `tree($request, 表名)`，AOT 不能按字符串调方法） |
+| `config/Route.php` | 8 条显式路由（单段路径，进不了 `{resource}/{action}` 通配） |
+| 测试 | `tests/MenuServiceTest.php` 5 条（超管全集、受限组过滤、无组为空、菜单层级且不含接口级权限、分类树嵌套） |
+
+**与 docs §12 的一处偏差（以数据为准）**：文档写「`is_admin=99` 跳过权限校验」，但库里只有
+`admin` 是 `is_admin=10`（组 1，权限 id 覆盖全部 33 条），其余 4 个种子账号都是 `99`，
+分属权限递减的组 2~5。若按 99 跳过，这 4 个组就形同虚设、权限体系等于不存在。
+因此按 **`is_admin=10` 为超级管理员**实现；若 Z7 联调发现参考实现确实相反，改 `MenuService::IS_ADMIN` 一处即可。
+
+**实现要点**：
+
+- 菜单只取 `is_menu=10`（`20` 是接口级权限，进了 `permissions` 但不进 `menu`，否则侧边栏会多出四个假菜单）；
+- `permissions` 进的是**全部 path**（含接口级），前端按钮级鉴权要用；
+- 树节点只在有子节点时带 `children` 键，前端据此判断是否可展开；
+- `dashboardGrid` 目前没有配置来源，回空数组（前端按「无卡片」渲染），Z7 时按实际需求补。
+
+**实测（AOT 镜像）**：
+
+| 场景 | 结果 |
+|---|---|
+| 超管 `getMenu` | `code=200`，3 个根菜单 `/home` / `/website` / `/system`，`/website` 下 17 个子项，`permissions` 33 条（含 `/api/admin/monitor/*`） |
+| 7 棵 `get*Tree` | 全部 `code=200`：group 5 根、menu 3 根、newsCate 5 根、videoCate 3 根、productCate 5 根、downloadCate 5 根、bannerCate 3 根 |
+| 无 token | `code=400 未登录或登录已过期` |
+
+**验收**：门禁七道全绿 **549 用例 / 2,574 断言**（较 Z3 增 5 条）；`accept.ps1` 27 项全绿。
+
+---
+
 ## 11 后续任务
 
 | # | 任务 | 为什么排最后 | 交付物 | 验收 |
@@ -2299,7 +2337,7 @@ T1 的已知难点（先记下来，做的时候少踩一遍）：
 | Z1 | **已完成（§10.41）** 契约层：`support/ApiResponse.php`（`code/msg/data`、失败恒 200）+ 后台通配分发骨架 | `support/ApiResponse.php`、`app/controller/Admin/AdminDispatchController.php`、通配路由 | `curl -X POST /api/admin/news/getList` → HTTP 200 + `{"code":404,...}` |
 | Z2 | **已完成（§10.42）** 鉴权：`support/AdminInput.php`（表单/JSON 双通道）+ `AdminAuthService`（md5(md5+salt)、token 24h、status 校验）+ 验证码（一次性、有尝试上限）+ `login/logout/getInfo/changePwd` | `app/service/Cms/AdminAuthService.php`、`app/controller/Admin/AdminAuthController.php`、`support/AdminInput.php` | 登录拿 token、带 token 调 `getInfo` 200；错 token → `code=400`；改密码全链路实测通过 |
 | Z3 | **已完成（§10.43）** 通用 CRUD：`Support\AdminResource` 注册表（24 资源：表/列白名单/过滤列/搜索列/分类关联）+ `ResourceService`（分页/全量/详情/新增/保存/删除、空串不生效、固定 id desc、分类批量嵌套、admin 密码哈希）+ 鉴权上移到通配入口 | `support/AdminResource.php`、`app/Service/Cms/ResourceService.php`、`app/controller/Admin/AdminResourceController.php` | 24 资源 `getList` 均返回 `{count,list}`；`add/save/delete` 与 webman 版响应一致 |
-| Z4 | 树与菜单：`getMenu`（按权限过滤 `admin_permission`）+ 7 棵 `get*Tree` | `app/Service/Cms/MenuService.php` | admin_ui 左侧菜单能渲染；`is_admin=99` 看到全部 |
+| Z4 | **已完成（§10.44）** 树与菜单：`getMenu`（`admin_permission` → `{dashboardGrid,permissions,menu}`，按 `admin_group.permission_ids` 过滤）+ 7 棵 `get*Tree`；超管判定按数据改为 `is_admin=10`（文档原写 99） | `app/Service/Cms/MenuService.php`、`app/controller/Admin/AdminMenuController.php` | admin_ui 左侧菜单能渲染；受限组看不到越权菜单 |
 | Z5 | 上传：`uploadPic` / `uploadFile`（扩白名单 jpg/jpeg/png/gif、`public/upload/` 落盘、返回可访问 URL） | `app/Controller/Admin/UploadController.php` | 上传后 `curl` 能取回文件；非法扩展名 400 |
 | Z6 | 监控：`monitor/{overview,tableStatus,slowList,cleanSlow}`（`tableStatus` 接 `SchemaReader`，`slowList` 读 `request_log`/慢查询日志） | `app/Controller/Admin/MonitorController.php` | 四个端点均返回 code 200；tableStatus 与 `/api/server/tables` 数据一致 |
 | Z7 | admin_ui 联调：`VUE_APP_API_BASEURL` 指 `http://127.0.0.1:8080`，跑 登录 → 新闻列表 → 新增/编辑/删除 → 菜单 全链路 | 无代码，联调记录写进 `docs/测试与压测手册.md` | 浏览器无 4xx/5xx；列表分页 total 与库一致；写操作后刷新列表可见 |
