@@ -6,7 +6,9 @@ namespace App\Service\Cms;
 
 use App\Model\Cms\Admin;
 use InvalidArgumentException;
+use Support\AdminInput;
 use Support\Captchas;
+use TypePhpSkeleton\Contracts\Request;
 
 /**
  * 后台登录 / 令牌 / 改密（Z2，照抄 webman 版行为）。
@@ -128,6 +130,22 @@ final class AdminAuthService
             return;
         }
         Admin::updateById($adminId, ['token' => null, 'token_time' => null]);
+    }
+
+    /**
+     * 从请求里取 token：`X-Token` 头优先，其次 body/query 的 `X-Token`。
+     *
+     * 后者是 webman 版的遗留约定（下载链接会把 token 拼在参数里），
+     * 后台所有受保护端点统一走这里，避免各处各写一遍。
+     */
+    public static function tokenFrom(Request $request): string
+    {
+        $header = $request->header('x-token');
+        if ($header !== '') {
+            return $header;
+        }
+
+        return AdminInput::get($request, 'X-Token');
     }
 
     /**

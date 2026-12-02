@@ -1,0 +1,150 @@
+<?php
+
+declare(strict_types=1);
+
+namespace Tests;
+
+use App\Service\Cms\ResourceService;
+use InvalidArgumentException;
+use PHPUnit\Framework\TestCase;
+use Support\AdminResource;
+use TypePhpSkeleton\Database\ConnectionFactory;
+
+/**
+ * Z3：通用 CRUD 的集成验证（连真库，不可达则 skip）。
+ *
+ * 重点不是「能不能查」，而是几条会静默出错的契约：
+ * - 空串过滤不得生效（否则前端清空搜索框后什么都查不到）；
+ * - 列表不得带 longtext（content），否则 news 列表一页几百 KB；
+ * - add/save 只接受白名单列（前端传 token/id 不能被写进库）；
+ * - 写操作之后自己清理，不污染种子数据。
+ */
+final class ResourceServiceTest extends TestCase
+{
+    protected function setUp(): void
+    {
+        try {
+            $pdo = ConnectionFactory::make((int) \Config\Database::DEFAULT_SERVER);
+            $ok = $pdo->query("SHOW TABLES FROM typephp_cms LIKE 'news'")->fetchColumn() !== false;
+            unset($pdo);
+        } catch (\PDOException $e) {
+            self::markTestSkipped('mysql 不可达：' . $e->getMessage());
+        }
+        if (!$ok) {
+            self::markTestSkipped('typephp_cms 未初始化（02_cms.sql 未执行）');
+        }
+    }
+
+    public function testRegistryCoversAllResources(): void
+    {
+        $names = AdminResource::names();
+        self::assertCount(24, $names);
+        foreach ($names as $name) {
+            self::assertNotNull(AdminResource::get($name), '资源未登记：' . $name);
+        }
+    }
+
+    public function testGetListShapeAndCateNesting(): void
+    {
+        $page = ResourceService::getList('news', ['page' => '1', 'pageSize' => '2']);
+
+        self::assertArrayHasKey('count', $page);
+        self::assertArrayHasKey('list', $page);
+        self::assertLessThanOrEqual(2, count($page['list']));
+
+        $row = $page['list'][0];
+        self::assertArrayHasKey('news_cate', $row);
+        self::assertArrayNotHasKey('content', $row, '列表不应返回 content');
+    }
+
+    public function testGetListWithoutPageSizeReturnsAll(): void
+    {
+        $all = ResourceService::getList('news', []);
+        self::assertSame($all['count'], count($all['list']));
+        self::assertGreaterThan(1, $all['count']);
+    }
+
+    public function testEmptyFilterIsIgnored(): void
+    {
+        $all = ResourceService::getList('newsCate', []);
+        $filtered = ResourceService::getList('newsCate', ['is_show' => '']);
+
+        self::assertSame($all['count'], $filtered['count']);
+    }
+
+    public function testGetOneMissingThrows(): void
+    {
+        $this->expectException(InvalidArgumentException::class);
+        ResourceService::getOne('news', ['id' => '999999']);
+    }
+
+    public function testUnknownResourceThrows(): void
+    {
+        $this->expectException(InvalidArgumentException::class);
+        ResourceService::getList('nope', []);
+    }
+
+    public function testAddSaveDeleteLifecycle(): void
+    {
+        $id = ResourceService::add('news', [
+            'news_cate_id' => '6',
+            'title' => 'Z3 测试临时新闻',
+            'short_title' => 'z3-tmp',
+            'is_show' => '10',
+            'platform' => 'pc',
+            'lang' => 'zh-cn',
+            // 白名单外的字段必须被丢弃
+            'count' => '999',
+            'token' => 'hack',
+        ], 5);
+        self::assertGreaterThan(0, $id);
+
+        try {
+            $row = ResourceService::getOne('news', ['id' => (string) $id]);
+            self::assertSame('Z3 测试临时新闻', $row['title']);
+            self::assertSame(0, (int) $row['count'], 'count 不在写入白名单里');
+            self::assertSame(5, (int) $row['admin_id'], 'admin_id 由当前登录人补上');
+
+            $rows = ResourceService::save('news', ['id' => (string) $id, 'title' => 'Z3 改名']);
+            self::assertSame(1, $rows);
+            self::assertSame('Z3 改名', ResourceService::getOne('news', ['id' => (string) $id])['title']);
+        } finally {
+            ResourceService::remove('news', ['id' => (string) $id]);
+        }
+
+        $this->expectException(InvalidArgumentException::class);
+        ResourceService::remove('news', ['id' => (string) $id]);
+    }
+
+    public function testAddWithIdThrows(): void
+    {
+        $this->expectException(InvalidArgumentException::class);
+        ResourceService::add('news', ['id' => '1', 'title' => 'x']);
+    }
+
+    public function testAdminPasswordIsHashedOnAdd(): void
+    {
+        $id = ResourceService::add('admin', [
+            'name' => 'z3-tmp-admin',
+            'password' => 'secret',
+            'salt' => 'zzzz',
+            'status' => '10',
+            'is_admin' => '10',
+        ]);
+        self::assertGreaterThan(0, $id);
+
+        try {
+            $row = ResourceService::getOne('admin', ['id' => (string) $id]);
+            self::assertSame(md5(md5('secret' . 'zzzz')), $row['password']);
+            self::assertSame('zzzz', $row['salt']);
+        } finally {
+            ResourceService::remove('admin', ['id' => (string) $id]);
+        }
+    }
+
+    public function testAdminAddWithoutPasswordThrows(): void
+    {
+        $this->expectException(InvalidArgumentException::class);
+        ResourceService::add('admin', ['name' => 'z3-tmp-no-pwd']);
+    }
+}

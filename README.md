@@ -1235,6 +1235,10 @@ docker run --rm --network typephp-skeleton_default -v "${PWD}:/app" -w /app \
       `md5(md5(pwd+salt))`、token 24 小时、`status=10` 才放行；验证码一次性且有尝试上限；
       `getCaptcha/login/logout/getInfo/changePwd` 五条端点；AOT 实测「登录→改密→再登录→改回→登出」
       全链路通过，见 docs §10.42）
+- [x] Z3 通用 CRUD（`support/AdminResource.php` 注册 24 个资源：表名、可写列白名单、过滤列、
+      搜索列、分类关联；`ResourceService` 一套代码实现 getList/getAll/getOne/add/save/delete，
+      空串不生效、排序固定 id desc、列表裁掉 longtext、分类批量嵌套；鉴权上移到通配入口；
+      24 资源 `getList` 与 news 增删改全链路 AOT 实测通过，见 docs §10.43）
 - [ ] **Z 阶段：CMS 接口对齐（最后一批，排在 T1 之后）**：把 `D:\code\zx-webman-cms`（webman 2.2.3）的
       **164 条 `/api/admin/**`** 接口在 TypePHP 上复刻为兼容层（全 POST、`{code,msg,data}`、HTTP 恒 200、
       `X-Token` 鉴权、`md5(md5(pwd+salt))` 密码），并接通前端 `C:\Users\zx\Desktop\phpmyadmin\admin_ui`。
@@ -1248,7 +1252,7 @@ docker run --rm --network typephp-skeleton_default -v "${PWD}:/app" -w /app \
    20 个 HTTP 端点 → `/events` 收 `: connected` → WS 冒烟 → TCP `ping→pong`，共 27 项；
    改过源码用 `-Rebuild`，模拟全新环境用 `-Fresh`（会清数据卷）
 1. `php tests/run.php` 全 PASS（23 项，断言逻辑在 `support/SelfCheck.php`，与 `tests/SelfCheckTest.php` 共用同一份）
-2. `php vendor/bin/phpunit` 全绿（534 用例 / 2,503 断言，mysql80 与 mysql57 各一遍；连不到 MySQL 时 database / schema / Cms* 集成用例自动 skip）
+2. `php vendor/bin/phpunit` 全绿（544 用例 / 2,551 断言，mysql80 与 mysql57 各一遍；连不到 MySQL 时 database / schema / Cms* 集成用例自动 skip）
 3. `php vendor/bin/php-cs-fixer fix --dry-run` 零差异
 4. `docker compose build app` 编译零报错、容器可启动
 5. `curl http://localhost:8080/` 返回 TypePhpSkeleton JSON

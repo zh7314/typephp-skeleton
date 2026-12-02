@@ -19,7 +19,7 @@ use TypePhpSkeleton\Contracts\Response;
  * 不在 `{resource}/{action}` 形态里，必须单独注册路由。
  *
  * 入参一律走 `AdminInput`（表单优先、JSON 兜底）；
- * 令牌 `X-Token` 请求头优先，其次 body/query（webman 版会把 token 拼进下载链接）。
+ * 令牌统一用 `AdminAuthService::tokenFrom()`（头优先、body/query 兜底）。
  */
 final class AdminAuthController
 {
@@ -139,16 +139,6 @@ final class AdminAuthController
     /** @return array<string, mixed>|null */
     private function currentAdmin(Request $request): ?array
     {
-        return AdminAuthService::adminByToken($this->token($request));
-    }
-
-    private function token(Request $request): string
-    {
-        $header = $request->header('x-token');
-        if ($header !== '') {
-            return $header;
-        }
-
-        return AdminInput::get($request, 'X-Token');
+        return AdminAuthService::adminByToken(AdminAuthService::tokenFrom($request));
     }
 }

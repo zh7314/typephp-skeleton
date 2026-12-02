@@ -2040,6 +2040,9 @@ curl -s -X POST http://127.0.0.1:8080/api/admin/noSuch/action
 此时立刻打别的请求约三成会落到尚未监听完的副本上直接超时（单副本复测 0/20，4 副本恢复后 0/20，
 只在启动窗口内出现）。`accept.ps1` 的就绪判定因此改成**连续 3 次 200**。
 
+> 注：Z3 起这个通配入口加了鉴权，未带 `X-Token` 时先回 `code=400 未登录或登录已过期`；
+> 带有效 token 才是上面的语义（未实现资源/动作 `code=404`）。
+
 ---
 
 ### 10.42 Z2 后台鉴权：验证码 / 登录 / token / getInfo / changePwd（已完成）
@@ -2093,6 +2096,68 @@ curl -s -X POST http://127.0.0.1:8080/api/admin/noSuch/action
 | 登出 | `POST /api/admin/logout` + `X-Token` | `code=200`，随后同一 token 失效 |
 
 **验收**：门禁七道全绿 **534 用例 / 2,503 断言**（较 Z1 增 9 条）；`scripts/accept.ps1` 27 项全绿。
+
+---
+
+### 10.43 Z3 通用 CRUD：24 资源 × 6 动作（已完成）
+
+**动机**：Z2 打通了「进得来」，Z3 要让「用得起来」——后台 90% 的操作是列表、详情、增删改，
+24 张表如果按 144 个动作逐个写，既写不完也无法维护。这里的赌注是：
+**资源之间的差异是数据，不是逻辑**，所以用一张注册表驱动同一套执行代码。
+
+**交付物**：
+
+| 交付物 | 内容 |
+|---|---|
+| `support/AdminResource.php` | 24 条资源定义：表名、可写列白名单（`columns`）、列表列（`list`，news/product 等裁掉 longtext）、精确过滤列（`filters`）、关键字列（`search`）、分类关联（`cate`）、时间戳列（`stamp`） |
+| `app/Service/Cms/ResourceService.php` | 六个动作的实现：`getList/getAll/getOne/add/save/remove`。分页、过滤、排序、分类嵌套、时间戳、admin 密码哈希都在这里 |
+| `app/controller/Admin/AdminResourceController.php` | 只有一个 `match ($action)` 的 6 分支 |
+| `app/controller/Admin/AdminDispatchController.php` | 鉴权上移到这里；资源判定改为「注册表里有就交给通用控制器」，不再需要 24 个分支 |
+| 测试 | `tests/ResourceServiceTest.php` 10 条（注册表完整性、分页形状、不分页、空过滤器、缺记录、白名单丢弃、生命周期、admin 密码哈希） |
+
+**为什么不是「24 个薄子类」**：docs §12.6 最初写的是 24 个子类，但 TypePHP AOT 不允许
+`$obj->{$method}()`，每个子类仍要自己写一遍 6 个动作的 `match`，144 个分支里 95% 是重复。
+改成「注册表 + 6 个动作」后，控制器的分支数从 144 降到 6，且新增一个资源只需在注册表加一行。
+代价是资源级特殊逻辑（目前只有 admin 的密码）需要显式判断，这一处代价远小于复制 24 遍。
+
+**契约细节（与 docs §12.1 对齐，Z7 联调时以实际前端为准）**：
+
+| 动作 | 入参 | 出参 `data` |
+|---|---|---|
+| `getList` | `page` / `pageSize`（省略或 0 = 不分页）、过滤列、`keyword` | `{count, list}`，每行附 `news_cate` 等分类对象 |
+| `getAll` | 同上（忽略分页） | `{count, list}`（与 getList 同形，便于前端复用同一段渲染） |
+| `getOne` | `id` | 单行（含分类对象） |
+| `add` | 字段；带 `id` 直接报错 | `{id}` |
+| `save` | `id` + 字段 | `{rows}` |
+| `delete` | `id` | `{rows}`；删不到报「记录不存在或已删除」 |
+
+**四条刻意的限制**：
+
+1. **写入只认白名单**：`columns` 之外的键（`id`/`token`/`count`/`create_at`）全部丢弃。
+   `count`、`view_count` 这类计数字段不进白名单——计数只能由业务逻辑递增，不能让前端随便写。
+2. **空串不生效**：过滤与写入都跳过空串。前者保证「清空搜索框 = 不过滤」，后者避免
+   「没填的字段把原值覆盖成空」。
+3. **排序固定 `id DESC`**：后台列表不开放任意排序，也就不存在把用户串拼进 `ORDER BY` 的可能。
+4. **鉴权在通配入口统一做**：未登录连「哪些资源存在」都不返回，新增资源不可能漏鉴权。
+
+**实测（AOT 镜像，4 副本）**：
+
+| 场景 | 结果 |
+|---|---|
+| 24 个资源 `getList`（`page=1&pageSize=2`） | 全部 `code=200`，`count` 与库内行数一致（news 24 / admin 9 / adminPermission 33 ...） |
+| 列表形状 | news 返回 15 个列表列 + `news_cate` 对象，**不含 `content`** |
+| 不分页 | `pageSize` 省略时返回全部 24 条，`count=24` |
+| 过滤 | `news_cate_id=6` → 只含 6 分类的 6 条；`title=""` 被忽略 |
+| 关键字 | `keyword=a` 走 `title/short_title` 的 `whereAnyLike` |
+| 详情 | `id=1` 带 `content` 与 `news_cate`；不存在 → `code=400 记录不存在` |
+| 新增 | 回 `id`；`admin_id` 自动填当前登录人（实测 5）；`create_at` 自动填 |
+| 新增带 id | `code=400 新增不能带 id` |
+| 保存 | `rows=1`，`update_at` 刷新，标题改后详情可读到 |
+| 删除 | `rows=1`；再删同一条 → `code=400 记录不存在或已删除` |
+| 未知动作 / 未知资源 | `code=404`，HTTP 200 |
+| 无 token / 错 token | `code=400 未登录或登录已过期` |
+
+**验收**：门禁七道全绿 **544 用例 / 2,551 断言**（较 Z2 增 10 条，`ResourceServiceTest` 在容器内连真库执行）。
 
 ---
 
@@ -2233,7 +2298,7 @@ T1 的已知难点（先记下来，做的时候少踩一遍）：
 |---|---|---|---|
 | Z1 | **已完成（§10.41）** 契约层：`support/ApiResponse.php`（`code/msg/data`、失败恒 200）+ 后台通配分发骨架 | `support/ApiResponse.php`、`app/controller/Admin/AdminDispatchController.php`、通配路由 | `curl -X POST /api/admin/news/getList` → HTTP 200 + `{"code":404,...}` |
 | Z2 | **已完成（§10.42）** 鉴权：`support/AdminInput.php`（表单/JSON 双通道）+ `AdminAuthService`（md5(md5+salt)、token 24h、status 校验）+ 验证码（一次性、有尝试上限）+ `login/logout/getInfo/changePwd` | `app/service/Cms/AdminAuthService.php`、`app/controller/Admin/AdminAuthController.php`、`support/AdminInput.php` | 登录拿 token、带 token 调 `getInfo` 200；错 token → `code=400`；改密码全链路实测通过 |
-| Z3 | 通用 CRUD：抽象 `AdminResourceController`（六件套：分页/全量/单条/新增/保存/删除，事务、过滤非空精确、固定 id desc）+ 24 个薄子类 + 参数 schema | `app/Controller/Admin/*`、`app/Service/Cms/ResourceService.php` | 24 资源 `getList` 均返回 `{count,list}`；`add/save/delete` 与 webman 版响应一致 |
+| Z3 | **已完成（§10.43）** 通用 CRUD：`Support\AdminResource` 注册表（24 资源：表/列白名单/过滤列/搜索列/分类关联）+ `ResourceService`（分页/全量/详情/新增/保存/删除、空串不生效、固定 id desc、分类批量嵌套、admin 密码哈希）+ 鉴权上移到通配入口 | `support/AdminResource.php`、`app/Service/Cms/ResourceService.php`、`app/controller/Admin/AdminResourceController.php` | 24 资源 `getList` 均返回 `{count,list}`；`add/save/delete` 与 webman 版响应一致 |
 | Z4 | 树与菜单：`getMenu`（按权限过滤 `admin_permission`）+ 7 棵 `get*Tree` | `app/Service/Cms/MenuService.php` | admin_ui 左侧菜单能渲染；`is_admin=99` 看到全部 |
 | Z5 | 上传：`uploadPic` / `uploadFile`（扩白名单 jpg/jpeg/png/gif、`public/upload/` 落盘、返回可访问 URL） | `app/Controller/Admin/UploadController.php` | 上传后 `curl` 能取回文件；非法扩展名 400 |
 | Z6 | 监控：`monitor/{overview,tableStatus,slowList,cleanSlow}`（`tableStatus` 接 `SchemaReader`，`slowList` 读 `request_log`/慢查询日志） | `app/Controller/Admin/MonitorController.php` | 四个端点均返回 code 200；tableStatus 与 `/api/server/tables` 数据一致 |
