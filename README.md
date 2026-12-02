@@ -1269,6 +1269,8 @@ docker run --rm --network typephp-skeleton_default -v "${PWD}:/app" -w /app \
 0. `pwsh -NoProfile -File scripts/accept.ps1`（E4 验收包）一条命令全绿：起容器 → 等 `/doctor` →
    20 个 HTTP 端点 → `/events` 收 `: connected` → WS 冒烟 → TCP `ping→pong`，共 27 项；
    改过源码用 `-Rebuild`，模拟全新环境用 `-Fresh`（会清数据卷）
+0.5 `pwsh -NoProfile -File scripts/accept-cms.ps1`（Z 契约验收）54 项：登录/菜单/7 棵树/24 资源 getList/
+   news 增改删/4 条上传/监控 4 条/前台 5 条/限流 3+1/登出失效，跑完自动清测试数据（见 docs §10.50）
 1. `php tests/run.php` 全 PASS（23 项，断言逻辑在 `support/SelfCheck.php`，与 `tests/SelfCheckTest.php` 共用同一份）
 2. `php vendor/bin/phpunit` 全绿（560 用例 / 2,633 断言，mysql80 与 mysql57 各一遍；连不到 MySQL 时 database / schema / Cms* 集成用例自动 skip）
 3. `php vendor/bin/php-cs-fixer fix --dry-run` 零差异

@@ -2426,6 +2426,36 @@ HTTP 还能用是因为忙的是 TCP 协程所在的副本事件循环之外的�
 
 ---
 
+### 10.50 Z 阶段契约验收：`scripts/accept-cms.ps1`（54 项，一条命令）
+
+**动机**：Z1–Z7 的验收一直是手工 `curl` 拼出来的，换台机器就得重来一遍。`accept.ps1`（E4）覆盖的是
+框架能力，不碰 CMS 契约；这个脚本把这几天的手工验证固化成可重复的 54 项。
+
+**覆盖**：
+
+| 分组 | 项数 | 内容 |
+|---|---|---|
+| 前置与版本 | 2 | `/doctor`（读 `data.sapi`）、`getVersion` 免 token |
+| 登录 | 3 | 取验证码 → 登录拿 token → `getInfo` → 错 token 必须拒绝 |
+| 菜单与树 | 8 | `getMenu`（menu/permissions 非空）+ 7 棵 `get*Tree` |
+| 24 资源 | 24 | 每个 `getList` 必须返回 `{count,list}` |
+| news 全链路 | 3 | add → save（并回读确认标题变了）→ delete（并确认 `getOne` 拒绝） |
+| 上传 | 5 | 后台 pic/file、前台 pic/file 均能取回；前台 `.php` 改名必须 400 |
+| 监控 | 4 | overview / tableStatus / slowList（minMs 被抬到 100）/ cleanSlow（非法阈值拒绝） |
+| 前台 | 3 | `/open/test`、`/message/feedback` 成功、空内容 400 |
+| 限流 | 1 | 清 Redis 桶后连打 4 次，必须 `200,200,200,400` |
+| 登出 | 1 | logout 后旧 token 失效 |
+| 清理 | — | 删测试留言/新闻/上传文件、清 rate 键（`-SkipCleanup` 可跳过） |
+
+**脚本化登录的关键**：生产口径 `APP_DEBUG=0`，`getCaptcha?debug=1` 不回答案；答案按需从 file 缓存里读，
+缓存文件名 = `sha1("cache:captcha:<key>")`（与 `FileStore::pathFor()` 同一算法），正文是
+`{"answer":"XXXX","attempts":0,"expires_at":...}`。这条路径也顺带证明「验证码确实落到了共享缓存」，
+不是某个副本的内存态。
+
+**实测**：54 项全绿，跑完 `docker stats` 仍 0.9%（顺带验证 §10.49 的修复）。
+
+---
+
 ## 11 后续任务
 
 | # | 任务 | 为什么排最后 | 交付物 | 验收 |
