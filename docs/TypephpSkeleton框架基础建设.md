@@ -2510,6 +2510,41 @@ config 4、log 10/48、apiLog 10/16——**25/25 全部 0 失败请求、0 conso
 
 改完 `accept-cms.ps1` 的监控 3 条断言（嵌套字段、裸数组、分页行字段），仍是 54 项全绿。
 
+### 10.52 把 20 个「新增」表单真正提交一遍：修 1364，并揪出前端一个串接口的 bug
+
+§10.51 只点透了新闻一条写链路，剩下的 19 个资源没人碰过。这轮补上，脚本三个层次：
+
+| 脚本 | 做什么 | 结果 |
+|---|---|---|
+| `add-dialogs.mjs` | 逐页点「增加」，只开不提交，看弹窗加载是否 4xx/console 报错 | 20/20 干净（`/system/config` 无新增按钮，正常） |
+| `add-submit.mjs` | 按前端 `rules` 自动填必填项 → 校验 → 点保存 → **回查 count 是否 +1** → 按 id 删掉 | 19/20 落库成功并清理 |
+| `edit-flow.mjs` | 列表 → 编辑 → 改字段 → 保存 → 回读确认 → 改回 | news / banner 均通过，且已还原 |
+
+**真 bug（已修）：`url` 是非必填，但库不让空**
+
+`banner`、`video`、`productCate` 三个表单里，`url` 不在 `rules` 里（前端允许留空），
+而表结构是 `varchar(200) NOT NULL` 且**没有默认值**，MySQL 严格模式直接
+`1364 Field 'url' doesn't have a default value`。用户在弹窗里留空点保存，看到的是「服务异常」——
+纯接口测试只要随手传个 url 就永远发现不了。
+
+修法在兼容层，不改前端、不改表结构：`ResourceService::add()` 插入前用
+`information_schema.COLUMNS` 查一遍「`IS_NULLABLE='NO'` 且 `COLUMN_DEFAULT IS NULL` 且非自增/生成列」的列，
+参数里没有就补类型化默认值（数值 `0`、时间 `now`、其它 `''`），每张表的列清单进程内缓存。
+新增 `testAddFillsNotNullColumnsWithoutDefault` 覆盖（banner 不传 url 也能 add，落库是空串）。
+
+**前端自身的 bug：`productCate` 写的是新闻分类表**
+
+`src/views/website/productCate/add.vue` 第 136 行调 `$API.website.newsCate.add`，第 127 行也拿
+`newsCate.getTree`；`save.vue` 同样调 `newsCate.save`。也就是说「产品分类」页新增/编辑，
+数据全进了 `news_cate` 表。后端 `productCate` 的 add/save 是好的（接口层面 `accept-cms` 已覆盖），
+这一条要报给前端上游，不是兼容层能修的。
+
+**巡检脚本自己的坑，值得记一笔**：第一版脚本用「下拉列表第一个选项」填 `platform`，
+而上一轮脚本刚插进去的脏数据（`value='test-383031'`，11 字符）正好排在第一，
+于是后续所有表单都把 11 字符写进 `varchar(10)` 的 `platform` 列，触发 1406 截断——**巡检脚本自己制造了脏数据**。
+两个修正：选值加白名单（`PC/Mobile/H5`、`zh-CN/en-US`）并跳过超长值；判断落库不看响应体（CDP 事件里的 body 可能已释放），
+改看「提交前后 `count` 是否 +1」，再按 id 删除。跑完逐表对了一遍 count，22 张表全部回到基线。
+
 ---
 
 ## 11 后续任务

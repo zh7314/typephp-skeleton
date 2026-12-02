@@ -122,6 +122,28 @@ final class ResourceServiceTest extends TestCase
         ResourceService::add('news', ['id' => '1', 'title' => 'x']);
     }
 
+    /**
+     * 前端把 `banner.url` 做成非必填（`rules` 里没有），留空保存时 MySQL 严格模式会 1364。
+     * 兼容层必须给「非空且无默认值」的列补类型化默认值，用户才看得到「添加成功」。
+     */
+    public function testAddFillsNotNullColumnsWithoutDefault(): void
+    {
+        $id = ResourceService::add('banner', [
+            'name' => 'Z8 填充测试 banner',
+            'platform' => 'PC',
+            'lang' => 'zh-CN',
+        ]);
+        self::assertGreaterThan(0, $id);
+
+        try {
+            $row = ResourceService::getOne('banner', ['id' => (string) $id]);
+            self::assertArrayHasKey('url', $row);
+            self::assertSame('', (string) $row['url'], 'url 非空无默认值，应补空串而不是报 1364');
+        } finally {
+            ResourceService::remove('banner', ['id' => (string) $id]);
+        }
+    }
+
     public function testAdminPasswordIsHashedOnAdd(): void
     {
         $id = ResourceService::add('admin', [

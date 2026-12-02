@@ -6,6 +6,7 @@ namespace App\Service\Cms;
 
 use InvalidArgumentException;
 use Support\AdminResource;
+use TypePhpSkeleton\Database\DB;
 use TypePhpSkeleton\Orm\Query\Builder;
 
 /**
@@ -25,6 +26,9 @@ final class ResourceService
 {
     /** 这些键是「控制参数」，不参与列过滤 */
     private const RESERVED = ['page', 'pageSize', 'sortBy', 'sortDir', 'keyword', 'id', 'X-Token', 'token', '_t'];
+
+    /** @var array<string, list<array<string, string>>> 每张表「非空且无默认值」的列（进程内缓存） */
+    private static array $requiredCache = [];
 
     /** @return array<string, mixed> */
     public static function meta(string $resource): array
@@ -107,6 +111,7 @@ final class ResourceService
             $data['admin_id'] = (string) $adminId;
         }
         $data = self::stamp($meta, $data, true);
+        $data = self::fillRequired($meta, $data);
 
         if ($data === []) {
             throw new InvalidArgumentException('没有可写入的字段');
@@ -264,6 +269,55 @@ final class ResourceService
         }
 
         return $data;
+    }
+
+    /**
+     * 补齐「库要求非空、没有默认值、前端又没传」的列。
+     *
+     * 真实 admin_ui 里 `banner` / `video` / `productCate` 的 `url` 都是**非必填**（`rules` 里没有），
+     * 用户留空保存时 MySQL 严格模式直接 1364 `Field 'url' doesn't have a default value`，
+     * 前端只看到「服务异常」。兼容层在这里兜底：字符串 `''`、数值 `0`、时间 `now`。
+     *
+     * @param array<string, mixed> $meta
+     * @param array<string, string> $data
+     * @return array<string, string>
+     */
+    private static function fillRequired(array $meta, array $data): array
+    {
+        $table = (string) ($meta['table'] ?? '');
+        $pos = strpos($table, '.');
+        if ($pos === false) {
+            return $data;
+        }
+
+        $columns = self::$requiredCache[$table] ??= DB::select(
+            'SELECT COLUMN_NAME AS `name`, DATA_TYPE AS `type` FROM information_schema.COLUMNS '
+            . 'WHERE TABLE_SCHEMA = ? AND TABLE_NAME = ? AND IS_NULLABLE = ? '
+            . 'AND COLUMN_DEFAULT IS NULL AND EXTRA NOT LIKE ? AND EXTRA NOT LIKE ?',
+            [substr($table, 0, $pos), substr($table, $pos + 1), 'NO', '%auto_increment%', '%GENERATED%']
+        );
+
+        foreach ($columns as $column) {
+            $field = (string) ($column['name'] ?? '');
+            if ($field === '' || isset($data[$field])) {
+                continue;
+            }
+            $data[$field] = self::defaultFor((string) ($column['type'] ?? ''));
+        }
+
+        return $data;
+    }
+
+    /** 缺失列的类型化默认值 */
+    private static function defaultFor(string $type): string
+    {
+        return match (strtolower($type)) {
+            'tinyint', 'smallint', 'mediumint', 'int', 'bigint', 'decimal', 'float', 'double', 'bit' => '0',
+            'date', 'datetime', 'timestamp' => date('Y-m-d H:i:s'),
+            'time' => '00:00:00',
+            'year' => date('Y'),
+            default => '',
+        };
     }
 
     /**
