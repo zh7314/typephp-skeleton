@@ -280,6 +280,9 @@ volumes:
 | entrypoint 报 `output must be a safe workspace-relative path` | Windows 检出导致 `project.yml` 为 CRLF，awk 取值带 `\r` 过不了正则 | `project.yml` 转 LF；新增 `.gitattributes`（project.yml/Dockerfile/*.sh 强制 LF） |
 | `Required library libphp.so* not found` | entrypoint 用 `find -type f` 找 libphp，Debian 包里 `libphp.so` 只是指向 `libphp8.4.so` 的符号链接 | builder Dockerfile 补 `cp -L /usr/lib/libphp.so /usr/lib/libphp.so.embed`（真实文件副本） |
 | compose build 未走修补后的 builder | compose 里 `BUILDER_IMAGE` 参数覆盖了 Dockerfile 默认值 | `docker-compose.yml` app 服务改为 `BUILDER_IMAGE: typephp-skeleton/builder:0.1.0` |
+| 4 副本刚 `up -d` 时压测约三成请求超时 | 副本是逐个 `listen` 的，`/doctor` 第一次 200 只说明「至少一个副本就绪」 | 等 `/doctor` **连续 3 次** 200 再打流量（`scripts/accept.ps1` 已内置）；单副本 / 稳态复测均 0 失败 |
+| 本机 `curl http://127.0.0.1:8080/...` 无响应、5s 超时 | curl 读系统代理（v2rayN 等），127.0.0.1 也走代理 | 加 `--noproxy '*'`；PowerShell 的 `Invoke-WebRequest` 不受影响 |
+| compose 项目改名后 `up` 报 `Conflict. container name already in use` | 旧项目（`typephp-test`）留下的同名停止态容器占名字 | `scripts/accept.ps1` 会清理「同名 + 已停止 + 非当前项目」的残留；手工执行 `docker rm -f typephp-skeleton-app` |
 
 > 镜像拉取备用链：`hub.rat.dev/<vendor>/<image>:<tag>` → 重打标签；daocloud 白名单校验不通过时不要浪费时间。
 

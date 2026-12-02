@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Config;
 
+use App\Controller\Admin\AdminDispatchController;
 use App\Controller\Cms\NewsController;
 use App\Controller\IndexController;
 use App\Controller\Server\StatusController;
@@ -72,6 +73,10 @@ final class Route
         $routes->get('/api/test/sse/push', [TestController::class, 'ssePush']);
         // E 验收：往 WS 连接推一条（?uid=u1 定向，缺省广播；跨副本走 Redis 中继）
         $routes->get('/api/test/ws/push', [TestController::class, 'wsPush']);
+
+        // Z1 后台兼容层：前端全部 POST /api/admin/{resource}/{action}；
+        // 未实现的 action 由控制器回 code=404 但 HTTP 仍 200（docs §12.1）
+        $routes->post('/api/admin/{resource:\w+}/{action:\w+}', [AdminDispatchController::class, 'dispatch']);
 
         // B8 后台只读接口：筛选 / 排序 / 详情 / 分类树（全部走 Builder，排序字段走白名单）
         $routes->get('/api/cms/news', [NewsController::class, 'index']);

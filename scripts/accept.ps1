@@ -45,18 +45,25 @@ function Invoke-Compose {
 }
 
 function Wait-Http {
-    param([string]$Url, [int]$Seconds)
+    param([string]$Url, [int]$Seconds, [int]$Consecutive = 1)
     $deadline = (Get-Date).AddSeconds($Seconds)
+    $streak = 0
     while ((Get-Date) -lt $deadline) {
         try {
             $r = Invoke-WebRequest -Uri $Url -TimeoutSec 3 -SkipHttpErrorCheck
             if ([int]$r.StatusCode -ge 200 -and [int]$r.StatusCode -lt 500) {
-                return $true
+                $streak++
+                if ($streak -ge $Consecutive) {
+                    return $true
+                }
+            } else {
+                $streak = 0
             }
         } catch {
             # 还没起来，继续等
+            $streak = 0
         }
-        Start-Sleep -Seconds 1
+        Start-Sleep -Milliseconds 300
     }
 
     return $false
@@ -124,11 +131,13 @@ if (-not $SkipUp) {
 }
 
 # ---------------------------------------------------------------------------
-# 2. 服务就绪：/doctor 应答即可（AOT 启动 + 依赖连上）
+# 2. 服务就绪：/doctor 连续 3 次应答才算好
+#    原因（2026-12-02 实测）：4 副本是逐个 listen 的，第一次 200 只证明「至少一个副本就绪」，
+#    此时打其它请求有约三成会落到还没监听完的副本上直接超时。
 # ---------------------------------------------------------------------------
 Write-Host "`n==> 2. 服务就绪"
-$ready = Wait-Http -Url "$BaseUrl/doctor" -Seconds 90
-Add-Result 'service ready' $ready $(if ($ready) { "$BaseUrl/doctor 已应答" } else { '90s 内未就绪，看 docker logs typephp-skeleton-app' })
+$ready = Wait-Http -Url "$BaseUrl/doctor" -Seconds 90 -Consecutive 3
+Add-Result 'service ready' $ready $(if ($ready) { "$BaseUrl/doctor 连续 3 次应答" } else { '90s 内未稳定就绪，看 docker logs typephp-skeleton-app' })
 
 if (-not $ready) {
     Write-Host "`n服务未就绪，跳过端点验收。"

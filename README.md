@@ -1229,6 +1229,8 @@ docker run --rm --network typephp-skeleton_default -v "${PWD}:/app" -w /app \
       校验 `Repository::get()` 的字面量键必须都在 Registry 注册（拼错会静默走默认值），并生成
       `.phpstorm.meta.php` 提供键补全；已接入门禁 `config keys`。第二阶段（模型属性 ↔ 表结构校验，
       需连 MySQL 读 information_schema）待 Z 阶段模型稳定后做。详见 `docs/TypephpSkeleton框架基础建设.md` §11
+- [x] Z1 后台契约层（`support/ApiResponse.php`：HTTP 恒 200 + `{code,msg,data}`、分页 `{count,list}`；
+      `POST /api/admin/{resource}/{action}` 通配分发，未实现回 `code=404` 仍 200；AOT 实测通过，见 docs §10.41）
 - [ ] **Z 阶段：CMS 接口对齐（最后一批，排在 T1 之后）**：把 `D:\code\zx-webman-cms`（webman 2.2.3）的
       **164 条 `/api/admin/**`** 接口在 TypePHP 上复刻为兼容层（全 POST、`{code,msg,data}`、HTTP 恒 200、
       `X-Token` 鉴权、`md5(md5(pwd+salt))` 密码），并接通前端 `C:\Users\zx\Desktop\phpmyadmin\admin_ui`。

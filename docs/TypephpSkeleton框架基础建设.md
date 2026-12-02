@@ -2003,6 +2003,45 @@ IDE 本来就能补全，真正的盲区是这些字符串键。全仓有 130 �
 
 ---
 
+### 10.41 Z1 契约层：ApiResponse + 后台分发骨架（已完成）
+
+**动机**：Z 兼容层与框架原生 REST 是两套契约（§12.1）：原生用 HTTP 码表意、body 是 `{code:0,data}`；
+后台前端要的是 **HTTP 恒 200 + `{code,msg,data}`**。两套必须并存，所以兼容层要有自己的响应构造与入口，
+不能挪用 `Response::json()`。
+
+**交付物**：
+
+| 交付物 | 内容 |
+|---|---|
+| `support/ApiResponse.php` | `ok / fail / page / notFound` 四个入口，body 固定 `{code,msg,data}`、HTTP 恒 200；分页体是 `{count,list}`；中文与斜杠都不转义；编码失败兜底成一条可读错误而不是空体 |
+| `app/controller/Admin/AdminDispatchController.php` | 统一入口 `dispatch(Request, resource, action)`：先按 `resource` 走 `match`，Z3 起登记资源控制器；未知资源/动作回 `code=404`（HTTP 200）；`InvalidArgumentException → code=400`，其余异常 → `code=500` 并记 `error_log`，不漏到框架 ExceptionHandler |
+| `config/Route.php` | 一条通配路由 `POST /api/admin/{resource:\w+}/{action:\w+}` |
+
+**为什么用 match 而不是反射**：TypePHP AOT 要求调用目标静态可解析，`new $class` / `$obj->{$method}()`
+这类动态分发编译期过不去。两层 `match`（resource → action）每个分支都是字面量表达式，
+编译器能静态展开，后续 144 条动作也照这个形态生成。
+
+**为什么不用框架的 404 fallback**：`App::route()` 对 fallback 会 `withStatus(404)` 强制改写状态码，
+而兼容层要求未知端点也回 200——只能自己在控制器里接管。
+
+**验收**：
+
+- `tests/ApiResponseTest.php` 6 条（信封、失败仍 200、分页形状、404 语义、中文不转义）；
+- AOT 二进制实测：
+
+```bash
+curl -s -X POST http://127.0.0.1:8080/api/admin/news/getList
+# {"code":404,"msg":"未实现：news/getList","data":null}   ← HTTP 200
+curl -s -X POST http://127.0.0.1:8080/api/admin/noSuch/action
+# {"code":404,"msg":"未实现：noSuch/action","data":null}  ← HTTP 200
+```
+
+**顺带修掉的一个验收误判**：4 副本是逐个 `listen` 的，`/doctor` 第一次 200 只说明「至少一个副本就绪」，
+此时立刻打别的请求约三成会落到尚未监听完的副本上直接超时（单副本复测 0/20，4 副本恢复后 0/20，
+只在启动窗口内出现）。`accept.ps1` 的就绪判定因此改成**连续 3 次 200**。
+
+---
+
 ## 11 后续任务
 
 | # | 任务 | 为什么排最后 | 交付物 | 验收 |
@@ -2138,7 +2177,7 @@ T1 的已知难点（先记下来，做的时候少踩一遍）：
 
 | # | 任务 | 交付物 | 验收 |
 |---|---|---|---|
-| Z1 | 契约层：`support/ApiResponse.php`（`code/msg/data`、失败恒 200）+ 全局异常兜底映射 | `support/ApiResponse.php`、`app/Controller/Admin/` 骨架 | `curl` 任意未实现端点返回 `{"code":400/404,...}` 且 HTTP 200 |
+| Z1 | **已完成（§10.41）** 契约层：`support/ApiResponse.php`（`code/msg/data`、失败恒 200）+ 后台通配分发骨架 | `support/ApiResponse.php`、`app/controller/Admin/AdminDispatchController.php`、通配路由 | `curl -X POST /api/admin/news/getList` → HTTP 200 + `{"code":404,...}` |
 | Z2 | 鉴权：`AdminAuth` 中间件（X-Token / token_time / status）+ `LoginService`（md5(md5+salt)）+ 验证码（Redis）+ `login/logout/getInfo/getMenu/changePwd` | `app/Middleware/AdminAuth.php`、`app/Service/Cms/AdminAuth*.php` | 登录拿 token、带 token 调 `getInfo` 200；错 token → `code=400`；过期 → `code=400 msg=token过期` |
 | Z3 | 通用 CRUD：抽象 `AdminResourceController`（六件套：分页/全量/单条/新增/保存/删除，事务、过滤非空精确、固定 id desc）+ 24 个薄子类 + 参数 schema | `app/Controller/Admin/*`、`app/Service/Cms/ResourceService.php` | 24 资源 `getList` 均返回 `{count,list}`；`add/save/delete` 与 webman 版响应一致 |
 | Z4 | 树与菜单：`getMenu`（按权限过滤 `admin_permission`）+ 7 棵 `get*Tree` | `app/Service/Cms/MenuService.php` | admin_ui 左侧菜单能渲染；`is_admin=99` 看到全部 |
