@@ -1064,7 +1064,8 @@ pwsh -NoProfile -File scripts/gate.ps1 -DualDb    # 追加 mysql57 全量单测
 pwsh -NoProfile -File scripts/gate.ps1 -SkipAot -SkipSmoke   # 快速档
 ```
 
-六类（`-DualDb` 时 7 步）：`composer validate` → `php-cs-fixer --dry-run` → 自检（20 checks）→ phpunit（容器内，可选 5.7/8.0 双库）
+六类（`-DualDb` 时 8 步）：`composer validate` → 包依赖方向（`scripts/check-deps.ps1`，E2）→ `php-cs-fixer --dry-run` →
+自检（23 checks）→ phpunit（容器内，可选 5.7/8.0 双库）
 → AOT 编译（`Build successful`）→ 镜像重建 + 端点冒烟（`/doctor`、`/api/test/aot` 的 `required_failed=0`、
 captcha/random/admin/static/timer 全 200、`RestartCount=0`）。
 
@@ -1198,7 +1199,9 @@ docker run --rm --network typephp-skeleton_default -v "${PWD}:/app" -w /app \
 - [x] C5 event 包（类型化事件、类监听器、停止传播；`/api/test/event`）
 - [x] C6 rate-limiter 包（固定窗口、进程内 + Redis、429 语义；`/api/test/ratelimit`）
 - [x] C7 captcha 包（纯 PHP SVG 位图字形 / 算术题、一次性校验走 Cache 契约；`/api/test/captcha`）
-- [x] E3 双库矩阵（mysql57 走 `profiles: matrix`，5.7.44 与 8.0 各 487 用例 / 2,279 断言全绿；`TYPEPHP_SKELETON_DATABASE_DEFAULT_SERVER=2` 切库）
+- [x] E3 双库矩阵（mysql57 走 `profiles: matrix`，5.7.44 与 8.0 各 509 用例 / 2,407 断言全绿；`TYPEPHP_SKELETON_DATABASE_DEFAULT_SERVER=2` 切库）
+- [x] E2 后半：包依赖方向检查（`scripts/check-deps.ps1`：声明 ⊆ docs 3.3 允许表、src 使用 ⊆ 声明；
+      已补齐 database/log/orm/server 四包的欠声明并登记 config/redis 例外）；E4 验收包仍待办
 - [x] E1 六道门禁（`scripts/gate.ps1` 一条命令 + CI：static / phpunit 双库矩阵 / self-hosted AOT）
 - [x] E0 多副本扩容（`TYPEPHP_SERVER_WORKERS=N` + `SO_REUSEPORT`：random 2.6–3.0×、admin 1.36×、static 1.87×；`docker stop` 0.4s 优雅退出）
 - [x] D1 连接注册表（`ConnectionRegistry`：connectionId / uid / group、sendToUid/Group、断连摘索引、`closeAll`）
@@ -1207,7 +1210,7 @@ docker run --rm --network typephp-skeleton_default -v "${PWD}:/app" -w /app \
 - [x] D5 SSE（`/events` 分流 + 每连接队列收敛写 + 心跳 + 停机 `closeAll()`；双客户端收推送、`docker stop` 444ms 实测）
 - [x] D5.1 SSE 跨副本中继（Redis pub/sub，origin 去重；4 副本 8 客户端一次推送 8/8 收到）
 - [x] D3 原生 TCP（`line` / `length_prefix` 拆帧 + `FrameDecoder` 半包/粘包/超限单测 + 多副本 REUSEPORT；9502 实测 ping/echo）
-- [ ] E2/E4 工程化（CI 收尾、验收包）
+- [ ] E4 验收包
 - [x] G3 AOT 编译（161 文件）+ G6 镜像重建与端点冒烟（2026-12-02，`/api/test/cache`、`/api/test/redis` 全绿，`RestartCount` 0）
 - [ ] T1 **TypePHP IDE Helper**（用户要求排到最后）：为框架类生成 `.phpstorm.meta.php` + 模型属性 docblock，
       让 IDE 认识 `Config\*` 常量、`Model` 的动态列、`Response::json()` 返回类型；详见
@@ -1221,7 +1224,7 @@ docker run --rm --network typephp-skeleton_default -v "${PWD}:/app" -w /app \
 
 ## 验收基线
 
-1. `php tests/run.php` 全 PASS（13 项，断言逻辑在 `support/SelfCheck.php`，与 `tests/SelfCheckTest.php` 共用同一份）
+1. `php tests/run.php` 全 PASS（23 项，断言逻辑在 `support/SelfCheck.php`，与 `tests/SelfCheckTest.php` 共用同一份）
 2. `php vendor/bin/phpunit` 全绿（contracts + database + orm + schema + http + server + route + kernel + log + config + cors 共 326 用例（含 SelfCheckTest / AotCompatTest / CmsModelTest / CmsNewsQueryTest / CmsNewsWriteTest）；连不到 MySQL 时 database / schema / Cms* 集成用例自动 skip）
 3. `php vendor/bin/php-cs-fixer fix --dry-run` 零差异
 4. `docker compose build app` 编译零报错、容器可启动

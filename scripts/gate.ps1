@@ -65,6 +65,13 @@ Invoke-Gate 'composer validate' {
     'valid'
 }
 
+# 1.5) 包依赖方向（E2 后半）：声明 ⊆ 允许表，src 使用 ⊆ 声明
+Invoke-Gate 'package deps' {
+    & (Join-Path $PSScriptRoot 'check-deps.ps1') *> $null
+    Assert-True ($LASTEXITCODE -eq 0) '包依赖方向违规，单独跑 scripts/check-deps.ps1 看明细'
+    'declared ⊆ allowed, src uses ⊆ declared'
+}
+
 # 2) 代码风格
 Invoke-Gate 'php-cs-fixer' {
     $out = php vendor/bin/php-cs-fixer fix --dry-run --diff 2>&1 | Out-String

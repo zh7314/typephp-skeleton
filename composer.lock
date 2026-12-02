@@ -151,11 +151,14 @@
             "dist": {
                 "type": "path",
                 "url": "vendor/typephp-skeleton-core/database",
-                "reference": "49e6e69a78e68882c82fd03dacf5a1fc4c54a613"
+                "reference": "efde236ea230c27d0d55703eaedbe2ed716f6f62"
             },
             "require": {
+                "ext-mbstring": "*",
                 "ext-pdo_mysql": "*",
-                "php": ">=8.4"
+                "php": ">=8.4",
+                "typephp-skeleton-core/config": "^1.0",
+                "typephp-skeleton-core/contracts": "^1.0"
             },
             "type": "library",
             "autoload": {
@@ -166,7 +169,7 @@
             "license": [
                 "GPL-3.0-or-later"
             ],
-            "description": "TypePhpSkeleton database layer: PDO connection + information_schema metadata service",
+            "description": "TypePhpSkeleton database layer: PDO connection factory + pool + query logging",
             "transport-options": {
                 "symlink": false,
                 "relative": true
@@ -265,11 +268,12 @@
             "dist": {
                 "type": "path",
                 "url": "vendor/typephp-skeleton-core/log",
-                "reference": "17e115e7b4496dd5318ef058e05524a06307645e"
+                "reference": "f57af5993c564083d2ba2e28038697eef34dd21b"
             },
             "require": {
                 "ext-json": "*",
                 "php": ">=8.4",
+                "typephp-skeleton-core/config": "^1.0",
                 "typephp-skeleton-core/contracts": "^1.0"
             },
             "type": "library",
@@ -293,10 +297,11 @@
             "dist": {
                 "type": "path",
                 "url": "vendor/typephp-skeleton-core/orm",
-                "reference": "5b4d93a4c41fcd5dcaca570dd8c283ec6f5f5beb"
+                "reference": "97c8accc59e592ddbc06f04136707b59defe9c3a"
             },
             "require": {
                 "php": ">=8.4",
+                "typephp-skeleton-core/config": "^1.0",
                 "typephp-skeleton-core/database": "^1.0"
             },
             "type": "library",
@@ -429,13 +434,15 @@
             "dist": {
                 "type": "path",
                 "url": "vendor/typephp-skeleton-core/server",
-                "reference": "45f4a49e312ffcae0e49505b498cd97d1a0c9e33"
+                "reference": "9818aa953b82b90db9db3a8c701cf1194e64cb26"
             },
             "require": {
                 "ext-json": "*",
                 "php": ">=8.4",
+                "typephp-skeleton-core/config": "^1.0",
                 "typephp-skeleton-core/contracts": "^1.0",
-                "typephp-skeleton-core/http": "^1.0"
+                "typephp-skeleton-core/http": "^1.0",
+                "typephp-skeleton-core/redis": "^1.0"
             },
             "type": "library",
             "autoload": {

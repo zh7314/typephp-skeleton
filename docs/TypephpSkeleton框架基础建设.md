@@ -95,18 +95,18 @@
 contracts（值对象 + 接口，不依赖任何包）
    ▲
    ├─ http      ─ Swoole 请求/响应适配
-   ├─ log       ─ 日志
+   ├─ log       ─ 日志（LoggerFactory 经 config 读通道配置）
    ├─ config    ─ 配置仓库
-   ├─ cors      ─ 跨域中间件
+   ├─ cors      ─ 跨域中间件（经 config 读 cors 配置）
    ├─ route     ─ 路由收集与分发
    ├─ validation / event      ─ 仅 contracts
    ├─ captcha     ─ cache（一次性校验状态）
    ├─ rate-limiter ─ redis（计数存储）
-   ├─ server    ─ http（监听器用 http 包收发）
-   ├─ redis     ─ log
-   ├─ cache     ─ redis
-   ├─ session   ─ log（Redis 会话存储由 redis 包实现 contracts 接口）
-   ├─ database  ─ log（连接池、事务）
+   ├─ server    ─ http（监听器用 http 包收发）+ config（监听/心跳配置）+ redis（SSE 跨副本中继）
+   ├─ redis     ─ config（连接参数）
+   ├─ cache     ─ redis（Redis 存储）+ config（默认 store / 前缀）
+   ├─ session   ─ redis（Redis 会话存储）+ config（cookie / 过期策略）
+   ├─ database  ─ PDO 连接池、事务、SQL 日志（profile 经 config 读取）
    ├─ orm       ─ database
    └─ schema    ─ database（元数据读取，供 make:model 与后台脚手架）
    ▲
@@ -117,7 +117,10 @@ contracts（值对象 + 接口，不依赖任何包）
    app（业务层：Controller / Middleware / Service / Model / Config 类）
 ```
 
-规则：组件包默认只依赖 `contracts`。表中列出的包间依赖是全部例外，新增例外必须先登记到 3.3 的依赖表。
+规则：组件包默认只依赖 `contracts`。图中列出的包间依赖是全部例外（2026-12-02 依
+`scripts/check-deps.ps1` 核对后定稿：`config` 是事实上的基础读配置面，`server` 因
+SSE 跨副本中继新增 `redis`），新增例外必须先登记到 3.3 的依赖表，再由
+`scripts/check-deps.ps1` 强制执行：composer.json 声明 ⊆ 允许表、src 的 use ⊆ 声明。
 
 ### 3.3 组件包总表
 
@@ -125,18 +128,18 @@ contracts（值对象 + 接口，不依赖任何包）
 |---|---|---|---|---|---|
 | `contracts` | `TypePhpSkeleton\Contracts` | webman/middleware（接口） | Request/Response 值对象；Middleware、Connection、SessionHandler、Logger、Cache、EventDispatcher 接口 | 无 | A |
 | `http` | `TypePhpSkeleton\Http` | framework 的 Http\Request/Response | Swoole 适配、Header/Cookie 解析与构造、上传文件、MIME 表 | contracts | A |
-| `server` | `TypePhpSkeleton\Server` | workerman 本体 | HTTP/WS/TCP/SSE 监听器、Connection、连接注册表、Timer、优雅停机 | contracts, http | A, D |
+| `server` | `TypePhpSkeleton\Server` | workerman 本体 | HTTP/WS/TCP/SSE 监听器、Connection、连接注册表、Timer、优雅停机 | contracts, http, config, redis | A, D |
 | `route` | `TypePhpSkeleton\Route` | webman/route | 路由收集、参数匹配、分组、命名、405/fallback、URL 生成 | contracts | A |
 | `kernel` | `TypePhpSkeleton\Kernel` | webman-framework 的 App/Config/StaticFile/异常处理 | 请求管道、控制器调用、返回值归一化、异常处理 | 全部组件包 | A |
-| `log` | `TypePhpSkeleton\Log` | monolog | Logger、Stream/File handler、通道 | contracts | A |
+| `log` | `TypePhpSkeleton\Log` | monolog | Logger、Stream/File handler、通道 | contracts, config | A |
 | `config` | `TypePhpSkeleton\Config` | framework 的 Config | `Config::get('a.b')` 点号访问，类常量 + 环境变量覆盖 | contracts | A |
-| `cors` | `TypePhpSkeleton\Cors` | webman/cors | 跨域中间件，OPTIONS 直接 204 | contracts | A |
-| `database` | `TypePhpSkeleton\Database` | webman/database | PDO 协程连接池、事务、多 profile、SQL 日志 | contracts, log | B |
-| `orm` | `TypePhpSkeleton\Orm` | illuminate/database + illuminate/pagination | QueryBuilder、Model、关联、Paginator | contracts, database | B |
+| `cors` | `TypePhpSkeleton\Cors` | webman/cors | 跨域中间件，OPTIONS 直接 204 | contracts, config | A |
+| `database` | `TypePhpSkeleton\Database` | webman/database | PDO 协程连接池、事务、多 profile、SQL 日志 | contracts, config, log | B |
+| `orm` | `TypePhpSkeleton\Orm` | illuminate/database + illuminate/pagination | QueryBuilder、Model、关联、Paginator | contracts, database, config | B |
 | `schema` | `TypePhpSkeleton\Schema` | —（现有 MetadataService 归位） | 库/表/列/索引元数据读取，供 `make:model` 和后台脚手架使用 | contracts, database | B |
-| `redis` | `TypePhpSkeleton\Redis` | webman/redis | RESP 协议客户端（基于 Coroutine\Socket）、连接池 | contracts, log | C |
-| `cache` | `TypePhpSkeleton\Cache` | webman/cache | Array/File/Redis 存储 | contracts, redis | C |
-| `session` | `TypePhpSkeleton\Session` | webman/session | Session 管理、Cookie 策略、File 存储实现 | contracts, log | C |
+| `redis` | `TypePhpSkeleton\Redis` | webman/redis | RESP 协议客户端（基于 Coroutine\Socket）、连接池 | contracts, config, log | C |
+| `cache` | `TypePhpSkeleton\Cache` | webman/cache | Array/File/Redis 存储 | contracts, redis, config | C |
+| `session` | `TypePhpSkeleton\Session` | webman/session | Session 管理、Cookie 策略、File 存储实现 | contracts, config, log, redis | C |
 | `validation` | `TypePhpSkeleton\Validation` | webman/validation | 校验器、内置规则、可调用规则类 | contracts | C |
 | `event` | `TypePhpSkeleton\Event` | webman/event | 事件分发，类型化事件对象 + 监听类 | contracts | C |
 | `rate-limiter` | `TypePhpSkeleton\RateLimiter` | webman/rate-limiter | 限流计数器接口、进程内实现、Redis 实现（**实现在本包**，只调用 redis 包的客户端，不在 redis 包内反向实现） | contracts, redis | C |
@@ -1829,6 +1832,34 @@ length_prefix:   同上（--protocol=length_prefix）
 **边界**：没有心跳/超时踢人（空闲连接会一直占一个协程），要的话在 handler 层加；
 不做 TLS（需要时套 `Swoole\Coroutine\Server` 的 ssl 选项，或前面挂四层代理）；
 帧上限 64KB，大报文分片协议得自己在上层定义。
+
+---
+
+### 10.37 E2 后半：包依赖方向检查 + 自检补 D 阶段（已完成）
+
+**动机**（进度核对 2026-12-02 遗留的偏差 C / E2 后半）：
+
+1. 「六道门禁」里没有包依赖方向检查——18 个包的 composer.json 各自演进，
+   「组件包默认只依赖 contracts，例外必须先登记」这条规则全靠自觉；
+2. 核对时发现**文档依赖表和代码现实已经分叉**：`Config\Repository` 是事实上的基础读配置面，
+   cache / cors / database / log / orm / redis / session / server 八个包的 src 都在用它，
+   但 3.2/3.3 只登记了 `redis→log`、`cache→redis` 这类旧例外，且 server 因 D5.1 的
+   SSE 跨副本中继实际依赖 redis，文档也没记；database/log/orm/server 的 composer.json
+   还欠声明（用了没写 require，靠根包全量安装掩盖）。
+
+**处理**：按「先登记、后强制」收口，代码现实登记进 3.2/3.3（见 3.2 新规则说明），
+再由新脚本强制，防止再次分叉：
+
+| 交付物 | 内容 |
+|---|---|
+| `scripts/check-deps.ps1` | 两道判据：① composer.json 声明的包间依赖 ⊆ 3.3 允许表；② src 的 `use TypePhpSkeleton\X\...`（含 Contracts）必须已声明 require。任一违规非零退出 |
+| gate.ps1 / CI | 第 1.5 道 `package deps` 接入门禁（`-DualDb` 时 8 步）；CI static job 加同名 step |
+| composer.json × 4 | database 补 contracts+config、log 补 config、orm 补 config、server 补 config+redis（lock 已同步） |
+| `support/SelfCheck.php` | 20 → 23 checks：补 TimerService 假时钟纯逻辑、ConnectionRegistry 桩连接索引维护、通讯类存在性 + FrameDecoder 半包切帧（偏差 C：解释器下自检对 D 阶段是盲区） |
+| `support/FakeConnection.php` | 自检专用连接桩（不写匿名类——函数内声明类是红线，匿名类在 AOT 下无先例） |
+
+**验收**：`scripts/check-deps.ps1` 全绿（18 包声明 ⊆ 允许表、src 使用 ⊆ 声明）；
+`php tests/run.php` 23 checks / 0 failed；`composer validate` 通过。
 
 ---
 

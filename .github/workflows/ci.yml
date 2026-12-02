@@ -1,6 +1,6 @@
 name: CI
 
-# 六道门禁里，前三道（composer / 风格 / 自检）与第四道（单测 × 双库）在 GitHub 托管 runner 跑；
+# 六道门禁里，前三道（composer / 依赖方向 / 风格 / 自检）与第四道（单测 × 双库）在 GitHub 托管 runner 跑；
 # 第五、六道（AOT 编译 + 镜像冒烟）依赖私有编译引擎镜像与 Docker，放在 self-hosted 上手动触发。
 # 本地等价命令：pwsh -NoProfile -File scripts/gate.ps1 -DualDb
 
@@ -15,7 +15,7 @@ concurrency:
 
 jobs:
   static:
-    name: static (composer / cs / self-check)
+    name: static (composer / deps / cs / self-check)
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -27,6 +27,9 @@ jobs:
 
       - name: composer validate
         run: composer validate --no-check-publish
+
+      - name: package deps
+        run: pwsh scripts/check-deps.ps1
 
       - name: php-cs-fixer
         run: php vendor/bin/php-cs-fixer fix --dry-run --diff

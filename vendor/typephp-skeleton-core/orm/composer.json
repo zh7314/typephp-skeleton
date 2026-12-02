@@ -6,7 +6,8 @@
     "license": "GPL-3.0-or-later",
     "require": {
         "php": ">=8.4",
-        "typephp-skeleton-core/database": "^1.0"
+        "typephp-skeleton-core/database": "^1.0",
+        "typephp-skeleton-core/config": "^1.0"
     },
     "autoload": {
         "psr-4": {

@@ -245,6 +245,79 @@ final class SelfCheck
         );
         \Support\Captchas::reset();
 
+        // 18. 定时任务（D4）：注入假时钟跑纯逻辑——after 一次性触发后摘除、tick 周期按 next+interval
+        // 推进、回调抛异常只计 errors 不打断调度。解释器下快速兜底，完整覆盖靠 TimerServiceTest。
+        $now = 1000.0;
+        $clock = static function () use (&$now): float {
+            return $now;
+        };
+        $timer = new \TypePhpSkeleton\Server\Timer\TimerService(0.05, $clock, static function (): void {
+        });
+        $fired = [];
+        $timer->tick('loop', 1.0, static function () use (&$fired): void {
+            $fired[] = 'loop';
+        });
+        $timer->after('once', 0.5, static function () use (&$fired): void {
+            $fired[] = 'once';
+        });
+        $timer->after('boom', 0.5, static function (): void {
+            throw new \RuntimeException('boom');
+        });
+        $timer->runDue($now);
+        $timer->runDue(1000.5);
+        $timer->runDue(1001.0);
+        $stats = $timer->stats();
+        $check(
+            'timer service (tick/after scheduling + error isolation)',
+            $fired === ['once', 'loop']
+                && $stats['runs'] === 3 && $stats['errors'] === 1
+                && $timer->has('once') === false && $timer->has('loop')
+                && $timer->cancel('loop') && $timer->cancel('missing') === false
+                && $timer->count() === 0,
+            'fired=' . implode(',', $fired) . ' runs=' . $stats['runs'] . ' errors=' . $stats['errors']
+        );
+
+        // 19. 连接注册表（D1）：uid/group 两组索引与连接表同步维护、离线 sendToUid 返回 0、
+        // remove 一次摘干净。走 support/FakeConnection 桩，不碰 Swoole。
+        $registry = new \TypePhpSkeleton\Server\Connection\ConnectionRegistry();
+        $connA = new FakeConnection('a');
+        $connB = new FakeConnection('b');
+        $registry->add($connA, 'u1');
+        $registry->add($connB, 'u1');
+        $registry->bindGroup('room', 'a');
+        $sentToUid = $registry->sendToUid('u1', 'hi');
+        $sentOffline = $registry->sendToUid('nobody', 'hi');
+        $registry->remove('a');
+        $check(
+            'connection registry (uid/group index + offline send returns 0 + remove cleans)',
+            $sentToUid === 2 && $sentOffline === 0
+                && count($connA->sent) === 1 && count($connB->sent) === 1
+                && $registry->idsOfUid('u1') === ['b'] && $registry->idsOfGroup('room') === [],
+            'uid=' . $sentToUid . ' offline=' . $sentOffline . ' left=' . $registry->count()
+        );
+
+        // 20. 通讯层存在性（D2/D3/D5/D5.1）+ 拆帧器纯逻辑：半包先留在缓冲区、补齐后切出完整帧。
+        // 监听器/中继类起不了（要 Swoole 事件循环），这里只保证类真的编得进来、拆帧契约不走样。
+        $decoder = new \TypePhpSkeleton\Server\Tcp\FrameDecoder(
+            \TypePhpSkeleton\Server\Tcp\FrameDecoder::PROTOCOL_LENGTH_PREFIX
+        );
+        $frames = [];
+        foreach (["\x00\x00\x00\x05hel", 'lo'] as $chunk) {
+            foreach ($decoder->feed($chunk) as $frame) {
+                $frames[] = $frame;
+            }
+        }
+        $commClassesPresent =
+            class_exists(\TypePhpSkeleton\Server\Listener\WebSocketListener::class)
+            && class_exists(\TypePhpSkeleton\Server\Tcp\TcpListener::class)
+            && class_exists(\TypePhpSkeleton\Server\Listener\SseListener::class)
+            && class_exists(\TypePhpSkeleton\Server\Relay\SseRelay::class);
+        $check(
+            'server comm classes + length-prefix frame decoder (half packet)',
+            $commClassesPresent && $frames === ['hello'] && $decoder->pending() === 0,
+            'frames=' . count($frames) . ' pending=' . $decoder->pending()
+        );
+
         return $cases;
     }
 

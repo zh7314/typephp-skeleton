@@ -20,6 +20,7 @@ final class Autoload
         'Support\\' => 'support/',
         'Config\\' => 'config/',
         'TypePhpSkeleton\\Kernel\\' => 'vendor/typephp-skeleton-core/kernel/src/',
+        'TypePhpSkeleton\\Server\\' => 'vendor/typephp-skeleton-core/server/src/',
         'TypePhpSkeleton\\Route\\' => 'vendor/typephp-skeleton-core/route/src/',
         'TypePhpSkeleton\\Database\\' => 'vendor/typephp-skeleton-core/database/src/',
         'TypePhpSkeleton\\Schema\\' => 'vendor/typephp-skeleton-core/schema/src/',
