@@ -2811,6 +2811,15 @@ public static function controllers(): array
 单测 `PermissionServiceTest`（10 项 37 断言）覆盖超管、白名单、
 逗号串解析、最长前缀、种子数据的两类账号；`MenuServiceTest` 等 11 项无回归。
 
+**顺手清掉的两个巡检盲区**：
+
+- `config` 页（`/system/config/index`）在早先的弹窗巡检里是「没有新增按钮」，其实按钮文案是
+  **「新增配置」**，而脚本按「增加」找 —— 是脚本的漏采，不是页面缺陷。接口层补验
+  `add/getOne/save/delete` 全通（value 从 v1 改到 v2 能读回，删完 `getOne` 回 400「记录不存在」），
+  count 前后都是 4。
+- 25 页全量巡检重跑（权限改动之后）：24 页 `rows > 0`、0 网络失败 0 console 错误，
+  `config` 页这次也采到了（`rows=4 / 共 4 条`）。
+
 **一个附带好处**：`permissionIds()` 每次请求直接查库（两条小结果集），没有进程内缓存，
 所以后台改完某个组的权限**立刻生效**，不需要重启或等缓存过期。代价是每个后台请求多 1~2 次
 覆盖索引查询，实测对 `news/getList` 的耗时没有可感知影响（日志页 100 次平均仍在 11~12 ms 量级）。
