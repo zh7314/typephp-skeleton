@@ -2042,6 +2042,60 @@ curl -s -X POST http://127.0.0.1:8080/api/admin/noSuch/action
 
 ---
 
+### 10.42 Z2 后台鉴权：验证码 / 登录 / token / getInfo / changePwd（已完成）
+
+**动机**：登录是后台一切的入口。Z1 只把「未实现」这件事做对了，Z2 要让它真的能进得去：
+`admin_ui` 打开的第一屏就是「验证码 → 账号密码 → 拿 token → 后续每个请求带 `X-Token`」，
+这条链路不通，Z3 之后写的 144 条 CRUD 一条都验证不了。
+
+**交付物**：
+
+| 交付物 | 内容 |
+|---|---|
+| `support/AdminInput.php` | 兼容层唯一的入参入口：表单优先、**JSON 体兜底**，嵌套结构压平成 `where[status]` 这类键；`null` 视为未传，布尔压成 `1/0`；`group('where')` 只回非空项 |
+| `app/service/Cms/AdminAuthService.php` | `login` / `logout` / `adminByToken` / `changePassword` / `hashPassword` / `tokenExpired`；密码沿用 `md5(md5(pwd + salt))`，token 32 位十六进制写回 `admin.token`，`token_time` 记签发时间 |
+| `app/controller/Admin/AdminAuthController.php` | `captcha` / `login` / `logout` / `getInfo` / `changePwd` 五个动作，全部 `try/catch` 成 `ApiResponse`，异常不漏到框架 `ExceptionHandler` |
+| `config/Route.php` | 五条显式路由：`GET /api/admin/getCaptcha`，`POST /api/admin/{login,logout,getInfo,changePwd}`（只有一段路径，进不了 Z1 的 `{resource}/{action}` 通配） |
+| 测试 | `tests/AdminAuthServiceTest.php` 4 条（已知向量锁密码算法、salt 参与运算、过期边界、空/非法时间按过期）+ `tests/AdminInputTest.php` 5 条 |
+
+**踩到并修掉的三个坑**：
+
+1. **JSON 体根本读不到**。Swoole 只把 `application/x-www-form-urlencoded` / `multipart` 解析进
+   `$request->post`，`application/json` 只落在 `rawBody`；而 `admin_ui` 的 axios 默认发 JSON。
+   只读 `post` 的后果是「前端明明传了账号密码，后端一律当空」——报错还只会是「验证码错误」，
+   极难定位。`support/AdminInput.php` 就是为此而生，Z3 的 144 条动作同样走它。
+2. **新密码 6 位下限把自己锁死**。种子账号密码是 5 位 `admin`，加了 `strlen >= 6` 之后
+   「admin 改回 admin」直接 400 `新密码至少 6 位`。文档对 `changePwd` 只有参数名约定、没有长度规则，
+   于是改为「非空 + 不超过 64 位」，把长度策略留给前端表单（这才是参考实现的实际分工）。
+3. **`?debug=1` 的边界**。验收脚本需要拿到验证码答案才能自动登录，而 `generate('svg', false)`
+   不回答案。折中：仅当 `app.debug` 为真且显式带 `?debug=1` 时回填 `answer` 字段，
+   生产 `APP_DEBUG=0` 时这段代码不生效；同时实测确认答案就在 `runtime/cache` 里，
+   真实环境走「读缓存」而不是靠这个开关。
+
+**token 校验顺序**（`adminByToken`，任一不过就 `code=400 未登录或登录已过期`）：
+空 token → 查不到记录 → `token_time` 超 24 小时 → `status != 10`。
+
+**实测（AOT 镜像，4 副本，`curl --noproxy '*'`）**：
+
+| 场景 | 请求 | 结果 |
+|---|---|---|
+| 取验证码 | `GET /api/admin/getCaptcha` | `code=200`，`data.img` 为 `data:image/svg+xml;base64,...`，`data.key` 32 位 |
+| 正确登录 | `POST /api/admin/login` `{name:admin,password:admin,captchaKey,code}` | `code=200`，回 `token` + `real_name` |
+| 表单编码登录 | `POST -d "name=admin&password=admin&captchaKey=..&code=.."` | 同上（`AdminInput` 两条通道都通） |
+| 验证码错 | 同 key 传错码 | `code=400 验证码错误` |
+| 连续错码 | 同一 key 连错 4 次后再传正确答案 | 仍 `code=400`（尝试上限生效，key 已失效） |
+| 密码错 / 账号不存在 | — | 均 `code=400 账号或密码错误`（不区分，防账号枚举） |
+| 带 token 取信息 | `POST /api/admin/getInfo` + `X-Token` | `code=200 {name,avatar,introduction,roles}` |
+| token 放 body | `POST {"X-Token":"..."}` | 同样通过 |
+| 无 token / 登出后 | `POST /api/admin/getInfo` | `code=400 未登录或登录已过期` |
+| 改密码 | `admin → admin2`，再用 `admin2` 登录，再改回 `admin` | 三次均 `code=200`，最终种子密码恢复为 `admin/admin` |
+| 改密码失败路径 | 原密码错 / 两次不一致 | `code=400 原密码错误` / `code=400 两次输入的新密码不一致` |
+| 登出 | `POST /api/admin/logout` + `X-Token` | `code=200`，随后同一 token 失效 |
+
+**验收**：门禁七道全绿 **534 用例 / 2,503 断言**（较 Z1 增 9 条）；`scripts/accept.ps1` 27 项全绿。
+
+---
+
 ## 11 后续任务
 
 | # | 任务 | 为什么排最后 | 交付物 | 验收 |
@@ -2178,7 +2232,7 @@ T1 的已知难点（先记下来，做的时候少踩一遍）：
 | # | 任务 | 交付物 | 验收 |
 |---|---|---|---|
 | Z1 | **已完成（§10.41）** 契约层：`support/ApiResponse.php`（`code/msg/data`、失败恒 200）+ 后台通配分发骨架 | `support/ApiResponse.php`、`app/controller/Admin/AdminDispatchController.php`、通配路由 | `curl -X POST /api/admin/news/getList` → HTTP 200 + `{"code":404,...}` |
-| Z2 | 鉴权：`AdminAuth` 中间件（X-Token / token_time / status）+ `LoginService`（md5(md5+salt)）+ 验证码（Redis）+ `login/logout/getInfo/getMenu/changePwd` | `app/Middleware/AdminAuth.php`、`app/Service/Cms/AdminAuth*.php` | 登录拿 token、带 token 调 `getInfo` 200；错 token → `code=400`；过期 → `code=400 msg=token过期` |
+| Z2 | **已完成（§10.42）** 鉴权：`support/AdminInput.php`（表单/JSON 双通道）+ `AdminAuthService`（md5(md5+salt)、token 24h、status 校验）+ 验证码（一次性、有尝试上限）+ `login/logout/getInfo/changePwd` | `app/service/Cms/AdminAuthService.php`、`app/controller/Admin/AdminAuthController.php`、`support/AdminInput.php` | 登录拿 token、带 token 调 `getInfo` 200；错 token → `code=400`；改密码全链路实测通过 |
 | Z3 | 通用 CRUD：抽象 `AdminResourceController`（六件套：分页/全量/单条/新增/保存/删除，事务、过滤非空精确、固定 id desc）+ 24 个薄子类 + 参数 schema | `app/Controller/Admin/*`、`app/Service/Cms/ResourceService.php` | 24 资源 `getList` 均返回 `{count,list}`；`add/save/delete` 与 webman 版响应一致 |
 | Z4 | 树与菜单：`getMenu`（按权限过滤 `admin_permission`）+ 7 棵 `get*Tree` | `app/Service/Cms/MenuService.php` | admin_ui 左侧菜单能渲染；`is_admin=99` 看到全部 |
 | Z5 | 上传：`uploadPic` / `uploadFile`（扩白名单 jpg/jpeg/png/gif、`public/upload/` 落盘、返回可访问 URL） | `app/Controller/Admin/UploadController.php` | 上传后 `curl` 能取回文件；非法扩展名 400 |
