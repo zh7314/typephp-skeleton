@@ -59,4 +59,10 @@ final class Server
      * 服务端 50ms 轮询到即开始 drain（AOT 下信号回调不可用，只能走这条通道）。
      */
     public const DRAIN_FLAG_FILE = 'runtime/drain.flag';
+
+    /**
+     * WebSocket 升级路径（与 HTTP 共用同一端口，SP3：同监听器按路径分流）。
+     * 置空字符串可关闭 WS。
+     */
+    public const WEBSOCKET_PATH = '/ws';
 }

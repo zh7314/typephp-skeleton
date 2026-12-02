@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace TypePhpSkeleton\Server;
 
 use TypePhpSkeleton\Contracts\HttpHandlerInterface;
+use TypePhpSkeleton\Contracts\WebSocketHandlerInterface;
 
 /**
  * 服务生命周期门面：kernel 只调这一个入口。
@@ -13,13 +14,18 @@ use TypePhpSkeleton\Contracts\HttpHandlerInterface;
  */
 final class ServerManager
 {
-    public static function run(HttpHandlerInterface $handler, ListenConfig $config, bool $compression = true): void
-    {
+    public static function run(
+        HttpHandlerInterface $handler,
+        ListenConfig $config,
+        bool $compression = true,
+        ?WebSocketHandlerInterface $webSocket = null,
+        string $webSocketPath = '/ws',
+    ): void {
         if (!$config->isValid()) {
             echo 'serve: 监听配置非法（port=' . $config->port . ', max_conn=' . $config->maxConn
                 . ', graceful_timeout=' . $config->gracefulTimeout . "）\n";
             return;
         }
-        (new HttpServer($config, $handler, $compression))->run();
+        (new HttpServer($config, $handler, $compression, $webSocket, $webSocketPath))->run();
     }
 }

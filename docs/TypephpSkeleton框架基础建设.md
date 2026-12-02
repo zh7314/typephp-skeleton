@@ -1,5 +1,6 @@
 # TypephpSkeleton 框架基础建设文档
 
+> 版本：3.3（2026-12-02）。3.3 修订：①D1 `ConnectionRegistry`（connectionId / uid / group 三索引、断连自动摘除）落地，9 用例 131 断言；②D2 WebSocket 落地：同端口 `/ws` 升级 + 收帧循环 + 回声示例，AOT 二进制实测 upgrade/welcome/ping-pong/echo/close 全通过；③SP3 结论修正：`Swoole\Http\Response` 无 `on()`，WS 必须用阻塞 `recv()` 循环，每条连接占一个协程；④8 副本对照数据补入压测报告（random 回落、admin +27%）。
 > 版本：3.2（2026-12-02）。3.2 修订：①多副本扩容落地（entrypoint 拉起 N 副本 + `SO_REUSEPORT`），副本数默认 `auto`=`min(nproc, 4)`，见 §10.31；②修 `DrainTrigger` 删标记文件导致多副本只有 1 个退出的缺陷（单测改为断言 flag 保留给兄弟副本）；③实测 1 vs 4 副本：random 2.6–3.0×、admin 1.36×、static 1.87×，`docker stop` 0.4s / exit 0；④7 道门禁 469 用例 × 双库全绿；⑤副本崩溃自愈列为 T2 待决策（用户要求先不处理）。
 > 版本：3.1（2026-12-02）。3.1 修订：①E1 六道门禁脚本化（`scripts/gate.ps1`，`-DualDb` 双库）与 CI（`.github/workflows/ci.yml`：static / test 矩阵 / self-hosted AOT）落地，见 §10.30；②§10.1 补 E1 记录；③本地一次跑通 7 道门禁：468 用例 × 双库、AOT 155 文件、4 端点 200、`RestartCount=0`。
 > 版本：3.0（2026-12-02）。3.0 修订：①**移除「复刻 phpMyAdmin 全功能」目标**，定位改为 TypePHP + Swoole 的 AOT 通用框架骨架（webman 对齐），原任务清单归档；②E3 双库矩阵落地：mysql57 走 `profiles: matrix`、共用初始化 SQL，5.7.44 与 8.0 各 468 用例 / 2,082 断言全绿，见 §10.29；③修两个把「常量值」当「生效值」的测试断言，并定下对应纪律。
@@ -154,7 +155,7 @@ contracts（值对象 + 接口，不依赖任何包）
 |---|---|---|---|
 | SP1 | `Route::group('/x', function (RouteCollector $r) {...})` 这类闭包回调能否编译并正确执行 | 路由 API 可与 webman 保持一致 | 分组改为链式数组声明，不用闭包 |
 | SP2 | 启动时用 Reflection 读取 AOT 类的 Attribute（`#[Get('/user/{id}')]`） | 二期开放注解路由 | 永久只用 `Config\Route::routes()` 注册 |
-| SP3 | `Coroutine\Http\Server` 同端口 WS upgrade、多端口监听、SSE 分块写出 | server 包按原设计推进 | WS/SSE 改用 `Swoole\Http\Server` 进程模式，需要重估 D 阶段 |
+| SP3 | `Coroutine\Http\Server` 同端口 WS upgrade、多端口监听、SSE 分块写出 | **WS 已验证（2026-12-02）**：同端口 `/ws` upgrade 在 AOT 二进制里可用；`Response::on()` 不存在，帧必须 `recv()` 循环（每条连接一协程）；SSE 分块写出待 D5 | WS 不改进程模型；SSE 若阻塞协程需单独评估 |
 | SP4 | 多个协程同时使用同一个 PDO 是否安全 | 结论决定连接池最小容量的计算方式 | 必须每协程独占连接，池是硬性前置 |
 | SP5 | 基于 `Coroutine\Socket` 的 RESP 协议客户端连通 mysql80 同网络的 Redis | redis 包零扩展依赖 | 改用 ext redis，需同步 `ext-deps` 和 builder 镜像 |
 | SP6 | 两件事：`project.yml` 的 `embedded-files` 打包第三方 vendor 后能否运行；纯接口包（`psr/log`、`psr/event-dispatcher`，只有接口没有实现代码）直接进 `sources` 编译能否通过 | 前者：log、console 可考虑薄封装现成库；后者：log、event 包直接 `implements` 对应的 PSR 接口 | 前者：全部自研（本文默认此结论）；后者：只保持方法签名一致，不依赖 psr/* 包 |
@@ -1616,6 +1617,67 @@ static 每副本吃核更多、效率低于纯计算。4 副本整容器内存�
 **待决策（用户 2026-12-02：先不处理，收尾时再定）**：副本崩溃自愈。当前 entrypoint 任一副本退出后
 只继续 `wait` 其余副本，不重启（让崩溃先暴露）。是否需要「wait 循环重启」或交给 compose/K8s 的
 restart policy，等整体收尾时再决定，见 §11 T2。
+
+---
+
+### 10.32 D1 连接注册表 + D2 WebSocket（已完成）
+
+**D1：`ConnectionRegistry`**（`server/src/Connection/`，契约在 contracts）
+
+三张索引同源维护，断连一次摘干净：
+
+| 能力 | 方法 | 语义 |
+|---|---|---|
+| 注册 / 摘除 | `add($conn, ?$uid)` / `remove($id)` | 重复 id 覆盖注册；remove 同时清 uid、group 与反向索引 |
+| 身份 | `bindUid` / `uidOf` / `idsOfUid` | 一个连接只绑一个 uid；一个 uid 可多连接（多端在线） |
+| 分组 | `bindGroup` / `idsOfGroup` / `groupsOf` | 房间模型，断连自动退出所有组 |
+| 发送 | `sendToId` / `sendToUid` / `sendToGroup` / `broadcast` | 返回成功条数；对端离线返回 0，不抛异常 |
+| 停机 | `closeAll()` | 统一关长连接，避免 shutdown 被拖住 |
+
+9 个用例 / 131 断言：100 连接全量广播不丢、uid 多端、断连摘索引、坏连接不打断广播、重绑 uid 清旧索引、重复注册不泄漏。
+
+**D2：WebSocket**（同端口 `/ws`，`ServerManager::run` 增加可选 handler 参数）
+
+```php
+// 装配（Kernel 已完成）：null 表示关闭 WS
+ServerManager::run($handler, $listenConfig, $compression, new EchoHandler(), '/ws');
+```
+
+- `WebSocketListener::matchesPath()` 纯字符串判路径与 `Upgrade` 头，单测可覆盖；
+- 升级后分配 `connectionId`，`?uid=` 直接绑到注册表（真实业务应改成 token 解析）；
+- 示例 `App\WebSocket\EchoHandler`：`ping→pong`、`whoami`、其它文本 `echo:` 前缀回显；
+- 长连接不参与 `InFlight`，停机时 `closeAll()` 先关 WS 再 `shutdown()`。
+
+**SP3 的关键修正（这是本轮最重要的坑）**：`Swoole\Http\Response` **没有 `on()` 方法**
+（Swoole 6.3.1-dev 反射方法表只有 `upgrade/push/recv/ping/close/drain...`）。
+`$response->on('message', ...)` 在解释器下直接 `Call to undefined method`，在 AOT 下表现为
+「握手成功、收不到任何帧」。协程 HTTP Server 的 WS 只能：
+
+```php
+$response->upgrade();
+\Swoole\Coroutine::create(function () use ($response) {
+    while (true) {
+        $frame = $response->recv(30.0);   // 阻塞；每连接一个协程
+        if ($frame === false) { if (!$response->ping()) break; continue; }
+        if ($frame === '') break;
+        // Frame: opcode 1 文本 / 8 关闭 / 9 ping → 回 10 pong
+    }
+});
+```
+
+**二进制实测**（`TYPEPHP_SERVER_WORKERS=auto`，4 副本）：
+
+| 步骤 | 结果 |
+|---|---|
+| `upgrade /ws?uid=42` | 101，收 `{"type":"welcome","pid":14,...}` |
+| `ping` | `pong` |
+| `whoami` | `{"type":"whoami","id":"157bb8a10f0bb11e"}` |
+| `你好 WS` | `echo:你好 WS` |
+| 客户端 close | 日志 `ws: close ... total=0`，注册表归零 |
+| 持连接时 `docker stop` | 0.38s、exit 0，日志 `websocket closed=1`，客户端收到服务端主动关闭 |
+
+**已知边界**：注册表是进程内的，4 副本下 `sendToUid/broadcast` 只覆盖本副本（跨副本要接 Redis 订阅）；
+心跳超时策略目前是「recv 30s 超时 → ping 探活失败即断」，没有独立的 idle 计时器。
 
 ---
 

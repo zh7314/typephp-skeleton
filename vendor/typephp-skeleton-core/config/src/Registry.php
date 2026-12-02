@@ -44,6 +44,7 @@ final class Registry
             'server.max_idle_time' => static fn (): int => \Config\Server::MAX_IDLE_TIME,
             'server.graceful_timeout' => static fn (): int => \Config\Server::GRACEFUL_TIMEOUT,
             'server.drain_flag_file' => static fn (): string => \Config\Server::DRAIN_FLAG_FILE,
+            'server.websocket_path' => static fn (): string => \Config\Server::WEBSOCKET_PATH,
 
             // config/Database.php
             'database.servers' => static fn (): array => \Config\Database::SERVERS,

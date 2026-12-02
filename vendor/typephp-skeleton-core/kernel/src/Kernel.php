@@ -68,10 +68,14 @@ final class Kernel
             \TypePhpSkeleton\Database\QueryLogger::fromConfig(\TypePhpSkeleton\Log\LoggerFactory::make('sql'))
         );
 
+        $wsPath = (string) \TypePhpSkeleton\Config\Repository::get('server.websocket_path', '/ws');
+
         \TypePhpSkeleton\Server\ServerManager::run(
             RouterHandler::make(),
             \TypePhpSkeleton\Server\ListenConfig::fromConfig(),
-            (bool) \TypePhpSkeleton\Config\Repository::get('server.http_compression', true)
+            (bool) \TypePhpSkeleton\Config\Repository::get('server.http_compression', true),
+            $wsPath === '' ? null : new \App\WebSocket\EchoHandler(),
+            $wsPath,
         );
     }
 

@@ -6,21 +6,31 @@ namespace TypePhpSkeleton\Server;
 
 use TypePhpSkeleton\Contracts\HttpHandlerInterface;
 use TypePhpSkeleton\Contracts\Response;
+use TypePhpSkeleton\Contracts\WebSocketHandlerInterface;
 use TypePhpSkeleton\Http\SwooleRequestAdapter;
 use TypePhpSkeleton\Http\SwooleResponseWriter;
+use TypePhpSkeleton\Server\Connection\ConnectionRegistry;
+use TypePhpSkeleton\Server\Listener\WebSocketListener;
 
 /**
  * Swoole 协程 HTTP 监听器（Swoole 类型边界之一）。
  *
  * 职责边界：只做「收请求 → 交给 HttpHandlerInterface → 写回响应」，不认识路由与中间件。
+ * 同一监听器内按路径可挂 WebSocket 升级（见 WebSocketListener）；长连接不计入 InFlight。
  * SIGTERM/SIGINT：停止 accept → 等在途协程排空（上限 gracefulTimeout）→ 退出。
  */
 final class HttpServer
 {
+    private ?ConnectionRegistry $registry = null;
+
+    private ?WebSocketListener $webSocket = null;
+
     public function __construct(
         private readonly ListenConfig $config,
         private readonly HttpHandlerInterface $handler,
         private readonly bool $compression = true,
+        private readonly ?WebSocketHandlerInterface $webSocketHandler = null,
+        private readonly string $webSocketPath = '/ws',
     ) {
     }
 
@@ -47,6 +57,13 @@ final class HttpServer
 
         $inflight = new InFlight();
         $self = $this;
+
+        if ($this->webSocketHandler !== null) {
+            $this->registry = new ConnectionRegistry();
+            $this->webSocket = new WebSocketListener($this->webSocketPath, $this->webSocketHandler, $this->registry);
+            echo 'serve: websocket on ' . $this->webSocketPath . " (same port)\n";
+        }
+
         $server->handle('/', static function (\Swoole\Http\Request $req, \Swoole\Http\Response $res) use ($self, $inflight): void {
             $self->dispatch($req, $res, $inflight);
         });
@@ -71,6 +88,13 @@ final class HttpServer
     /** 单个请求的处理：在途计数 → 适配 → 交给 handler → 写出 → 计数归还 */
     public function dispatch(\Swoole\Http\Request $req, \Swoole\Http\Response $res, InFlight $inflight): void
     {
+        // WS 升级必须先于业务路由判断：握手后同一个 Response 会被 Swoole 复用为长连接写端
+        if ($this->webSocket !== null && $this->webSocket->matches($req)) {
+            $this->webSocket->upgrade($req, $res);
+
+            return;
+        }
+
         $inflight->enter();
         try {
             if ($inflight->isDraining()) {
@@ -110,6 +134,13 @@ final class HttpServer
                 \Swoole\Coroutine::sleep($seconds);
             }
         );
+        // 长连接不占 inflight，但会拖住 shutdown：先统一关，再停监听
+        if ($this->registry !== null) {
+            $closed = $this->registry->closeAll();
+            if ($closed > 0) {
+                echo 'shutdown: websocket closed=' . $closed . "\n";
+            }
+        }
         $server->shutdown();
         echo 'shutdown: ' . ($drained ? 'drained' : 'timeout, force exit')
             . ' (inflight=' . $inflight->count() . ")\n";

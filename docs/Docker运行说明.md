@@ -121,6 +121,7 @@ docker exec -i typephp-skeleton-mysql80 mysql -uroot -proot < docker/mysql80-ini
 | GET | `/api/test/random` | **测试 API**：返回 0~999999 随机数 |
 | GET | `/api/test/admin` | **测试 API**：admin 表随机取一条（`ORDER BY RAND() LIMIT 1`） |
 | GET | `/api/test/static` | **测试 API**：返回静态文件 `public/test/demo.html`（经 `Response::file()`） |
+| WS | `/ws?uid=` | WebSocket（与 HTTP 同端口）：`ping`→`pong`、`whoami`、其它文本回 `echo:` |
 
 示例：
 

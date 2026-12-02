@@ -1091,6 +1091,23 @@ static 11.9k → 22.2k；4 副本内存 77 MB，`docker stop` 0.4s / exit 0。
 限流/计数/`InProcessStore` 会变成每副本一份配额，需要全局语义的放 Redis。
 原理、坑与运维口径见 [`docs/Swoole多核与进程模型.md`](docs/Swoole多核与进程模型.md) §十。
 
+## WebSocket（D1/D2）
+
+与 HTTP 共用 8080 端口，路径 `/ws`，可选 `?uid=` 直接绑到连接注册表：
+
+```bash
+# 容器内跑冒烟客户端：upgrade → welcome → ping/pong → whoami → echo → close
+docker run --rm --network typephp-skeleton_default -v "${PWD}:/app" -w /app \
+  phpswoole/swoole:php8.4-alpine php scripts/ws-client.php --host=app --port=8080 --uid=42
+```
+
+- 业务回调实现 `Contracts\WebSocketHandlerInterface`（示例 `App\WebSocket\EchoHandler`）；
+- 连接注册表 `Server\Connection\ConnectionRegistry`：`sendToId / sendToUid / sendToGroup / broadcast`，
+  断连自动摘索引，`closeAll()` 供停机统一关长连接；
+- **收帧必须用 `recv()` 循环**：`Swoole\Http\Response` 没有 `on()`，`$response->on('message', ...)` 会直接报
+  `Call to undefined method`（AOT 下表现为握手成功但收不到帧）；每条 WS 连接占一个协程；
+- 已知边界：注册表是进程内的，多副本下广播只覆盖本副本，跨副本要接 Redis。
+
 ## 路线图（对应总体规划）
 
 - [x] 骨架：目录 / vendor/typephp-skeleton-core 组件化 / 配置类 / 路由 / Docker 双构建路径
@@ -1126,7 +1143,9 @@ static 11.9k → 22.2k；4 副本内存 77 MB，`docker stop` 0.4s / exit 0。
 - [x] E3 双库矩阵（mysql57 走 `profiles: matrix`，5.7.44 与 8.0 各 468 用例 / 2,082 断言全绿；`TYPEPHP_SKELETON_DATABASE_DEFAULT_SERVER=2` 切库）
 - [x] E1 六道门禁（`scripts/gate.ps1` 一条命令 + CI：static / phpunit 双库矩阵 / self-hosted AOT）
 - [x] E0 多副本扩容（`TYPEPHP_SERVER_WORKERS=N` + `SO_REUSEPORT`：random 2.6–3.0×、admin 1.36×、static 1.87×；`docker stop` 0.4s 优雅退出）
-- [ ] D1–D5 通讯基建（WebSocket / TCP / Timer / SSE）、E2/E4 工程化（CI 收尾、验收包）
+- [x] D1 连接注册表（`ConnectionRegistry`：connectionId / uid / group、sendToUid/Group、断连摘索引、`closeAll`）
+- [x] D2 WebSocket（同端口 `/ws` 升级 + `recv()` 收帧循环 + 回声示例；AOT 实测 upgrade/ping/echo/close 全通）
+- [ ] D3–D5 通讯基建（TCP 协议 / Timer / SSE）、E2/E4 工程化（CI 收尾、验收包）
 - [x] G3 AOT 编译（107 文件）+ G6 镜像重建与端点冒烟（2026-12-02，`/api/test/cache`、`/api/test/redis` 全绿，`RestartCount` 0）
 - [ ] T1 **TypePHP IDE Helper**（用户要求排到最后）：为框架类生成 `.phpstorm.meta.php` + 模型属性 docblock，
       让 IDE 认识 `Config\*` 常量、`Model` 的动态列、`Response::json()` 返回类型；详见
