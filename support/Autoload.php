@@ -30,6 +30,7 @@ final class Autoload
         'TypePhpSkeleton\\Orm\\' => 'vendor/typephp-skeleton-core/orm/src/',
         'TypePhpSkeleton\\Redis\\' => 'vendor/typephp-skeleton-core/redis/src/',
         'TypePhpSkeleton\\Cache\\' => 'vendor/typephp-skeleton-core/cache/src/',
+        'TypePhpSkeleton\\Session\\' => 'vendor/typephp-skeleton-core/session/src/',
     ];
 
     public static function boot(): void
@@ -41,7 +42,10 @@ final class Autoload
                         . str_replace('\\', '/', substr($class, strlen($prefix)))
                         . '.php';
                     if (is_file($path)) {
-                        require $path;
+                        // 必须 require_once：本加载器与 Composer 的 autoloader 可能同时注册
+                        // （PHPUnit 里两者都在），同一个类文件被两边各 require 一次就会
+                        // 「Cannot redeclare class」。
+                        require_once $path;
                     }
                     return;
                 }

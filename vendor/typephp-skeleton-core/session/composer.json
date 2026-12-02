@@ -1,0 +1,18 @@
+{
+  "name": "typephp-skeleton-core/session",
+  "version": "1.0.0",
+  "type": "library",
+  "description": "TypePhpSkeleton session layer: Session + SessionManager with File / Redis handlers",
+  "license": "GPL-3.0-or-later",
+  "require": {
+    "php": ">=8.4",
+    "typephp-skeleton-core/config": "^1.0",
+    "typephp-skeleton-core/contracts": "^1.0",
+    "typephp-skeleton-core/redis": "^1.0"
+  },
+  "autoload": {
+    "psr-4": {
+      "TypePhpSkeleton\\Session\\": "src/"
+    }
+  }
+}

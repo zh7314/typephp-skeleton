@@ -51,6 +51,9 @@
         <testsuite name="cache">
             <directory suffix="Test.php">vendor/typephp-skeleton-core/cache/tests</directory>
         </testsuite>
+        <testsuite name="session">
+            <directory suffix="Test.php">vendor/typephp-skeleton-core/session/tests</directory>
+        </testsuite>
     </testsuites>
     <source>
         <include>
@@ -70,6 +73,7 @@
             <directory suffix=".php">vendor/typephp-skeleton-core/schema/src</directory>
             <directory suffix=".php">vendor/typephp-skeleton-core/redis/src</directory>
             <directory suffix=".php">vendor/typephp-skeleton-core/cache/src</directory>
+            <directory suffix=".php">vendor/typephp-skeleton-core/session/src</directory>
         </include>
     </source>
 </phpunit>

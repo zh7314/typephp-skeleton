@@ -55,6 +55,8 @@ final class Route
         $routes->get('/api/test/redis', [TestController::class, 'redis']);
         // C2 验收用：array / file / redis 三存储同一套语义（类型往返、计数器、TTL、Redis 不可达降级）
         $routes->get('/api/test/cache', [TestController::class, 'cache']);
+        // C3 验收用：会话 cookie 解析/下发 + 跨请求复用（默认 file，容器内可切 redis）
+        $routes->get('/api/test/session', [TestController::class, 'session']);
 
         // B8 后台只读接口：筛选 / 排序 / 详情 / 分类树（全部走 Builder，排序字段走白名单）
         $routes->get('/api/cms/news', [NewsController::class, 'index']);

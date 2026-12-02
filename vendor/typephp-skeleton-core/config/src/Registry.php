@@ -85,6 +85,18 @@ final class Registry
             'cache.store' => static fn (): string => \Config\Cache::STORE,
             'cache.path' => static fn (): string => \Config\Cache::PATH,
             'cache.prefix' => static fn (): string => \Config\Cache::PREFIX,
+
+            // config/Session.php（C3）
+            'session.store' => static fn (): string => \Config\Session::STORE,
+            'session.cookie_name' => static fn (): string => \Config\Session::COOKIE_NAME,
+            'session.lifetime' => static fn (): int => \Config\Session::LIFETIME,
+            'session.path' => static fn (): string => \Config\Session::PATH,
+            'session.domain' => static fn (): string => \Config\Session::DOMAIN,
+            'session.secure' => static fn (): bool => \Config\Session::SECURE,
+            'session.http_only' => static fn (): bool => \Config\Session::HTTP_ONLY,
+            'session.same_site' => static fn (): string => \Config\Session::SAME_SITE,
+            'session.file_path' => static fn (): string => \Config\Session::FILE_PATH,
+            'session.redis_prefix' => static fn (): string => \Config\Session::REDIS_PREFIX,
         ];
     }
 
@@ -101,6 +113,7 @@ final class Registry
             'cors' => \Config\Cors::class,
             'redis' => \Config\Redis::class,
             'cache' => \Config\Cache::class,
+            'session' => \Config\Session::class,
         ];
     }
 }

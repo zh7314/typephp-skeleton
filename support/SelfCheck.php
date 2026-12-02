@@ -144,6 +144,29 @@ final class SelfCheck
             'array=' . $arrayIncr . ' file=' . var_export($fileRead, true)
         );
 
+        // 13. 会话基础语义（file handler，纯本地）：换 ID 后旧 ID 失效、数据保留
+        $sessDir = sys_get_temp_dir() . DIRECTORY_SEPARATOR . 'typephp-selfcheck-sess-' . bin2hex(random_bytes(4));
+        $sessHandler = new \TypePhpSkeleton\Session\FileSessionHandler($sessDir);
+        $sess = new \TypePhpSkeleton\Session\Session($sessHandler, \TypePhpSkeleton\Session\Session::newId(), 60, true);
+        $sess->set('uid', 42);
+        $sess->save();
+        $oldId = $sess->id();
+        $newId = $sess->regenerate();
+        $sess->save();
+        $reloadedSession = new \TypePhpSkeleton\Session\Session($sessHandler, $newId, 60);
+        $check(
+            'session (file handler + regenerate invalidates old id)',
+            $oldId !== $newId
+                && $reloadedSession->get('uid') === 42
+                && $sessHandler->read($oldId) === '',
+            'old=' . substr($oldId, 0, 6) . ' new=' . substr($newId, 0, 6) . ' uid=' . var_export($reloadedSession->get('uid'), true)
+        );
+        $sessHandler->gc(0);
+        foreach (glob($sessDir . '/*') ?: [] as $f) {
+            @unlink($f);
+        }
+        @rmdir($sessDir);
+
         return $cases;
     }
 

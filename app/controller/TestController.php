@@ -412,4 +412,35 @@ final class TestController
             'elapsed_ms' => round((microtime(true) - $started) * 1000, 3),
         ]);
     }
+
+    /**
+     * GET /api/test/session：C3 验收——cookie 解析 / 下发、会话读写、跨请求复用。
+     *
+     * 验法（curl 带 cookie jar 连打两次）：
+     * 1. 第一次没有 cookie → 新会话，响应带 `Set-Cookie`；
+     * 2. 第二次带上 cookie → 同一个 ID，`visits` 递增，且不再下发 `Set-Cookie`；
+     * 3. `store` 字段显示当前 handler（默认 file，容器内可切 redis）。
+     */
+    public function session(Request $request): Response
+    {
+        $started = microtime(true);
+
+        $session = \TypePhpSkeleton\Session\SessionManager::start($request);
+        $fresh = $session->isFresh();
+        $visits = (int) $session->get('visits', 0) + 1;
+        $session->set('visits', $visits);
+        $session->set('last_seen', date('Y-m-d H:i:s'));
+
+        $response = Response::json([
+            'probe' => 'session',
+            'id' => $session->id(),
+            'fresh' => $fresh,
+            'visits' => $visits,
+            'data' => $session->all(),
+            'store' => (string) \TypePhpSkeleton\Config\Repository::get('session.store', 'file'),
+            'elapsed_ms' => round((microtime(true) - $started) * 1000, 3),
+        ]);
+
+        return \TypePhpSkeleton\Session\SessionManager::commit($session, $response);
+    }
 }

@@ -10,6 +10,7 @@
     "typephp-skeleton-core/kernel": "^1.0",
     "typephp-skeleton-core/config": "^1.0",
     "typephp-skeleton-core/cache": "^1.0",
+    "typephp-skeleton-core/session": "^1.0",
     "typephp-skeleton-core/cors": "^1.0",
     "typephp-skeleton-core/http": "^1.0",
     "typephp-skeleton-core/route": "^1.0",
@@ -52,7 +53,8 @@
       "TypePhpSkeleton\\Schema\\Tests\\": "vendor/typephp-skeleton-core/schema/tests/",
       "TypePhpSkeleton\\Orm\\Tests\\": "vendor/typephp-skeleton-core/orm/tests/",
       "TypePhpSkeleton\\Redis\\Tests\\": "vendor/typephp-skeleton-core/redis/tests/",
-      "TypePhpSkeleton\\Cache\\Tests\\": "vendor/typephp-skeleton-core/cache/tests/"
+      "TypePhpSkeleton\\Cache\\Tests\\": "vendor/typephp-skeleton-core/cache/tests/",
+      "TypePhpSkeleton\\Session\\Tests\\": "vendor/typephp-skeleton-core/session/tests/"
     }
   },
   "scripts": {

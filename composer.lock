@@ -4,7 +4,7 @@
         "Read more about it at https://getcomposer.org/doc/01-basic-usage.md#installing-dependencies",
         "This file is @generated automatically"
     ],
-    "content-hash": "1d196dff11affed2d48185b0b7d881f7",
+    "content-hash": "71b65235d075199cc0bf89b71453ba9b",
     "packages": [
         {
             "name": "typephp-skeleton-core/cache",
@@ -365,6 +365,35 @@
                 "GPL-3.0-or-later"
             ],
             "description": "TypePhpSkeleton server layer: listen config, coroutine HTTP listener, graceful shutdown",
+            "transport-options": {
+                "symlink": false,
+                "relative": true
+            }
+        },
+        {
+            "name": "typephp-skeleton-core/session",
+            "version": "1.0.0",
+            "dist": {
+                "type": "path",
+                "url": "vendor/typephp-skeleton-core/session",
+                "reference": "b019b09ee7a989000797733122edd1f2f5b02728"
+            },
+            "require": {
+                "php": ">=8.4",
+                "typephp-skeleton-core/config": "^1.0",
+                "typephp-skeleton-core/contracts": "^1.0",
+                "typephp-skeleton-core/redis": "^1.0"
+            },
+            "type": "library",
+            "autoload": {
+                "psr-4": {
+                    "TypePhpSkeleton\\Session\\": "src/"
+                }
+            },
+            "license": [
+                "GPL-3.0-or-later"
+            ],
+            "description": "TypePhpSkeleton session layer: Session + SessionManager with File / Redis handlers",
             "transport-options": {
                 "symlink": false,
                 "relative": true
