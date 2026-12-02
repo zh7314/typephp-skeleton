@@ -1,9 +1,9 @@
 # TypePhpSkeleton
 
-**用 TypePHP（Swoole 官方 PHP AOT 编译器）从 0 复刻 phpMyAdmin 全功能。**
+**用 TypePHP（Swoole 官方 PHP AOT 编译器）+ Swoole 搭一个可运行的 AOT 通用框架骨架，调用习惯对齐 webman。**
 代码骨架参考 `webman-2.2.3`，编译底座复用 `docker-typephp-builder`（tinywan/typephp-builder）。
 
-- 项目总体规划见上级目录 `../TypeAdmin项目规划.md`
+- 历史规划文档（phpMyAdmin 复刻）已归档，仅作参考：`docs/phpMyAdmin开发任务清单.md`
 - **开发与组件规范（vendor/typephp-skeleton-core Composer 包标准 / TypePHP 编码铁律）：`docs/开发与组件规范.md`**
 - **测试与压测手册（单测/冒烟/压测/优雅停机/门禁）：`docs/测试与压测手册.md`**
 - 任务拆解与实施进展：`docs/TypephpSkeleton框架基础建设.md`
@@ -672,7 +672,7 @@ Admin::updateById($id, ['role' => 'auditor']);
 - `fromRow()` 遇到模型没声明的列**静默丢弃**：查询结果比模型宽是常态；
 - `create()/updateById()` 遇到模型没声明的键**直接抛**：写错字段名若静默丢弃，会得到「返回成功但什么都没写」，这是最难查的一类 bug。
 
-**表名补全**：连接 DSN 不带 dbname（phpMyAdmin 类应用要跨库查），所以 `$table = 'admin'` 会由
+**表名补全**：连接 DSN 不带 dbname（多库管理类应用要跨库查），所以 `$table = 'admin'` 会由
 `Model::qualifiedTable()` 补成 `typephp_test.admin`；已经写全限定名的表直接使用，模型因此也能指向别的库。
 
 **AOT 实测**：`/api/test/model?pageSize=2` 返回
@@ -1086,7 +1086,8 @@ Support\Captchas::make()->verify($key, $userInput);           // CaptchaVerdict
 - [x] C5 event 包（类型化事件、类监听器、停止传播；`/api/test/event`）
 - [x] C6 rate-limiter 包（固定窗口、进程内 + Redis、429 语义；`/api/test/ratelimit`）
 - [x] C7 captcha 包（纯 PHP SVG 位图字形 / 算术题、一次性校验走 Cache 契约；`/api/test/captcha`）
-- [ ] D1–D5 通讯基建（WebSocket / TCP / Timer / SSE）、E1–E4 工程化（CI 六道门禁、双库矩阵、验收包）
+- [x] E3 双库矩阵（mysql57 走 `profiles: matrix`，5.7.44 与 8.0 各 468 用例 / 2,082 断言全绿；`TYPEPHP_SKELETON_DATABASE_DEFAULT_SERVER=2` 切库）
+- [ ] D1–D5 通讯基建（WebSocket / TCP / Timer / SSE）、E1–E2/E4 工程化（CI 六道门禁、验收包）
 - [x] G3 AOT 编译（107 文件）+ G6 镜像重建与端点冒烟（2026-12-02，`/api/test/cache`、`/api/test/redis` 全绿，`RestartCount` 0）
 - [ ] T1 **TypePHP IDE Helper**（用户要求排到最后）：为框架类生成 `.phpstorm.meta.php` + 模型属性 docblock，
       让 IDE 认识 `Config\*` 常量、`Model` 的动态列、`Response::json()` 返回类型；详见

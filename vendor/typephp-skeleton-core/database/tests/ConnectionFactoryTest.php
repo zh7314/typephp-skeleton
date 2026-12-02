@@ -24,7 +24,9 @@ final class ConnectionFactoryTest extends TestCase
 
     public function testUnknownServerFallsBackToDefault(): void
     {
-        $default = ConnectionFactory::profile((int) \Config\Database::DEFAULT_SERVER);
+        // 走 Repository 的「生效默认值」而不是常量：E3 双库矩阵会把 default_server 覆盖成 2
+        $defaultId = (int) \TypePhpSkeleton\Config\Repository::get('database.default_server', 1);
+        $default = ConnectionFactory::profile($defaultId);
         $unknown = ConnectionFactory::profile(999);
 
         self::assertSame($default['host'], $unknown['host']);

@@ -116,8 +116,27 @@ curl -i http://localhost:8080/api/test/static
 - 实例：mysql80，root/root；宿主机访问 `127.0.0.1:33068`，容器网络内 `mysql80:3306`
 - 初始化：`docker/mysql80-init/01_admin.sql` 挂载到 `/docker-entrypoint-initdb.d`（仅首次建卷时执行）
 - 种子表 `typephp_test.admin`：utf8mb4/utf8mb4_general_ci，4 条记录（admin/operator/auditor/readonly）
-- 框架侧连接配置：`config/Database.php`（SERVERS 1=MySQL8.0，2=MySQL5.7 预留）；`Connection::forServer()` DSN 不选库，SQL 里显式 `typephp_test.admin`
+- 框架侧连接配置：`config/Database.php`（SERVERS 1=MySQL8.0，2=MySQL5.7，3=MySQL9.x 预留）；`Connection::forServer()` DSN 不选库，SQL 里显式 `typephp_test.admin`
 - 若 mysql80 卷已存在且没有 admin 表：`docker exec -i typephp-skeleton-mysql80 mysql -uroot -proot < docker/mysql80-init/01_admin.sql`
+
+### 4.1 双库矩阵（mysql57，E3）
+
+mysql57 是 `profiles: ["matrix"]`，默认 `docker compose up` **不会**拉起，避免白占内存：
+
+```powershell
+# 起 5.7（复用同一份初始化 SQL，端口 33067）
+docker compose --profile matrix up -d mysql57
+
+# 全量用例跑在 5.7 上
+docker run --rm --network typephp-skeleton_default -v "${PWD}:/app" -w /app `
+  -e TYPEPHP_SKELETON_DATABASE_DEFAULT_SERVER=2 `
+  -e TYPEPHP_SKELETON_TEST_REDIS_HOST=redis -e TYPEPHP_SKELETON_TEST_REDIS_PORT=6379 `
+  phpswoole/swoole:php8.4-alpine php vendor/bin/phpunit
+```
+
+`TYPEPHP_SKELETON_DATABASE_DEFAULT_SERVER=2` 是唯一的切换开关（`config/Database.php` 的 SERVERS 2 指向 `mysql57:3306`）。
+2026-12-02 实测：5.7.44 与 8.0 各跑一遍，均 468 用例全绿；AOT 二进制指向 5.7 时 `/api/test/admin` 与 `/api/server/status` 正常。
+初始化脚本是 SQL 层面的兼容性证明——同一份 DDL/种子数据两边都能执行。
 
 ## 5. 架构说明
 

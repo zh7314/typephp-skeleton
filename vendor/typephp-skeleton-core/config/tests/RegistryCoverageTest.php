@@ -52,10 +52,14 @@ final class RegistryCoverageTest extends TestCase
 
     public function testRegisteredValueEqualsConstant(): void
     {
+        $providers = Registry::providers();
         foreach (Registry::classes() as $segment => $class) {
             foreach ((new \ReflectionClass($class))->getConstants() as $name => $value) {
                 $key = $segment . '.' . strtolower((string) $name);
-                self::assertSame($value, Repository::get($key), '取值与常量不一致：' . $key);
+                self::assertArrayHasKey($key, $providers, '常量未登记：' . $key);
+                // 比的是 provider 闭包的原始取值，不走 Repository::get()——后者会叠加环境变量覆盖
+                // （E3 双库矩阵用 TYPEPHP_SKELETON_DATABASE_DEFAULT_SERVER=2 切库，常量本身仍是 1）
+                self::assertSame($value, ($providers[$key])(), '取值与常量不一致：' . $key);
             }
         }
     }

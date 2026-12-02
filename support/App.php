@@ -25,7 +25,7 @@ final class App
 
     public static function printUsage(): void
     {
-        echo "TypePhpSkeleton - phpMyAdmin rebuild in TypePHP\n";
+        echo "TypePhpSkeleton - TypePHP + Swoole AOT framework skeleton\n";
         echo "-----------------------------------------\n";
         echo "dev:      php -S 127.0.0.1:8080 start.php\n";
         echo "compile:  tpc project.yml -O2 -o typephp-skeleton\n";

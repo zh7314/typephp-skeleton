@@ -110,20 +110,31 @@ services:
       - "16379:6379"
     restart: unless-stopped
 
-  # mysql57（双代联调，需要时取消注释；app 的 depends_on 同步加回 mysql57）：
-  # mysql57:
-  #   image: mysql:5.7
-  #   container_name: typephp-skeleton-mysql57
-  #   environment:
-  #     MYSQL_ROOT_PASSWORD: root
-  #     TZ: Asia/Shanghai
-  #   command:
-  #     - --character-set-server=utf8mb4
-  #     - --collation-server=utf8mb4_general_ci
-  #   ports:
-  #     - "33067:3306"
-  #   volumes:
-  #     - mysql57-data:/var/lib/mysql
+  # ---------- 双库矩阵（E3）：mysql57 ----------
+  # 默认不启动（profiles: matrix），需要时：
+  #   docker compose --profile matrix up -d mysql57
+  #   docker compose run --rm -e TYPEPHP_SKELETON_DATABASE_DEFAULT_SERVER=2 <php 镜像> php vendor/bin/phpunit
+  # 初始化脚本与 mysql80 共用同一份（utf8mb4 + utf8mb4_general_ci），跑通即证明两侧 DDL/DML 兼容。
+  mysql57:
+    image: mysql:5.7
+    container_name: typephp-skeleton-mysql57
+    profiles: ["matrix"]
+    environment:
+      MYSQL_ROOT_PASSWORD: root
+      TZ: Asia/Shanghai
+    command:
+      - --character-set-server=utf8mb4
+      - --collation-server=utf8mb4_general_ci
+    ports:
+      - "33067:3306"
+    volumes:
+      - mysql57-data:/var/lib/mysql
+      - ./docker/mysql80-init:/docker-entrypoint-initdb.d:ro
+    healthcheck:
+      test: ["CMD", "mysqladmin", "ping", "-h", "127.0.0.1", "-uroot", "-proot"]
+      interval: 5s
+      timeout: 3s
+      retries: 40
 
   # mysql90（MySQL 9.x 联调，需要时取消注释；app 的 depends_on 同步加回 mysql90）：
   #
@@ -149,6 +160,6 @@ services:
 
 volumes:
   mysql80-data:
-  # mysql57-data:
+  mysql57-data:
   # mysql90-data:
 

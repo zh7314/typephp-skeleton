@@ -1,5 +1,6 @@
 # TypephpSkeleton 框架基础建设文档
 
+> 版本：3.0（2026-12-02）。3.0 修订：①**移除「复刻 phpMyAdmin 全功能」目标**，定位改为 TypePHP + Swoole 的 AOT 通用框架骨架（webman 对齐），原任务清单归档；②E3 双库矩阵落地：mysql57 走 `profiles: matrix`、共用初始化 SQL，5.7.44 与 8.0 各 468 用例 / 2,082 断言全绿，见 §10.29；③修两个把「常量值」当「生效值」的测试断言，并定下对应纪律。
 > 版本：2.9（2026-12-02）。2.9 修订：①C7 `captcha` 包（纯 PHP SVG 位图字形、算术验证码、一次性校验、状态经 `Contracts\CacheInterface`）落地，见 §10.28；②§10.1 补 C7 完成记录；③全仓 468 用例 / 2011 断言、自检 20 checks、AOT 155 文件，`/api/test/captcha` 生成→校验→重放 200/200/422 实测通过；④C 阶段组件包全部收口（18 个）。
 > 版本：2.8（2026-12-02）。2.8 修订：①C 阶段三接口压测（5 档 × 2 轮）落地并记录基线，见 §10.27；②确认服务端为单进程单事件循环，random/admin 卡在 1.1 核、宿主 16 核闲置，`WORKER_COUNT` 未参与运行；③新增文档《Swoole多核与进程模型.md》，给出 `Swoole\Http\Server` + `worker_num` 的落地清单与 AOT + fork 验证项。
 > 版本：2.7（2026-12-02）。2.7 修订：①C6 `rate-limiter` 包（固定窗口、进程内 + Redis 存储、429 语义）落地，见 §10.26；②§10.1 补 C6 完成记录；③全仓 448 用例 / 1909 断言、自检 19 checks、AOT 147 文件，`/api/test/ratelimit` 连打 4 次 200/200/200/429 实测通过。
@@ -16,6 +17,11 @@
 > 约定：下表「webman 对标」指官方组件名或 `webman-framework` 内的对应能力，接口形态参照 webman 手册，实现全部重写。
 
 ---
+
+> **目标调整（2026-12-02）**：已移除「复刻 phpMyAdmin 全功能」这一目标。本仓库定位为
+> **TypePHP + Swoole 的 AOT 通用框架骨架**（调用习惯对齐 webman），能力按通用 Web / 后台 / CMS
+> 业务需要推进，不再以 phpMyAdmin 的模块清单作为验收边界。
+> 原《phpMyAdmin 开发任务清单》仅作参考归档，其中的 M1–M8、Z 阶段不再是必达里程碑。
 
 ## 一、四条不可动摇的前提
 
@@ -386,6 +392,7 @@ F1 登录 → F2 鉴权 → F3 日志 → F4 三域 → F5 分类树 → F6–F1
 |---|---|---|
 | A0 工程基线 | 根 `composer.json` 加 `require-dev`（PHPUnit 11.5 / php-cs-fixer 3.x）、`version: 1.0.0` 与 `^1.0` 约束；`.php-cs-fixer.dist.php`（@PSR12 + `declare_strict_types`）；`phpunit.xml`（suites: app / contracts / database） | `composer dump-autoload -o --strict-psr` 零告警；`php-cs-fixer --dry-run` 零差异 |
 | A1 contracts 依赖倒置 | `Request`/`Response` 下沉 contracts；`MiddlewareInterface::process(Request, callable): Response`；新增 `SessionHandlerInterface`、`LoggerInterface`(PSR-3)、`CacheInterface`、`EventDispatcherInterface`、`EventListenerInterface` | contracts 19 用例（含反射锁方法集的 `ContractsTest`） |
+| E3 双库矩阵 | mysql57 改为 `profiles: ["matrix"]`（默认不启动）+ healthcheck + 复用同一份初始化 SQL；`TYPEPHP_SKELETON_DATABASE_DEFAULT_SERVER=2` 一键切库；修两个「拿常量当生效值」的测试断言 | 5.7.44 与 8.0 各 **468 用例 / 2,082 断言全绿**；5.7 初始化 24+1 表、字符集正确；AOT 二进制指向 5.7 时 `/api/test/admin` 与 `/api/server/status` 正常（详见 §10.29） |
 | C7 captcha 包 | 新包 `captcha`：`Captcha`（generate/verify/discard，一次性消费、答错计次、可注入时钟）、`SvgRenderer`（5×7 位图逐格画 `<rect>`，无 `<text>`、无 GD）、`Glyphs`（40 字形表）、`CaptchaChallenge` / `CaptchaVerdict`；`config/Captcha.php` 7 常量 + Registry + `support/Captchas.php` 门面；`/api/test/captcha` 与 `/api/test/captcha/verify`、phpunit `captcha` suite、自检第 20 项 | captcha 19 用例 / 59 断言；全仓 468 用例 / 2011 断言 / 0 跳过；自检 20 checks；AOT 编译 155 文件；二进制实测 SVG 6.1KB、答对 200、重放 422、算术题通过（详见 §10.28） |
 | C6 rate-limiter 包 | 新包 `rate-limiter`：`RateLimiter`（attempt/check/reset）、`RateLimitResult`、`InProcessStore`（可注入时钟）、`RedisStore`（INCR + EXPIRE）；`config/RateLimiter.php` 4 常量 + Registry + `support/RateLimits.php` 门面；`/api/test/ratelimit`（超限 429）、phpunit `rate-limiter` suite、自检第 19 项 | rate-limiter 13 用例 / 42 断言；全仓 448 用例 / 1909 断言 / 0 跳过；自检 19 checks；AOT 编译 147 文件；连打 4 次 200/200/200/429、retry_after=10（详见 §10.26） |
 | C5 event 包 | 新包 `event`：`Event` 基类（stopPropagation）、`Dispatcher`（按事件类名索引、注册幂等、实例按类缓存、按序执行）、`InvalidListener`；`config/Event.php::LISTENERS` + Registry `event.listeners` + `support/Events.php` 门面；示例 `App\Event\UserRegistered` + 3 个监听器、`/api/test/event`、phpunit `event` suite、自检第 18 项 | event 11 用例 / 21 断言；全仓 434 用例 / 1842 断言 / 0 跳过；自检 18 checks；AOT 编译 142 文件；二进制实测顺序链路与 `?blocked=1` 停止传播（详见 §10.25） |
@@ -1497,6 +1504,39 @@ docker run --rm --network typephp-skeleton_default `
 | AOT 编译 | 155 文件，`Build successful` |
 | 镜像 | 重建后 `RestartCount` 0，`/api/test/aot` 16 项 0 失败 |
 | 接口 | SVG 6,114B、`answer=G9BB` → 校验 200 `ok` → 重放 422 `not_found_or_used`；算术题 `5` → 200 |
+
+---
+
+### 10.29 E3 双库矩阵：mysql57（已完成）
+
+**怎么切**：`config/Database.php` 早就把 SERVERS 2 指向 `mysql57:3306`，缺的是实例与开关。mysql57 现在挂在 `profiles: ["matrix"]` 下，默认 `up` 不拉，避免平时白占一份 400MB 内存：
+
+```powershell
+docker compose --profile matrix up -d mysql57
+docker run --rm --network typephp-skeleton_default -v "${PWD}:/app" -w /app `
+  -e TYPEPHP_SKELETON_DATABASE_DEFAULT_SERVER=2 `
+  -e TYPEPHP_SKELETON_TEST_REDIS_HOST=redis -e TYPEPHP_SKELETON_TEST_REDIS_PORT=6379 `
+  phpswoole/swoole:php8.4-alpine php vendor/bin/phpunit
+```
+
+初始化 SQL 与 mysql80 共用同一份（`docker/mysql80-init`），这本身就是 SQL 层兼容性证明：同一份 DDL + 种子数据，5.7.44 起库无报错，`typephp_cms` 24 表、`typephp_test.admin` 就位，`@@character_set_server=utf8mb4` / `@@collation_server=utf8mb4_general_ci`。
+
+**结果**
+
+| 目标库 | 用例 | 断言 | 结论 |
+|---|---|---|---|
+| MySQL 8.0 | 468 | 2,082 | 全绿 |
+| MySQL 5.7.44 | 468 | 2,082 | 全绿 |
+
+AOT 二进制也单独验了一遍：容器 `-e TYPEPHP_SKELETON_DATABASE_DEFAULT_SERVER=2` 启动后，
+`/api/test/admin` 返回 `audit_zhou`、`/api/server/status` 报 `5.7.44`，说明「连接 → 查询 → JSON」整链路不依赖 8.0 特性。
+
+**顺带修掉两个测试自身的问题**（不是产品缺陷）：
+
+1. `ConnectionFactoryTest::testUnknownServerFallsBackToDefault` 拿常量 `DEFAULT_SERVER` 做期望值，切库后必然不等——改为读 `Repository::get('database.default_server')` 的**生效值**。
+2. `RegistryCoverageTest::testRegisteredValueEqualsConstant` 用 `Repository::get()` 比常量，环境变量覆盖会让它误报——改为直接调 provider 闭包，保持「键指向真实常量」的原意。
+
+这两条也定下一条纪律：**断言「配置默认值」时必须区分「常量值」和「生效值」**，否则 CI 一旦注入环境变量就红。
 
 ---
 

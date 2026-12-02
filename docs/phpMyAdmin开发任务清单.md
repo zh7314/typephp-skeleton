@@ -1,5 +1,8 @@
 # phpMyAdmin 5.2.3 → typephp-skeleton 开发任务清单
 
+> **已归档（2026-12-02）**：项目已移除「复刻 phpMyAdmin 全功能」目标，本清单仅作历史参考，
+> 不再作为必达里程碑。当前定位见 `TypephpSkeleton框架基础建设.md` 开头的「目标调整」。
+
 > 源码基准：`C:\Users\zx\Desktop\phpmyadmin\phpMyAdmin-5.2.3-all-languages`（2343 个 PHP 文件）
 > 总规划：见 `TypephpSkeleton项目规划.md`（M0–M8 里程碑 / P0–P3 优先级），本文档把源码模块逐个落成可开发任务。
 > 任务 ID 规范：`T-M<里程碑>-<序号>`；验收标准里的"编译"均指 tpc AOT 编译通过且行为正确（双 skill 自检）。
