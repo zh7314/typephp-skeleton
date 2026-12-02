@@ -21,7 +21,12 @@ use TypePhpSkeleton\Redis\Exception\RedisPoolTimeoutException;
  */
 final class RedisPool
 {
-    private static ?self $pool = null;
+    /**
+     * ⚠️ 类型必须写完整类名，不能写 `?self`：AOT 会把属性类型里的 `self` 解析成
+     * `TypePhpSkeleton\Redis\self`，二进制运行时抛「class ... is undefined」
+     * （2026-12-02 实测：/api/test/redis 与 /api/test/cache 双双 500）。
+     */
+    private static ?RedisPool $pool = null;
 
     private ?Channel $idle = null;
 
@@ -49,7 +54,7 @@ final class RedisPool
             return self::$pool;
         }
 
-        $pool = new self(
+        $pool = new RedisPool(
             (string) Repository::get('redis.host', '127.0.0.1'),
             (int) Repository::get('redis.port', 6379),
             (string) Repository::get('redis.password', ''),

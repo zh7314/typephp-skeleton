@@ -70,7 +70,7 @@
 
 ---
 
-## 五、本轮修掉的三个缺陷（都带证据）
+## 五、累计修掉的四个缺陷（都带证据）
 
 ### 1. `func_num_args()` 判参数个数（B3，运行期 500）
 
@@ -111,6 +111,23 @@ AotCompat.cc:259: error: '_object_prop_even__pages' was not declared in this sco
 编译器为每个对象变量生成了各自的属性符号，只有第一个拿到定义。**规避写法**：同一函数里对同一类的多个实例，
 不要用 `->prop` 逐个读，改成一次性转数组（`->toArray()`）或走方法取值。这条可以作为上游 issue 反馈。
 
+### 4. 静态属性类型写 `?self`（C2，运行期 500）
+
+`RedisPool` 原本是 `private static ?self $pool = null;`。Zend 下毫无问题，编译也通过，
+但二进制里一调 `RedisPool::instance()` 就抛：
+
+```
+class 'TypePhpSkeleton\Redis\self' is undefined
+```
+
+证据：`dist/typephp-skeleton.bin` 的字符串表里只有一个 `...\self` 字面量，位置紧挨着
+`127.0.0.1 / borrowed / makeConnection`（都是 `instance()` 里用到的字面量），说明编译器把
+**属性类型里的 `self`** 当成类名写进了常量池。全仓只有这一处这种写法，改成
+`private static ?RedisPool $pool` 后消失。
+
+**规避写法**：静态属性（以及其他类型声明位置）写完整类名，不写 `self` / `static`。
+方法返回值写 `: self` 目前正常（`Response::json()` 等大量在用），但新代码统一写完整类名更稳。
+
 > 已知但**未**反馈上游的文档矛盾：`docs/zh-cn/INCOMPATIBLE_PHP_FEATURES.md` L96、`docs/en/INCOMPATIBLE_PHP_FEATURES.md` L218–219、
 > `docs/zh-cn/UNIVERSAL_METHODS.md` L144 仍写 `var int / var float`，与 `NATIVE_TYPES.md` 及 `src/` 实现对不上。
 
@@ -122,7 +139,7 @@ AotCompat.cc:259: error: '_object_prop_even__pages' was not declared in this sco
 # ① Zend 侧（防「探针自己写错」）
 php vendor/bin/phpunit --testsuite app
 
-# ② 自检（13 项，含探针必要项汇总）
+# ② 自检（15 项，含探针必要项汇总）
 php tests/run.php
 
 # ③ 二进制侧（真正的门禁）

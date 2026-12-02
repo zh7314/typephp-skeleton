@@ -272,8 +272,10 @@ final class Redis
      */
     private static function keys(array $keys): array
     {
-        /** @var list<string> $prefixed */
-        $prefixed = array_map(static fn (string $k): string => self::key($k), $keys);
+        $prefixed = [];
+        foreach ($keys as $key) {
+            $prefixed[] = self::key($key);
+        }
 
         return $prefixed;
     }

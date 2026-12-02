@@ -22,16 +22,16 @@ use TypePhpSkeleton\Redis\RedisPool;
  */
 final class RedisStoreTest extends TestCase
 {
-    private const HOST = '127.0.0.1';
-    private const PORT = '16379';
+    private const DEFAULT_HOST = '127.0.0.1';
+    private const DEFAULT_PORT = '16379';
     private const PREFIX = 'typephp:cachetest:';
 
     private RedisStore $store;
 
     protected function setUp(): void
     {
-        putenv('TYPEPHP_SKELETON_REDIS_HOST=' . self::HOST);
-        putenv('TYPEPHP_SKELETON_REDIS_PORT=' . self::PORT);
+        putenv('TYPEPHP_SKELETON_REDIS_HOST=' . self::redisHost());
+        putenv('TYPEPHP_SKELETON_REDIS_PORT=' . self::redisPort());
         putenv('TYPEPHP_SKELETON_REDIS_KEY_PREFIX=');
         Repository::reset();
         RedisPool::reset();
@@ -58,6 +58,20 @@ final class RedisStoreTest extends TestCase
         putenv('TYPEPHP_SKELETON_REDIS_KEY_PREFIX');
         Repository::reset();
         RedisPool::reset();
+    }
+
+    private static function redisHost(): string
+    {
+        $host = getenv('TYPEPHP_SKELETON_TEST_REDIS_HOST');
+
+        return is_string($host) && $host !== '' ? $host : self::DEFAULT_HOST;
+    }
+
+    private static function redisPort(): string
+    {
+        $port = getenv('TYPEPHP_SKELETON_TEST_REDIS_PORT');
+
+        return is_string($port) && $port !== '' ? $port : self::DEFAULT_PORT;
     }
 
     public function testRoundTripsEverySupportedType(): void

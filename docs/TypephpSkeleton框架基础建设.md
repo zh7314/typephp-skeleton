@@ -1,6 +1,6 @@
 # TypephpSkeleton 框架基础建设文档
 
-> 版本：2.3（2026-12-02）。2.3 修订：①补登 C0（compose Redis 服务）与 C1（RESP2 客户端 + 协程连接池），见 §10.21；②C2 `cache` 包（array/file/redis 三存储）落地，见 §10.22；③§10.1 补两行完成记录；④修 `RepositoryTest` 写死的 38 键断言（C1 起就与实际键数不一致，改为对齐 `Registry::providers()`）。
+> 版本：2.3（2026-12-02）。2.3 修订：①补登 C0（compose Redis 服务）与 C1（RESP2 客户端 + 协程连接池），见 §10.21；②C2 `cache` 包（array/file/redis 三存储）落地，见 §10.22；③§10.1 补两行完成记录；④修 `RepositoryTest` 写死的 38 键断言（C1 起就与实际键数不一致，改为对齐 `Registry::providers()`）；⑤补跑 G3/G6：AOT 107 文件编译 + 镜像重建 + 端点冒烟，并在二进制里抓到 `private static ?self` 的 AOT 缺陷（已修，规则进 §9.2）；⑥测试支持 `TYPEPHP_SKELETON_TEST_REDIS_HOST/PORT` 覆盖，全仓 378 用例可在 compose 网络内一次跑绿。
 > 版本：2.2（2026-12-01）。2.2 修订（任务拆解核对）：①3.1 中间件顺序按 webman 手册更正为「全局→应用→控制器→路由→方法」；②3.2 依赖图补 `schema` 包；③3.3 登记 `captcha → cache`，并明确 rate-limiter 的 Redis 实现归属本包；④`ConnectionInterface` 移入 contracts；⑤A0 补 PHPUnit 与其他包 version/branch-alias（否则 `^1.0` 约束装不上）；⑥新增 SP7（argon2id / 上传目录可写性）与 C0（Redis 服务前置）；⑦工期口径统一为串行 9 周、C 与 D 并行 8 周；⑧第九节红线同步《开发与组件规范》v2.3（`use varint_types`、switch 终止符、新增 T12–T14）。
 > 2.1 修订：新增前提 4 与任务 A0（PSR 编码规范），SP6 增加纯接口包编译验证，G1 门禁并入 PSR-12 风格检查。逐条结论见《开发与组件规范》第九节。
 > 定位：以 **TypePHP + Swoole** 为底座、参考 **webman 2.2.3** 的组件划分与官方手册接口形态，重写一套可被 AOT 编译成二进制的框架。基础能力（orm、路由、中间件、session 等）全部按 Composer 包标准开发，放在 `vendor/typephp-skeleton-core/<包名>/`，命名空间 `TypePhpSkeleton\<包名>`。
@@ -369,6 +369,7 @@ F1 登录 → F2 鉴权 → F3 日志 → F4 三域 → F5 分类树 → F6–F1
 1. 控制器、Service、ORM 不用 `__get/__set/__call/__callStatic`：它们不在禁用清单里，但属于动态回退，没有原生优化，且与静态签名校验冲突
 2. SQL 一律 utf8mb4 + utf8mb4_general_ci，不建外键，值全部参数绑定
 3. 每个任务合并前通过六道门禁（第六节）
+4. **静态属性的类型不写 `?self` / `self`**：AOT 会把属性类型里的 `self` 解析成 `「当前命名空间\self」`，编译能过、运行时才抛「class ... is undefined」。写完整类名（`private static ?RedisPool $pool`）。2026-12-02 在 `RedisPool` 上踩到，`/api/test/redis` 与 `/api/test/cache` 在二进制里双双 500，而 Zend 全绿——这类差异只能靠「编进 `.bin` 再打接口」发现
 
 
 ## 十、实施进展（滚动更新）
@@ -379,8 +380,8 @@ F1 登录 → F2 鉴权 → F3 日志 → F4 三域 → F5 分类树 → F6–F1
 |---|---|---|
 | A0 工程基线 | 根 `composer.json` 加 `require-dev`（PHPUnit 11.5 / php-cs-fixer 3.x）、`version: 1.0.0` 与 `^1.0` 约束；`.php-cs-fixer.dist.php`（@PSR12 + `declare_strict_types`）；`phpunit.xml`（suites: app / contracts / database） | `composer dump-autoload -o --strict-psr` 零告警；`php-cs-fixer --dry-run` 零差异 |
 | A1 contracts 依赖倒置 | `Request`/`Response` 下沉 contracts；`MiddlewareInterface::process(Request, callable): Response`；新增 `SessionHandlerInterface`、`LoggerInterface`(PSR-3)、`CacheInterface`、`EventDispatcherInterface`、`EventListenerInterface` | contracts 19 用例（含反射锁方法集的 `ContractsTest`） |
-| C2 cache 包 | 新包 `cache`：`Store` 基类（键前缀 / 类型编码 / 计数器 / `forever`）、`ArrayStore`、`FileStore`（sha1 文件名 + tmp/rename）、`RedisStore`（`INCRBY` 原子计数）、`Cache` 门面；`config/Cache.php` + Registry 3 键 + `TYPEPHP_SKELETON_CACHE_*`；新增 `/api/test/cache`、phpunit `cache` suite、自检第 15 项 | cache 30 用例 / 100 断言；非 DB 分组 217 用例 / 1063 断言 / 2 跳过全绿；自检 15 checks；AOT 编译待补（Docker daemon 未运行）；顺带修掉 C1 遗留的 `RepositoryTest` 写死键数 38（改为对齐 `Registry::providers()`）（详见 §10.22） |
-| C0+C1 Redis | compose 增 `redis:7-alpine`（关持久化、256MB allkeys-lru、`16379:6379`）；新包 `redis`：`Resp`/`RespReader`/`RedisConnection`/`RedisPool`/`Redis` 门面（无 `__call`、显式命令、键前缀只在门面层）；`config/Redis.php` 8 键 + 环境变量覆盖；`/api/test/redis` 验收 | redis 20 用例 / 47 断言；自检 14 checks（新增 RESP2 编解码）；第一方包增至 12 个；AOT 编译待补（详见 §10.21） |
+| C2 cache 包 | 新包 `cache`：`Store` 基类（键前缀 / 类型编码 / 计数器 / `forever`）、`ArrayStore`、`FileStore`（sha1 文件名 + tmp/rename）、`RedisStore`（`INCRBY` 原子计数）、`Cache` 门面；`config/Cache.php` + Registry 3 键 + `TYPEPHP_SKELETON_CACHE_*`；新增 `/api/test/cache`、phpunit `cache` suite、自检第 15 项 | cache 30 用例 / 100 断言；非 DB 分组 217 用例 / 1063 断言 / 2 跳过全绿；自检 15 checks；AOT 编译 107 文件 + 镜像冒烟全绿（scripts 见 §10.22）；顺带修掉 C1 遗留的 `RepositoryTest` 写死键数 38（改为对齐 `Registry::providers()`）（详见 §10.22） |
+| C0+C1 Redis | compose 增 `redis:7-alpine`（关持久化、256MB allkeys-lru、`16379:6379`）；新包 `redis`：`Resp`/`RespReader`/`RedisConnection`/`RedisPool`/`Redis` 门面（无 `__call`、显式命令、键前缀只在门面层）；`config/Redis.php` 8 键 + 环境变量覆盖；`/api/test/redis` 验收 | redis 20 用例 / 47 断言；自检 14 checks（新增 RESP2 编解码）；第一方包增至 12 个；AOT 编译 107 文件（详见 §10.21） |
 | B9 CMS 写操作 | `app/Service/Cms/NewsWrite.php`（白名单 + 长度按字符 + 分类存在 + 枚举区间 + 时间格式 + 写后回读）；`NewsController` 增 `store/update/destroy` + `payload()`（JSON / 表单双支持）；3 条写路由 | 全仓 326 用例 / 1351 断言 / 2 跳过（CmsNewsWriteTest 12 条）；自检 13 checks；AOT 编译 96 文件；二进制实测 201/200/404 + 400 文案（详见 §10.20） |
 | B8 CMS 只读接口 | `Builder::whereAnyLike()`（分组括号 + `% _ \` 转义）；`app/Service/Cms/NewsQuery.php`（排序白名单、筛选、列裁剪、详情 + 关联）；`app/Controller/Cms/NewsController.php` + 3 条 `/api/cms/*` 路由；`NewsCate::tree()` | 全仓 314 用例 / 1321 断言 / 2 跳过（CmsNewsQueryTest 10 条）；自检 13 checks；AOT 编译 94 文件；二进制实测 `cate=6` total=6、`sortBy=evil` 400、`/999999` 404、分类树 2 层（详见 §10.19） |
 | B7 真实 CMS 库 | `.doubao/make-cms-init.php` 从 `docs/sql_bak/web_20261031_0205.sql` 生成 `docker/mysql80-init/02_cms.sql`（库 `typephp_cms`、24 表、`general_ci`、跳过 >60KB 的单条 INSERT）；`Model` 新增 `$database` + `qualify()` 三级回落；`app/Model/Cms/` 七个模型（含 `menuTree()`、`cate()`、`newsList()`）；新增 `/api/test/cms` | 全仓 304 用例 / 1279 断言 / 2 跳过（CmsModelTest 12 条，7 张表逐张断言「模型属性 = 表列」）；自检 13 checks；AOT 编译 91 文件；`/api/test/cms` 实测 total=24、分类名非空、`permission_roots=3`（详见 §10.18） |
@@ -1219,7 +1220,7 @@ phpredis 是扩展——builder 镜像要重编、`ext-deps` 要跟着加；pred
 | 自检 | 14 checks, 0 failed（新增 RESP2 编解码：字节长度、4 种回复、半包抛异常） |
 | 接口 | `GET /api/test/redis`：string / counter / hash / list / set 全类型往返，池 `borrowed` 归零，键前缀生效 |
 | 包数量 | 第一方包 12 个（新增 `redis`），根 `composer.json` require + autoload-dev + phpunit suite 全部登记 |
-| AOT 编译 | 待补：落档时本机 Docker daemon 未运行，`tpc project.yml` 没跑 |
+| AOT 编译 | 107 文件 `Build successful`（2026-12-02）；二进制内 `/api/test/redis` ping=true、五类型往返正常、池 `total=2 / idle=2` |
 
 ### 10.22 C2 cache 包（已完成）
 
@@ -1248,12 +1249,43 @@ AOT 下对象模型必须同一次编译才能还原，跨进程缓存回来的�
 | 门禁 | 结果 |
 |---|---|
 | 单测 | cache 30 用例 / 100 断言（array 11 + file 9 + redis 6 + 门面 4；file/redis 各含一条真实等待的 TTL 用例） |
+| 全仓单测 | compose 网络内 378 用例 / 1572 断言全绿、0 跳过（含 database / orm / schema / app-CMS 集成；命令见下） |
 | 自检 | 15 checks, 0 failed（新增 array 往返 + 计数器 + file 真落盘） |
-| 风格 | cache 包 12 个文件零差异 |
-| 全仓 | 非 DB 分组实测 217 用例 / 1063 断言 / 2 跳过全绿；按「B9 的 326 + redis 20 + cache 30」推算全仓 376 用例，database/orm/schema 与 app 的 CMS 用例需要容器，本机未跑 |
-| AOT 编译 | 待补：Docker daemon 未运行，`tpc project.yml` 与镜像冒烟未执行 |
+| 风格 | 186 文件零差异 |
+| AOT 编译 | 107 文件，`Build successful`（2026-12-02，`docker compose run --rm builder-glibc`） |
+| 镜像 | 重建 `typephp-skeleton/app:0.1.0` 后 `RestartCount` 0，日志无异常 |
+| 接口 | `/api/test/cache` → `array` 类型往返正确、`file` 落盘/删除正确、`redis` 真读写（`{"k":"v","n":2}` + 计数 3），22.7ms；`/api/test/redis` ping=true、池 `total=2 / idle=2`；`/api/server/tables`、`/api/cms/news`、`/api/test/cms` 均 200 |
 
-**待补门禁（Docker 可用后一次跑完）**：G3 AOT 编译、G6 镜像构建 + `/api/test/cache` 实测、E3 双库矩阵（mysql80 必须、mysql57 按需）。C2 的代码路径已全部在 Zend 下验证，剩余风险集中在「AOT 编译期」——新增代码只用了字面量类名、静态方法、`preg_match`/`json_encode`/`sha1` 这些已在其他包验证过的函数，没有引入动态特性。
+**在二进制里抓到的 AOT 缺陷（C2 落地时，值得单独记一笔）**
+
+第一次 `docker compose up` 后 `/api/test/cache` 与 `/api/test/redis` 双双 500：
+
+```
+class 'TypePhpSkeleton\Redis\self' is undefined
+```
+
+排查路径：`Zend` 下全绿 → 说明不是逻辑问题；在 `dist/typephp-skeleton.bin` 的字符串表里搜 `\self`，只有一条
+`TypePhpSkeleton\Redis\self`，位置紧挨 `127.0.0.1 / borrowed / makeConnection`，指向 `RedisPool::instance()`。
+真因是属性类型写了 `private static ?self $pool = null;`——**AOT 把类型声明里的 `self` 当成了类名**。
+改成 `private static ?RedisPool $pool` 后立即恢复。方法返回类型 `: self` 在 `Response::json()` 等大量代码里是正常的，
+所以规则收窄为：**类型声明位置（属性/参数/返回）一律写完整类名**，不写 `self` / `static`。
+
+**测试侧顺带修掉的两个环境坑**
+
+| 坑 | 现象 | 处理 |
+|---|---|---|
+| PHPUnit 错误处理器 + 协程 | 容器里（有 swoole 扩展）`log` 套件的并发用例触发一条 `E_WARNING`，PHPUnit 抛 `NoTestCaseObjectOnCallStackException`，**整轮测试中断**（exit 255，无汇总） | 压测移到 `log/tests/fixtures/concurrency_runner.php` 子进程，父进程断言 `lines=2000 expected=2000 broken=0`；产品代码独立跑是 2000/2000，说明不是并发 bug。顺带修掉 `Coroutine::sleep(0.0005)`（Swoole 最小定时 1ms，低于它会发警告） |
+| 测试写死宿主机端口 | `127.0.0.1:16379` 在 compose 网络内连不上，`redis`/`cache` 集成用例全红 | 两个测试类支持 `TYPEPHP_SKELETON_TEST_REDIS_HOST/PORT` 覆盖，默认仍是宿主机映射端口 |
+
+**全仓单测在容器里怎么跑**（镜像自带 pdo_mysql，且能解析 `mysql80` / `redis`）：
+
+```powershell
+docker run --rm --network typephp-skeleton_default `
+  -e TYPEPHP_SKELETON_TEST_REDIS_HOST=redis -e TYPEPHP_SKELETON_TEST_REDIS_PORT=6379 `
+  -v "${PWD}:/app" -w /app phpswoole/swoole:php8.4-alpine php vendor/bin/phpunit --no-coverage
+```
+
+**E3 双库矩阵**仍未跑（mysql57 段在 compose 里是注释态）；G3/G6 本轮已补。
 
 ---
 

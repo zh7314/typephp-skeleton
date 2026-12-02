@@ -20,14 +20,18 @@ use TypePhpSkeleton\Redis\RedisPool;
  */
 final class RedisIntegrationTest extends TestCase
 {
-    private const HOST = '127.0.0.1';
-    private const PORT = '16379';
+    /**
+     * 默认值对应宿主机映射端口；在 compose 网络内的容器里跑时用环境变量指到
+     * `redis:6379`（`TYPEPHP_SKELETON_TEST_REDIS_HOST=redis`），否则 127.0.0.1:16379 连不上。
+     */
+    private const DEFAULT_HOST = '127.0.0.1';
+    private const DEFAULT_PORT = '16379';
     private const PREFIX = 'typephp:test:';
 
     protected function setUp(): void
     {
-        putenv('TYPEPHP_SKELETON_REDIS_HOST=' . self::HOST);
-        putenv('TYPEPHP_SKELETON_REDIS_PORT=' . self::PORT);
+        putenv('TYPEPHP_SKELETON_REDIS_HOST=' . self::redisHost());
+        putenv('TYPEPHP_SKELETON_REDIS_PORT=' . self::redisPort());
         putenv('TYPEPHP_SKELETON_REDIS_KEY_PREFIX=' . self::PREFIX);
         Repository::reset();
         RedisPool::reset();
@@ -49,6 +53,20 @@ final class RedisIntegrationTest extends TestCase
         putenv('TYPEPHP_SKELETON_REDIS_KEY_PREFIX');
         Repository::reset();
         RedisPool::reset();
+    }
+
+    private static function redisHost(): string
+    {
+        $host = getenv('TYPEPHP_SKELETON_TEST_REDIS_HOST');
+
+        return is_string($host) && $host !== '' ? $host : self::DEFAULT_HOST;
+    }
+
+    private static function redisPort(): string
+    {
+        $port = getenv('TYPEPHP_SKELETON_TEST_REDIS_PORT');
+
+        return is_string($port) && $port !== '' ? $port : self::DEFAULT_PORT;
     }
 
     public function testSetGetWithTtl(): void
@@ -124,8 +142,8 @@ final class RedisIntegrationTest extends TestCase
     {
         Redis::ping();
         $stats = Redis::stats();
-        self::assertSame(self::HOST, $stats['host']);
-        self::assertSame((int) self::PORT, $stats['port']);
+        self::assertSame(self::redisHost(), $stats['host']);
+        self::assertSame((int) self::redisPort(), $stats['port']);
         self::assertArrayHasKey('borrowed', $stats);
     }
 }

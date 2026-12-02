@@ -835,6 +835,9 @@ MariaDB 一律按「不支持」处理（10.x 起已与 MySQL 分叉，没有 `I
 `file` 存储的 `increment()` 是读-改-写，**不是严格原子**；需要精确计数（限流、验证码重试）请用 `redis` 存储。
 配置在 `config/Cache.php`（STORE / PATH / PREFIX），环境变量 `TYPEPHP_SKELETON_CACHE_*` 覆盖。验收：`GET /api/test/cache`。
 
+> AOT 实测坑（2026-12-02）：静态属性类型不能写 `?self` —— 编译器会把 `self` 当类名，二进制里报
+> `class TypePhpSkeleton\Redis\self is undefined`；写完整类名即可。规则已进框架文档 §9.2 与 `docs/AOT兼容性检查清单.md`。
+
 ## 真实 CMS 库接入（B7）
 
 B4/B5 的模型都挂在演示库 `typephp_test` 上。B7 换成真实素材：`docs/sql_bak/web_20261031_0205.sql`
@@ -984,7 +987,7 @@ DELETE /46 -> 200；再删一次 -> 404
 - [x] C2 cache 包（array / file / redis 三存储，类型标记编码 + Redis `INCRBY` 原子计数；`/api/test/cache`）
 - [ ] C3 session / C4 validation / C5 event / C6 rate-limiter / C7 captcha（C 阶段剩余）
 - [ ] D1–D5 通讯基建（WebSocket / TCP / Timer / SSE）、E1–E4 工程化（CI 六道门禁、双库矩阵、验收包）
-- [ ] 待补门禁：G3 `tpc project.yml` AOT 编译、G6 镜像构建 + 端点冒烟（Docker daemon 可用后一次跑完）
+- [x] G3 AOT 编译（107 文件）+ G6 镜像重建与端点冒烟（2026-12-02，`/api/test/cache`、`/api/test/redis` 全绿，`RestartCount` 0）
 - [ ] T1 **TypePHP IDE Helper**（用户要求排到最后）：为框架类生成 `.phpstorm.meta.php` + 模型属性 docblock，
       让 IDE 认识 `Config\*` 常量、`Model` 的动态列、`Response::json()` 返回类型；详见
       `docs/TypephpSkeleton框架基础建设.md` §11
