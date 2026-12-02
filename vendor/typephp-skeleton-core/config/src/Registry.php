@@ -157,6 +157,7 @@ final class Registry
             'captcha' => \Config\Captcha::class,
             'timer' => \Config\Timer::class,
             'sse' => \Config\Sse::class,
+            'tcp' => \Config\Tcp::class,
         ];
     }
 }

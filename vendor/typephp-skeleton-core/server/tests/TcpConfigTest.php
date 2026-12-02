@@ -27,7 +27,7 @@ final class TcpConfigTest extends TestCase
 
     public function testHandlerContractAllowsNoReply(): void
     {
-        $handler = new class implements TcpHandlerInterface {
+        $handler = new class () implements TcpHandlerInterface {
             public function handle(string $frame, string $connectionId): ?string
             {
                 return $frame === 'quit' ? null : 'echo:' . $frame;
