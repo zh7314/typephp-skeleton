@@ -10,6 +10,7 @@ use App\Controller\Admin\AdminMenuController;
 use App\Controller\Admin\UploadController;
 use App\Controller\Cms\NewsController;
 use App\Controller\IndexController;
+use App\Controller\Open\OpenController;
 use App\Controller\Server\StatusController;
 use App\Controller\TestController;
 use TypePhpSkeleton\Route\RouteCollector;
@@ -80,6 +81,15 @@ final class Route
         // Z5 上传（单段路径）
         $routes->post('/api/admin/uploadPic', [UploadController::class, 'pic']);
         $routes->post('/api/admin/uploadFile', [UploadController::class, 'file']);
+        // Z7 版本信息
+        $routes->post('/api/admin/getVersion', [AdminAuthController::class, 'getVersion']);
+
+        // Z7 前台开放接口（不校验 admin token，各自限流）
+        $routes->get('/open/test', [OpenController::class, 'test']);
+        $routes->post('/open/uploadPic', [OpenController::class, 'uploadPic']);
+        $routes->post('/open/uploadFile', [OpenController::class, 'uploadFile']);
+        $routes->post('/open/messageUploadPic', [OpenController::class, 'messageUploadPic']);
+        $routes->post('/message/feedback', [OpenController::class, 'feedback']);
 
         // Z4 菜单与下拉树（单段路径，进不了通配形态）
         $routes->post('/api/admin/getMenu', [AdminMenuController::class, 'getMenu']);

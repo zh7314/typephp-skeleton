@@ -41,6 +41,24 @@ final class RateLimits
         return self::limiter()->attempt($key);
     }
 
+    /**
+     * 布尔门面：用于匿名写入口（前台留言 / 上传）。
+     *
+     * **存储不可用时放行**（fail-open）并记 error_log：这些接口是 CMS 前台的公开表单，
+     * 限流是为了防刷，不是为了在 Redis 抖动时把正常用户也挡住。
+     * 反过来的场景（登录、验证码）不要用这个方法，那边必须 fail-closed。
+     */
+    public static function allow(string $key): bool
+    {
+        try {
+            return self::attempt($key)->allowed;
+        } catch (\Throwable $e) {
+            error_log('[rate] store unavailable, fail-open: ' . get_class($e) . ': ' . $e->getMessage());
+
+            return true;
+        }
+    }
+
     public static function reset(): void
     {
         self::$limiter = null;

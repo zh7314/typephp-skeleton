@@ -57,6 +57,9 @@ services:
       # 想把本地 .env 整体注入，把下面两行换成： env_file: [.env]
       - TYPEPHP_SKELETON_APP_DEBUG=0
       - TYPEPHP_SKELETON_DATABASE_DEFAULT_SERVER=1
+      # 限流驱动：容器内是多副本，inprocess 计数各算各的等于没限流（Z7 实测 4 次请求全放过），
+      # 必须走 Redis 共享计数。本地单进程直跑可用 TYPEPHP_SKELETON_RATE_LIMITER_DRIVER=inprocess 覆盖。
+      - TYPEPHP_SKELETON_RATE_LIMITER_DRIVER=${TYPEPHP_SKELETON_RATE_LIMITER_DRIVER:-redis}
       # 容器内服务副本数：auto = 按容器 nproc 取，上限 TYPEPHP_SERVER_WORKERS_MAX（默认 4）。
       # 固定值也可以（1 = 原来的单进程行为）。多副本靠 SO_REUSEPORT 分流，entrypoint 自动打开。
       - TYPEPHP_SERVER_WORKERS=${TYPEPHP_SERVER_WORKERS:-auto}

@@ -2282,6 +2282,54 @@ Builder 明确不提供 `whereRaw`（开这个口子等于白名单失效），�
 
 ---
 
+### 10.47 Z7 前台开放接口 + getVersion + 收尾（已完成）
+
+**动机**：后台 24 资源齐了，但 CMS 前台的留言/表单上传还没后端；`getVersion` 是登录页要显示版本号的
+入口，不需要 token。另一方面 Z5 的 `UploadController` 里堆了三种扩展名白名单和落盘逻辑，前台要复用时
+只能复制粘贴——所以 Z7 顺手把它抽成服务。
+
+**交付物**：
+
+| 交付物 | 内容 |
+|---|---|
+| `app/controller/Open/OpenController.php` | `GET /open/test`、`POST /open/uploadPic` / `uploadFile` / `messageUploadPic`、`POST /message/feedback` |
+| `app/Service/Cms/UploadService.php` | 上传单一实现：`store(Request, $options)`，`PIC_EXTS`（jpg/jpeg/png/gif）/ `ADMIN_FILE_EXTS`（含音视频）/ `OPEN_FILE_EXTS`（doc/docx/xls/xlsx/pdf/zip/rar/txt），落 `public/upload/{pic\|file}/YYYYMM/<YmdHis>_<8hex>.<ext>`，写 `file` 台账失败只记日志不影响上传 |
+| `app/controller/Admin/UploadController.php` | 精简为「鉴权 + 参数（PIC 5MB / FILE 20MB）+ 响应包装」，转调 UploadService |
+| `AdminAuthController::getVersion` | `{name, version, php_version, swoole_version}`，**在鉴权之前返回**（登录页要用） |
+| `Support\RateLimits::allow()` | fail-open 门面：存储异常时 `error_log` + 返回 `true`（前台公开表单可用性优先；登录/验证码类不得使用） |
+| `docker-compose.yml` | app 增加 `TYPEPHP_SKELETON_RATE_LIMITER_DRIVER=${...:-redis}` |
+| 测试 | `tests/OpenFeedbackTest.php` 2 条（空内容拒绝、成功写入且昵称按列宽截断） |
+
+**踩到的两个坑（都改了代码，不是改文档）**：
+
+1. **限流在 4 副本下等于不存在**：`OpenController` 一开始用 `RateLimits::attempt()` 走默认 inprocess 驱动，
+   每个副本各算各的桶，连打 5 次反馈全部 `code=200`。改成 Redis 共享计数后，同一个 `clientIp` 的计数
+   跨副本合并，实测「前 3 次 200，第 4/5 次 `code=400 提交太频繁`」。默认值放进 compose，
+   单机跑（无 Redis）仍可回落 inprocess。
+2. **字段长度没对齐 schema**：`feedback.nick_name` 是 `varchar(30)`，我按 50 字截断，容器里直接
+   `SQLSTATE[22001] 1406 Data too long` → `code=500`。改成按列宽留余量（昵称 20 / 联系方式 30 /
+   platform 10 / lang 10）。这正是 T1 第二阶段「模型属性 ↔ 表结构一致性校验」要自动挡住的错误。
+
+**实测（AOT，4 副本）**：
+
+| 场景 | 结果 |
+|---|---|
+| `GET /open/test` | HTTP 200 |
+| `POST /message/feedback` | `code=200`，写入成功（id 9，测完已删） |
+| `POST /message/feedback` 空内容 | `code=400 留言内容不能为空` |
+| `POST /message/feedback` ×5（同一 IP） | 前 3 次 200，第 4/5 次 `code=400 提交太频繁`；Redis 键 `rate:rate:open:feedback:<ip>` |
+| `POST /open/uploadPic`（png） | `code=200`，返回 `/upload/pic/202612/xxx.png`，可直接访问 |
+| `POST /open/uploadFile`（txt） | `code=200` |
+| `POST /open/uploadFile`（png 改名 .php） | `code=400 不支持的文件类型：php` |
+| `POST /api/admin/getVersion`（无 token） | `{name, version:"0.1.0", php_version:"8.4.26", swoole_version:"6.3.0"}` |
+
+**技术债（有意留着，不影响功能）**：限流键前缀重复一次（`RateLimits` 与 `RedisStore` 各带一个 `rate:`），
+只影响键名可读性；要改得同时动配置默认值与既有键的过期策略，Z7 不做。
+
+**验收**：门禁九道全绿 **559 用例 / 2,628 断言**（较 Z6 增 2 条）；`accept.ps1` 27 项全绿。
+
+---
+
 ## 11 后续任务
 
 | # | 任务 | 为什么排最后 | 交付物 | 验收 |
@@ -2423,7 +2471,7 @@ T1 的已知难点（先记下来，做的时候少踩一遍）：
 | Z4 | **已完成（§10.44）** 树与菜单：`getMenu`（`admin_permission` → `{dashboardGrid,permissions,menu}`，按 `admin_group.permission_ids` 过滤）+ 7 棵 `get*Tree`；超管判定按数据改为 `is_admin=10`（文档原写 99） | `app/Service/Cms/MenuService.php`、`app/controller/Admin/AdminMenuController.php` | admin_ui 左侧菜单能渲染；受限组看不到越权菜单 |
 | Z5 | **已完成（§10.45）** 上传：`uploadPic` / `uploadFile`（白名单 jpg/jpeg/png/gif + 附件白名单、`public/upload/` 落盘、随机重命名、`file` 台账、图片内容嗅探）+ 修 `file.create_at` 为 int 时间戳 | `app/controller/Admin/UploadController.php` | 上传后 `curl` 能取回文件；非法扩展名 400 |
 | Z6 | **已完成（§10.46）** 监控：`monitor/{overview,tableStatus,slowList,cleanSlow}`（`tableStatus` 读 `information_schema.TABLES`，`slowList` 在 SQL 里现算 `return_at-create_at`，`cleanSlow` 有 100ms/1 天下限） | `app/Service/Cms/MonitorService.php`、`app/controller/Admin/MonitorController.php` | 四个端点均返回 code 200；tableStatus 与 `/api/server/tables` 数据一致 |
-| Z7 | admin_ui 联调：`VUE_APP_API_BASEURL` 指 `http://127.0.0.1:8080`，跑 登录 → 新闻列表 → 新增/编辑/删除 → 菜单 全链路 | 无代码，联调记录写进 `docs/测试与压测手册.md` | 浏览器无 4xx/5xx；列表分页 total 与库一致；写操作后刷新列表可见 |
+| Z7 | **已完成（§10.47）** 前台收尾：`OpenController`（`/open/test` + 3 个前台上传 + `/message/feedback`）、`UploadService` 抽取、`getVersion`、限流改 Redis 共享 + `RateLimits::allow()` fail-open | `app/controller/Open/OpenController.php`、`app/Service/Cms/UploadService.php`、`Support\RateLimits::allow()` | 前台 5 条端点实测通过；4 副本下限流真实生效（3 次后 400）；`getVersion` 无 token 可用。**admin_ui 浏览器联调未做**：前端目录不在本机，改用「契约自查 + 端到端 curl 覆盖」 |
 
 ### 12.7 风险与待确认（做之前先定）
 

@@ -1248,10 +1248,15 @@ docker run --rm --network typephp-skeleton_default -v "${PWD}:/app" -w /app \
       顺带修掉 `file.create_at` 是 int 时间戳、写 datetime 会被 MySQL 截断的问题，见 docs §10.45）
 - [x] Z6 监控（`monitor/{overview,tableStatus,slowList,cleanSlow}`：进程事实 + `information_schema.TABLES`
       + `request_log` 现算耗时；慢请求阈值 100ms 保底、清理只删「慢且旧」，防一次误点清空日志，见 docs §10.46）
+- [x] Z7 前台开放接口 + 收尾（`app/controller/Open/OpenController.php`：`/open/test`、`/open/uploadPic`、
+      `/open/uploadFile`、`/open/messageUploadPic`、`/message/feedback`；上传逻辑抽成 `Service\Cms\UploadService`
+      后前后台共用；`getVersion` 免 token；公开写入限流改为 **Redis 共享计数**——4 副本下 inprocess 各算各的
+      等于没限，实测改成 redis 后同一 IP 第 4 次起 400，见 docs §10.47）
 - [ ] **Z 阶段：CMS 接口对齐（最后一批，排在 T1 之后）**：把 `D:\code\zx-webman-cms`（webman 2.2.3）的
       **164 条 `/api/admin/**`** 接口在 TypePHP 上复刻为兼容层（全 POST、`{code,msg,data}`、HTTP 恒 200、
       `X-Token` 鉴权、`md5(md5(pwd+salt))` 密码），并接通前端 `C:\Users\zx\Desktop\phpmyadmin\admin_ui`。
-      业务逻辑复用 B8/B9 的 `NewsQuery`/`NewsWrite`，Z 层只做契约适配；端点清单与风险见
+      后台 24 资源 CRUD / 鉴权 / 菜单 / 上传 / 监控 / 前台 5 条已全部落地（Z1–Z7）；admin_ui 浏览器联调因前端目录
+      不在本机未执行，改用契约自查 + 端到端 curl 覆盖。端点清单与风险见
       `docs/TypephpSkeleton框架基础建设.md` §12
 - [x] 历史里程碑 M1–M8 已随「复刻 phpMyAdmin」目标移除，仅存档在 `docs/phpMyAdmin开发任务清单.md`
 
@@ -1261,7 +1266,7 @@ docker run --rm --network typephp-skeleton_default -v "${PWD}:/app" -w /app \
    20 个 HTTP 端点 → `/events` 收 `: connected` → WS 冒烟 → TCP `ping→pong`，共 27 项；
    改过源码用 `-Rebuild`，模拟全新环境用 `-Fresh`（会清数据卷）
 1. `php tests/run.php` 全 PASS（23 项，断言逻辑在 `support/SelfCheck.php`，与 `tests/SelfCheckTest.php` 共用同一份）
-2. `php vendor/bin/phpunit` 全绿（557 用例 / 2,621 断言，mysql80 与 mysql57 各一遍；连不到 MySQL 时 database / schema / Cms* 集成用例自动 skip）
+2. `php vendor/bin/phpunit` 全绿（559 用例 / 2,628 断言，mysql80 与 mysql57 各一遍；连不到 MySQL 时 database / schema / Cms* 集成用例自动 skip）
 3. `php vendor/bin/php-cs-fixer fix --dry-run` 零差异
 4. `docker compose build app` 编译零报错、容器可启动
 5. `curl http://localhost:8080/` 返回 TypePhpSkeleton JSON

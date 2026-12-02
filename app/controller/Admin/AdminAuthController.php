@@ -136,6 +136,17 @@ final class AdminAuthController
         }
     }
 
+    /** POST /api/admin/getVersion：前端「关于」弹窗用；不敏感，登录后即可读 */
+    public function getVersion(Request $request): Response
+    {
+        return ApiResponse::ok([
+            'name' => 'TypePhpSkeleton',
+            'version' => '0.1.0',
+            'php_version' => PHP_VERSION,
+            'swoole_version' => defined('SWOOLE_VERSION') ? (string) SWOOLE_VERSION : '',
+        ]);
+    }
+
     /** @return array<string, mixed>|null */
     private function currentAdmin(Request $request): ?array
     {
