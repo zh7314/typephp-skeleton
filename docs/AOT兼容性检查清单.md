@@ -70,7 +70,7 @@
 
 ---
 
-## 五、累计修掉的四个缺陷（都带证据）
+## 五、累计修掉的七个缺陷（都带证据）
 
 ### 1. `func_num_args()` 判参数个数（B3，运行期 500）
 
@@ -131,6 +131,21 @@ class 'TypePhpSkeleton\Redis\self' is undefined
 > 已知但**未**反馈上游的文档矛盾：`docs/zh-cn/INCOMPATIBLE_PHP_FEATURES.md` L96、`docs/en/INCOMPATIBLE_PHP_FEATURES.md` L218–219、
 > `docs/zh-cn/UNIVERSAL_METHODS.md` L144 仍写 `var int / var float`，与 `NATIVE_TYPES.md` 及 `src/` 实现对不上。
 
+### 5–7. 数组下钻的三个连锁坑（C4，编译期 1 + 运行期 2）
+
+C4 `Arr` 最初用「引用游标」逐层下钻点号路径，三处接连踩雷：
+
+| # | 报错 | 触发写法 | 修复 |
+|---|---|---|---|
+| 5 | **编译期** `Cannot rebind fixed or typed reference variable '$cursor'` | `$cursor = &$data[...]` 在循环里重绑引用 | `set()` 改递归重建数组，完全不用引用 |
+| 6 | 运行期 `parameter 1 must be 'array', got 'string'` | `$cursor` 首次是 array，`$cursor = $cursor[$segment]` 变 string；AOT 锁死变量类型，再传给 `array_key_exists()` 的数组形参 | `get()`/`has()` 改递归传子数组，删掉游标变量 |
+| 7 | 运行期同样报 `parameter 1 must be array`，但发生在校验入口 | `private function normalize(string\|array $definition)`：联合类型形参的实参分派错乱，传 string 命中 array 分支 | 形参写 `mixed`，`is_array()`/`is_string()` 手动分派 |
+
+证据：`/api/test/validation` 在二进制里 500，Zend 全绿；控制器里加分阶段探针后定位到 `Arr::get('u.n')`
+单独调用即失败；改成递归后一次通过（`{"dot":{"u":{"n":"ab"}},"arr_get":"ab"}`）。
+
+**规避写法**：数组下钻一律递归传子数组；不要用引用游标，也不要用联合类型形参。
+
 ---
 
 ## 六、怎么跑
@@ -139,7 +154,7 @@ class 'TypePhpSkeleton\Redis\self' is undefined
 # ① Zend 侧（防「探针自己写错」）
 php vendor/bin/phpunit --testsuite app
 
-# ② 自检（16 项，含探针必要项汇总）
+# ② 自检（17 项，含探针必要项汇总）
 php tests/run.php
 
 # ③ 二进制侧（真正的门禁）

@@ -443,4 +443,68 @@ final class TestController
 
         return \TypePhpSkeleton\Session\SessionManager::commit($session, $response);
     }
+
+    /**
+     * GET /api/test/validation：C4 验收——同一套规则跑「全合法」与「全非法」两组数据。
+     *
+     * 可用 query 覆盖 `name`（`?name=` 传空串可看 required 生效）。
+     */
+    public function validation(Request $request): Response
+    {
+        $started = microtime(true);
+
+        $rules = [
+            'name' => 'required|string|between:2,10',
+            'email' => 'required|email',
+            'age' => 'nullable|integer|between:1,120',
+            'role' => 'required|in:admin,editor',
+            'password' => 'required|string|min:6|confirmed',
+            'profile.homepage' => 'nullable|url',
+            'tags' => 'nullable|array|max:3',
+        ];
+        $attributes = ['name' => '姓名', 'email' => '邮箱', 'password' => '密码'];
+        $messages = ['password.confirmed' => '两次输入的密码不一致'];
+
+        $validPayload = [
+            'name' => $request->query['name'] ?? '张三',
+            'email' => 'zhangsan@example.com',
+            'age' => '28',
+            'role' => 'editor',
+            'password' => 'secret123',
+            'password_confirmation' => 'secret123',
+            'profile' => ['homepage' => 'https://example.com'],
+            'tags' => ['php', 'swoole'],
+            'unlisted' => '会被丢弃',
+        ];
+        $invalidPayload = [
+            'name' => '',
+            'email' => 'not-an-email',
+            'age' => '200',
+            'role' => 'root',
+            'password' => '123',
+            'password_confirmation' => '456',
+        ];
+
+        $valid = ['ok' => true];
+        try {
+            $valid['data'] = \TypePhpSkeleton\Validation\Validator::make($validPayload, $rules, $messages, $attributes)->validate();
+        } catch (\TypePhpSkeleton\Validation\Exception\ValidationException $e) {
+            $valid = ['ok' => false, 'errors' => $e->errors()];
+        }
+
+        $invalid = ['ok' => true];
+        try {
+            \TypePhpSkeleton\Validation\Validator::make($invalidPayload, $rules, $messages, $attributes)->validate();
+        } catch (\TypePhpSkeleton\Validation\Exception\ValidationException $e) {
+            $invalid = ['ok' => false, 'errors' => $e->errors(), 'first' => $e->first()];
+        }
+
+        return Response::json([
+            'probe' => 'validation',
+            'rules' => \TypePhpSkeleton\Validation\RuleRegistry::names(),
+            'valid' => $valid,
+            'invalid' => $invalid,
+            'elapsed_ms' => round((microtime(true) - $started) * 1000, 3),
+        ]);
+    }
 }

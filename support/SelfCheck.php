@@ -167,6 +167,29 @@ final class SelfCheck
         }
         @rmdir($sessDir);
 
+        // 14. 校验器（C4）：合法子集裁剪 + 非法报错文案
+        $rules = [
+            'name' => 'required|string|between:2,10',
+            'email' => 'required|email',
+            'age' => 'nullable|integer|between:1,120',
+            'role' => 'required|in:admin,editor',
+        ];
+        $validated = \TypePhpSkeleton\Validation\Validator::make(
+            ['name' => '张三', 'email' => 'a@b.com', 'age' => null, 'role' => 'editor', 'extra' => 1],
+            $rules
+        )->validate();
+        $invalidErrors = \TypePhpSkeleton\Validation\Validator::make(
+            ['name' => '', 'email' => 'bad', 'age' => '200', 'role' => 'root'],
+            $rules
+        )->errors();
+        $check(
+            'validation (18 rules, nullable, subset output)',
+            $validated === ['name' => '张三', 'email' => 'a@b.com', 'age' => null, 'role' => 'editor']
+                && count($invalidErrors) === 4
+                && str_contains($invalidErrors['email'][0] ?? '', '邮箱'),
+            'validated=' . count($validated) . ' errors=' . count($invalidErrors)
+        );
+
         return $cases;
     }
 

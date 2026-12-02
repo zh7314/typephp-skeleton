@@ -1,5 +1,6 @@
 # TypephpSkeleton 框架基础建设文档
 
+> 版本：2.5（2026-12-02）。2.5 修订：①C4 `validation` 包（18 条内置规则、点号字段、ValidationException）落地，见 §10.24；②§10.1 补 C4 完成记录；③二进制实测抓到 3 个新 AOT 缺陷（引用变量重绑、游标变量类型锁死、联合类型实参分派），修复方式进 §10.24 与《开发与组件规范》T17；④全仓 422 用例 / 1814 断言、自检 17 checks、AOT 134 文件、`/api/test/validation` 实测通过。
 > 版本：2.4（2026-12-02）。2.4 修订：①C3 `session` 包（Session/SessionManager/file+redis handler、cookie 下发、regenerate）落地，见 §10.23；②§10.1 补 C3 完成记录；③修 `Exception/SessionException.php` 命名空间漏写 `\Exception` 导致的重复声明，并把 `support/Autoload.php` 的 `require` 改 `require_once`（双 autoloader 下会重复加载）；④全仓 402 用例 / 1717 断言、AOT 112 文件、`/api/test/session` 两连击验收通过。
 > 版本：2.3（2026-12-02）。2.3 修订：①补登 C0（compose Redis 服务）与 C1（RESP2 客户端 + 协程连接池），见 §10.21；②C2 `cache` 包（array/file/redis 三存储）落地，见 §10.22；③§10.1 补两行完成记录；④修 `RepositoryTest` 写死的 38 键断言（C1 起就与实际键数不一致，改为对齐 `Registry::providers()`）；⑤补跑 G3/G6：AOT 107 文件编译 + 镜像重建 + 端点冒烟，并在二进制里抓到 `private static ?self` 的 AOT 缺陷（已修，规则进 §9.2）；⑥测试支持 `TYPEPHP_SKELETON_TEST_REDIS_HOST/PORT` 覆盖，全仓 378 用例可在 compose 网络内一次跑绿。
 > 版本：2.2（2026-12-01）。2.2 修订（任务拆解核对）：①3.1 中间件顺序按 webman 手册更正为「全局→应用→控制器→路由→方法」；②3.2 依赖图补 `schema` 包；③3.3 登记 `captcha → cache`，并明确 rate-limiter 的 Redis 实现归属本包；④`ConnectionInterface` 移入 contracts；⑤A0 补 PHPUnit 与其他包 version/branch-alias（否则 `^1.0` 约束装不上）；⑥新增 SP7（argon2id / 上传目录可写性）与 C0（Redis 服务前置）；⑦工期口径统一为串行 9 周、C 与 D 并行 8 周；⑧第九节红线同步《开发与组件规范》v2.3（`use varint_types`、switch 终止符、新增 T12–T14）。
@@ -381,6 +382,7 @@ F1 登录 → F2 鉴权 → F3 日志 → F4 三域 → F5 分类树 → F6–F1
 |---|---|---|
 | A0 工程基线 | 根 `composer.json` 加 `require-dev`（PHPUnit 11.5 / php-cs-fixer 3.x）、`version: 1.0.0` 与 `^1.0` 约束；`.php-cs-fixer.dist.php`（@PSR12 + `declare_strict_types`）；`phpunit.xml`（suites: app / contracts / database） | `composer dump-autoload -o --strict-psr` 零告警；`php-cs-fixer --dry-run` 零差异 |
 | A1 contracts 依赖倒置 | `Request`/`Response` 下沉 contracts；`MiddlewareInterface::process(Request, callable): Response`；新增 `SessionHandlerInterface`、`LoggerInterface`(PSR-3)、`CacheInterface`、`EventDispatcherInterface`、`EventListenerInterface` | contracts 19 用例（含反射锁方法集的 `ContractsTest`） |
+| C4 validation 包 | 新包 `validation`：`Validator`（规则串/数组解析、nullable/sometimes、点号字段、只回第一条错误）、`RuleRegistry`（18 条规则 `match` 显式分发）、`Rules/*` 18 个规则类、`Arr` 点号读写、`ValidationException`；新增 `/api/test/validation`、phpunit `validation` suite、自检第 17 项 | validation 19 用例 / 96 断言；全仓 422 用例 / 1814 断言 / 0 跳过；自检 17 checks；AOT 编译 134 文件；二进制实测合法子集裁剪 + 5 条中文错误文案（详见 §10.24） |
 | C3 session 包 | 新包 `session`：`Session`（惰性 start、get/set/put/pull/forget/flush、regenerate 先毁旧再换 ID、只在脏/fresh 时写）、`SessionManager`（cookie 解析/下发、handler 按 store 选型）、`FileSessionHandler`（tmp+rename、ID 校验）、`RedisSessionHandler`（`SET EX`）；`config/Session.php` + Registry 10 键 + `TYPEPHP_SKELETON_SESSION_*`；`GET /api/test/session`、phpunit `session` suite、自检第 16 项；顺带修 Exception 命名空间漏段与 `require`→`require_once` | session 23 用例 / 84 断言；全仓 402 用例 / 1717 断言 / 0 跳过；自检 16 checks；AOT 编译 112 文件；cookie 两连击实测 fresh→非 fresh、visits 递增（详见 §10.23） |
 | C2 cache 包 | 新包 `cache`：`Store` 基类（键前缀 / 类型编码 / 计数器 / `forever`）、`ArrayStore`、`FileStore`（sha1 文件名 + tmp/rename）、`RedisStore`（`INCRBY` 原子计数）、`Cache` 门面；`config/Cache.php` + Registry 3 键 + `TYPEPHP_SKELETON_CACHE_*`；新增 `/api/test/cache`、phpunit `cache` suite、自检第 15 项 | cache 30 用例 / 100 断言；非 DB 分组 217 用例 / 1063 断言 / 2 跳过全绿；自检 15 checks；AOT 编译 107 文件 + 镜像冒烟全绿（scripts 见 §10.22）；顺带修掉 C1 遗留的 `RepositoryTest` 写死键数 38（改为对齐 `Registry::providers()`）（详见 §10.22） |
 | C0+C1 Redis | compose 增 `redis:7-alpine`（关持久化、256MB allkeys-lru、`16379:6379`）；新包 `redis`：`Resp`/`RespReader`/`RedisConnection`/`RedisPool`/`Redis` 门面（无 `__call`、显式命令、键前缀只在门面层）；`config/Redis.php` 8 键 + 环境变量覆盖；`/api/test/redis` 验收 | redis 20 用例 / 47 断言；自检 14 checks（新增 RESP2 编解码）；第一方包增至 12 个；AOT 编译 107 文件（详见 §10.21） |
@@ -1328,6 +1330,51 @@ docker run --rm --network typephp-skeleton_default `
 | AOT 编译 | 112 文件，`Build successful`（2026-12-02） |
 | 镜像 | 重建 `typephp-skeleton/app:0.1.0` 后 `RestartCount` 0；`/api/test/cache`、`/api/test/redis`、`/api/server/tables`、`/api/cms/news`、`/api/test/cms` 均 200 |
 | 接口 | `curl -c jar` 第一次：`fresh=true`、`visits=1`、响应带 `Set-Cookie: typephp_session=…; Max-Age=7200; HttpOnly; SameSite=Lax`；`curl -b jar` 第二次：同一 ID、`fresh=false`、`visits=2`、**无** `Set-Cookie` |
+
+### 10.24 C4 validation 包（已完成）
+
+**18 条内置规则，一套语义**
+
+| 类别 | 规则 |
+|---|---|
+| 存在性 | `required`（null / 空串 / 空白串 / 空数组都算缺失，`0` 与 `false` 算有值） |
+| 类型 | `string` / `integer` / `numeric` / `boolean` / `array`（不隐式转类型，`integer` 接受 `"12"` 但拒绝 `"12.5"`） |
+| 格式 | `email` / `url` / `regex` / `date` / `alpha_dash` |
+| 长度与数值 | `min` / `max` / `between` / `size`（数字按数值，字符串按 `mb_strlen`，数组按元素数；数字串按数值——与 Laravel 一致，避免 `"200"` 按长度 3 混过 `between:1,120`） |
+| 集合 | `in:a,b,c`（严格比较） |
+| 跨字段 | `confirmed`（比 `<field>_confirmation`）/ `same:other` |
+
+`nullable` 与 `sometimes` 是**流程标记**不是规则类：前者在值为 null 时跳过后续规则，后者在字段不存在时整条跳过。非 `required` 字段缺失一律跳过，不会因为"没传"报类型错。
+
+**结构化约定**
+
+- 规则串 `'required|string|min:2'` 与数组 `['required', 'min:2']` 等价；`regex` 的模式整段保留，不按逗号切（`/^\d{3,4}$/`）。
+- 字段支持点号路径（`user.name`），出参按点号路径写回；**每字段只报第一条错误**。
+- `validate()` 只返回规则表里出现过的字段（未登记字段丢弃），失败抛 `ValidationException`，带 `errors()`（字段→文案数组）与 `first()`。
+- 文案支持 `:attribute` / `:param` 占位符，自定义文案键为 `field.rule` 或 `rule`，字段显示名走 `attributes`。
+- 规则名单在 `RuleRegistry::make()` 里是 **`match` 字面量**，不做类名拼接（AOT 看不见动态类名，和 cache 不用 `serialize()` 同源）。
+
+**二进制里又抓到 3 个 AOT 缺陷（C4 落地时）**
+
+| 现象 | 真因 | 处理 |
+|---|---|---|
+| **编译期** `Cannot rebind fixed or typed reference variable '$cursor'` | `Arr::set()` 用 `$cursor = &$data[...]` 逐层下钻 | 改成递归重建数组，不用引用 |
+| 运行时 `parameter 1 must be 'array', got 'string'`（点号字段） | `Arr::get()` 里 `$cursor` 首次赋值是 array，后续被赋成 string；AOT 把变量类型锁死，再传给 array 形参就报错 | 改成 `self::get($data[$head], $rest)` 递归，游标变量彻底去掉 |
+| 运行时同样报 `parameter 1 must be array`（校验入口） | `private function normalize(string\|array $definition)` 联合类型，AOT 对联合类型实参分派不稳，传 string 命中 array 分支 | 参数改 `mixed` + `is_array` / `is_string` 手动分派 |
+
+**接线**：根 composer 加 require 与 autoload-dev；phpunit 新增 `validation` suite 与覆盖目录；`support/Autoload.php` 加前缀；`GET /api/test/validation` 做端到端验收。第一方包累计 **15 个**（contracts / http / server / route / kernel / log / config / cors / database / schema / orm / redis / cache / session / validation）。
+
+**验收**
+
+| 门禁 | 结果 |
+|---|---|
+| 单测 | validation 19 用例 / 96 断言（18 条规则逐条 + nullable/sometimes + 自定义文案 + 点号路径 + 未知规则） |
+| 全仓单测 | compose 网络内 **422 用例 / 1814 断言全绿、0 跳过** |
+| 自检 | 17 checks, 0 failed（新增「18 规则 + nullable + 子集裁剪」） |
+| 风格 | 221 文件零差异 |
+| AOT 编译 | 134 文件，`Build successful` |
+| 镜像 | 重建后 `RestartCount` 0；`/api/test/validation`、`/api/test/session`、`/api/test/cache`、`/api/test/redis`、`/api/server/tables`、`/api/cms/news` 均 200 |
+| 接口 | `valid.ok=true` 且子集只含 7 个登记字段；`invalid.ok=false`，5 个字段各一条中文文案（`姓名 不能为空` / `邮箱 不是合法邮箱` / `age 必须在 1,120 之间` / `role 只能是 admin,editor 之一` / `两次输入的密码不一致`），耗时 0.6ms |
 
 ---
 

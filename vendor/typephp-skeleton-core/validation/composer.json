@@ -1,0 +1,16 @@
+{
+  "name": "typephp-skeleton-core/validation",
+  "version": "1.0.0",
+  "type": "library",
+  "description": "TypePhpSkeleton validation layer: rule parser, built-in rules, dot-notation fields",
+  "license": "GPL-3.0-or-later",
+  "require": {
+    "php": ">=8.4",
+    "typephp-skeleton-core/contracts": "^1.0"
+  },
+  "autoload": {
+    "psr-4": {
+      "TypePhpSkeleton\\Validation\\": "src/"
+    }
+  }
+}

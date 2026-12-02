@@ -4,7 +4,7 @@
         "Read more about it at https://getcomposer.org/doc/01-basic-usage.md#installing-dependencies",
         "This file is @generated automatically"
     ],
-    "content-hash": "71b65235d075199cc0bf89b71453ba9b",
+    "content-hash": "8ac04097824ca321a9244bd98c60a884",
     "packages": [
         {
             "name": "typephp-skeleton-core/cache",
@@ -394,6 +394,33 @@
                 "GPL-3.0-or-later"
             ],
             "description": "TypePhpSkeleton session layer: Session + SessionManager with File / Redis handlers",
+            "transport-options": {
+                "symlink": false,
+                "relative": true
+            }
+        },
+        {
+            "name": "typephp-skeleton-core/validation",
+            "version": "1.0.0",
+            "dist": {
+                "type": "path",
+                "url": "vendor/typephp-skeleton-core/validation",
+                "reference": "84891add0e3865166e02b3c324e673a20f62555d"
+            },
+            "require": {
+                "php": ">=8.4",
+                "typephp-skeleton-core/contracts": "^1.0"
+            },
+            "type": "library",
+            "autoload": {
+                "psr-4": {
+                    "TypePhpSkeleton\\Validation\\": "src/"
+                }
+            },
+            "license": [
+                "GPL-3.0-or-later"
+            ],
+            "description": "TypePhpSkeleton validation layer: rule parser, built-in rules, dot-notation fields",
             "transport-options": {
                 "symlink": false,
                 "relative": true

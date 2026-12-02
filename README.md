@@ -972,6 +972,27 @@ POST title=101 个「长」                    -> 400 {"message":"title 超过 1
 DELETE /46 -> 200；再删一次 -> 404
 ```
 
+## 校验（C4）
+
+`vendor/typephp-skeleton-core/validation`：`Validator::make($data, $rules)->validate()`，失败抛
+`ValidationException`（`errors()` 字段→文案数组、`first()` 第一条）。
+
+```php
+$data = Validator::make($_POST, [
+    'name'     => 'required|string|between:2,10',
+    'email'    => 'required|email',
+    'password' => 'required|string|min:6|confirmed',
+    'role'     => 'required|in:admin,editor',
+    'tags'     => 'nullable|array|max:3',
+], ['password.confirmed' => '两次输入的密码不一致'], ['name' => '姓名'])->validate();
+```
+
+18 条内置规则：`required / string / integer / numeric / boolean / array / email / url / min / max /
+between / in / regex / date / confirmed / same / size / alpha_dash`。`nullable`、`sometimes` 是流程标记；
+字段支持点号路径（`user.name`），每字段只报第一条错误；返回的子集只含规则表里登记过的字段。
+
+验收：`GET /api/test/validation` 同时跑「全合法 / 全非法」两组数据。
+
 ## 路线图（对应总体规划）
 
 - [x] 骨架：目录 / vendor/typephp-skeleton-core 组件化 / 配置类 / 路由 / Docker 双构建路径
@@ -1000,7 +1021,8 @@ DELETE /46 -> 200；再删一次 -> 404
 - [x] C0 Redis 服务 + C1 RESP2 客户端（compose `redis:7-alpine`、自写协议、协程连接池、无 `__call`；`/api/test/redis`）
 - [x] C2 cache 包（array / file / redis 三存储，类型标记编码 + Redis `INCRBY` 原子计数；`/api/test/cache`）
 - [x] C3 session 包（Session/SessionManager、file+redis handler、cookie 下发与 regenerate；`/api/test/session`）
-- [ ] C4 validation / C5 event / C6 rate-limiter / C7 captcha（C 阶段剩余）
+- [x] C4 validation 包（18 条内置规则、点号字段、ValidationException；`/api/test/validation`）
+- [ ] C5 event / C6 rate-limiter / C7 captcha（C 阶段剩余）
 - [ ] D1–D5 通讯基建（WebSocket / TCP / Timer / SSE）、E1–E4 工程化（CI 六道门禁、双库矩阵、验收包）
 - [x] G3 AOT 编译（107 文件）+ G6 镜像重建与端点冒烟（2026-12-02，`/api/test/cache`、`/api/test/redis` 全绿，`RestartCount` 0）
 - [ ] T1 **TypePHP IDE Helper**（用户要求排到最后）：为框架类生成 `.phpstorm.meta.php` + 模型属性 docblock，

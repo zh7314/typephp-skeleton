@@ -57,6 +57,8 @@ final class Route
         $routes->get('/api/test/cache', [TestController::class, 'cache']);
         // C3 验收用：会话 cookie 解析/下发 + 跨请求复用（默认 file，容器内可切 redis）
         $routes->get('/api/test/session', [TestController::class, 'session']);
+        // C4 验收用：18 条内置规则跑「全合法 / 全非法」两组数据
+        $routes->get('/api/test/validation', [TestController::class, 'validation']);
 
         // B8 后台只读接口：筛选 / 排序 / 详情 / 分类树（全部走 Builder，排序字段走白名单）
         $routes->get('/api/cms/news', [NewsController::class, 'index']);

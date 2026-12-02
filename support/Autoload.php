@@ -31,6 +31,7 @@ final class Autoload
         'TypePhpSkeleton\\Redis\\' => 'vendor/typephp-skeleton-core/redis/src/',
         'TypePhpSkeleton\\Cache\\' => 'vendor/typephp-skeleton-core/cache/src/',
         'TypePhpSkeleton\\Session\\' => 'vendor/typephp-skeleton-core/session/src/',
+        'TypePhpSkeleton\\Validation\\' => 'vendor/typephp-skeleton-core/validation/src/',
     ];
 
     public static function boot(): void
