@@ -1,0 +1,16 @@
+{
+  "name": "typephp-skeleton-core/event",
+  "version": "1.0.0",
+  "type": "library",
+  "description": "TypePhpSkeleton event dispatcher: typed events, class listeners, PSR-14 style dispatch",
+  "license": "GPL-3.0-or-later",
+  "require": {
+    "php": ">=8.4",
+    "typephp-skeleton-core/contracts": "^1.0"
+  },
+  "autoload": {
+    "psr-4": {
+      "TypePhpSkeleton\\Event\\": "src/"
+    }
+  }
+}

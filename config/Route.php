@@ -59,6 +59,8 @@ final class Route
         $routes->get('/api/test/session', [TestController::class, 'session']);
         // C4 验收用：18 条内置规则跑「全合法 / 全非法」两组数据
         $routes->get('/api/test/validation', [TestController::class, 'validation']);
+        // C5 验收用：类型化事件 + 3 监听器，?blocked=1 演示停止传播
+        $routes->get('/api/test/event', [TestController::class, 'event']);
 
         // B8 后台只读接口：筛选 / 排序 / 详情 / 分类树（全部走 Builder，排序字段走白名单）
         $routes->get('/api/cms/news', [NewsController::class, 'index']);

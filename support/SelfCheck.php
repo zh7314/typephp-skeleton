@@ -190,6 +190,21 @@ final class SelfCheck
             'validated=' . count($validated) . ' errors=' . count($invalidErrors)
         );
 
+        // 15. 事件（C5）：3 个监听器按序执行；@blocked.test 触发停止传播
+        \Support\Events::reset();
+        $plain = new \App\Event\UserRegistered(42, 'user@example.com');
+        \Support\Events::dispatch($plain);
+        $blockedEvent = new \App\Event\UserRegistered(43, 'user@blocked.test');
+        \Support\Events::dispatch($blockedEvent);
+        $check(
+            'event (3 listeners in order + stopPropagation)',
+            $plain->handledBy === ['AssignDefaultRole', 'SendWelcomeMail', 'WriteAuditLog']
+                && $blockedEvent->handledBy === ['AssignDefaultRole', 'SendWelcomeMail']
+                && $blockedEvent->isPropagationStopped(),
+            'plain=' . implode(',', $plain->handledBy) . ' blocked=' . implode(',', $blockedEvent->handledBy)
+        );
+        \Support\Events::reset();
+
         return $cases;
     }
 

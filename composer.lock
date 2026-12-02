@@ -4,7 +4,7 @@
         "Read more about it at https://getcomposer.org/doc/01-basic-usage.md#installing-dependencies",
         "This file is @generated automatically"
     ],
-    "content-hash": "8ac04097824ca321a9244bd98c60a884",
+    "content-hash": "8c528ab66cc899fbade265227094817b",
     "packages": [
         {
             "name": "typephp-skeleton-core/cache",
@@ -140,6 +140,33 @@
                 "GPL-3.0-or-later"
             ],
             "description": "TypePhpSkeleton database layer: PDO connection + information_schema metadata service",
+            "transport-options": {
+                "symlink": false,
+                "relative": true
+            }
+        },
+        {
+            "name": "typephp-skeleton-core/event",
+            "version": "1.0.0",
+            "dist": {
+                "type": "path",
+                "url": "vendor/typephp-skeleton-core/event",
+                "reference": "82d9c6e2d2f6b99461e1e4de845bd3635e6404ac"
+            },
+            "require": {
+                "php": ">=8.4",
+                "typephp-skeleton-core/contracts": "^1.0"
+            },
+            "type": "library",
+            "autoload": {
+                "psr-4": {
+                    "TypePhpSkeleton\\Event\\": "src/"
+                }
+            },
+            "license": [
+                "GPL-3.0-or-later"
+            ],
+            "description": "TypePhpSkeleton event dispatcher: typed events, class listeners, PSR-14 style dispatch",
             "transport-options": {
                 "symlink": false,
                 "relative": true

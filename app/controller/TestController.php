@@ -445,6 +445,29 @@ final class TestController
     }
 
     /**
+     * GET /api/test/event：C5 验收——类型化事件 + 3 个监听器，`?blocked=1` 演示停止传播。
+     */
+    public function event(Request $request): Response
+    {
+        $started = microtime(true);
+        $blocked = (string) ($request->query['blocked'] ?? '') === '1';
+        $email = $blocked ? 'user@blocked.test' : 'user@example.com';
+
+        $event = new \App\Event\UserRegistered(42, $email);
+        \Support\Events::dispatch($event);
+
+        return Response::json([
+            'probe' => 'event',
+            'id' => $event->userId,
+            'email' => $event->email,
+            'handled_by' => $event->handledBy,
+            'stopped' => $event->isPropagationStopped(),
+            'listeners' => \Support\Events::dispatcher()->listenersFor(\App\Event\UserRegistered::class),
+            'elapsed_ms' => round((microtime(true) - $started) * 1000, 3),
+        ]);
+    }
+
+    /**
      * GET /api/test/validation：C4 验收——同一套规则跑「全合法」与「全非法」两组数据。
      *
      * 可用 query 覆盖 `name`（`?name=` 传空串可看 required 生效）。

@@ -97,6 +97,9 @@ final class Registry
             'session.same_site' => static fn (): string => \Config\Session::SAME_SITE,
             'session.file_path' => static fn (): string => \Config\Session::FILE_PATH,
             'session.redis_prefix' => static fn (): string => \Config\Session::REDIS_PREFIX,
+
+            // config/Event.php
+            'event.listeners' => static fn (): array => \Config\Event::LISTENERS,
         ];
     }
 
@@ -114,6 +117,7 @@ final class Registry
             'redis' => \Config\Redis::class,
             'cache' => \Config\Cache::class,
             'session' => \Config\Session::class,
+            'event' => \Config\Event::class,
         ];
     }
 }

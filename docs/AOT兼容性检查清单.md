@@ -154,7 +154,7 @@ C4 `Arr` 最初用「引用游标」逐层下钻点号路径，三处接连踩�
 # ① Zend 侧（防「探针自己写错」）
 php vendor/bin/phpunit --testsuite app
 
-# ② 自检（17 项，含探针必要项汇总）
+# ② 自检（18 项，含探针必要项汇总）
 php tests/run.php
 
 # ③ 二进制侧（真正的门禁）

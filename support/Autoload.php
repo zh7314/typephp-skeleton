@@ -32,6 +32,7 @@ final class Autoload
         'TypePhpSkeleton\\Cache\\' => 'vendor/typephp-skeleton-core/cache/src/',
         'TypePhpSkeleton\\Session\\' => 'vendor/typephp-skeleton-core/session/src/',
         'TypePhpSkeleton\\Validation\\' => 'vendor/typephp-skeleton-core/validation/src/',
+        'TypePhpSkeleton\\Event\\' => 'vendor/typephp-skeleton-core/event/src/',
     ];
 
     public static function boot(): void

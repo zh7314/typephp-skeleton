@@ -1,5 +1,6 @@
 # TypephpSkeleton 框架基础建设文档
 
+> 版本：2.6（2026-12-02）。2.6 修订：①C5 `event` 包（类型化事件、类监听器、停止传播、实例缓存）落地，见 §10.25；②§10.1 补 C5 完成记录；③全仓 434 用例 / 1842 断言、自检 18 checks、AOT 142 文件，`/api/test/event` 与 `?blocked=1` 两条链路实测通过。
 > 版本：2.5（2026-12-02）。2.5 修订：①C4 `validation` 包（18 条内置规则、点号字段、ValidationException）落地，见 §10.24；②§10.1 补 C4 完成记录；③二进制实测抓到 3 个新 AOT 缺陷（引用变量重绑、游标变量类型锁死、联合类型实参分派），修复方式进 §10.24 与《开发与组件规范》T17；④全仓 422 用例 / 1814 断言、自检 17 checks、AOT 134 文件、`/api/test/validation` 实测通过。
 > 版本：2.4（2026-12-02）。2.4 修订：①C3 `session` 包（Session/SessionManager/file+redis handler、cookie 下发、regenerate）落地，见 §10.23；②§10.1 补 C3 完成记录；③修 `Exception/SessionException.php` 命名空间漏写 `\Exception` 导致的重复声明，并把 `support/Autoload.php` 的 `require` 改 `require_once`（双 autoloader 下会重复加载）；④全仓 402 用例 / 1717 断言、AOT 112 文件、`/api/test/session` 两连击验收通过。
 > 版本：2.3（2026-12-02）。2.3 修订：①补登 C0（compose Redis 服务）与 C1（RESP2 客户端 + 协程连接池），见 §10.21；②C2 `cache` 包（array/file/redis 三存储）落地，见 §10.22；③§10.1 补两行完成记录；④修 `RepositoryTest` 写死的 38 键断言（C1 起就与实际键数不一致，改为对齐 `Registry::providers()`）；⑤补跑 G3/G6：AOT 107 文件编译 + 镜像重建 + 端点冒烟，并在二进制里抓到 `private static ?self` 的 AOT 缺陷（已修，规则进 §9.2）；⑥测试支持 `TYPEPHP_SKELETON_TEST_REDIS_HOST/PORT` 覆盖，全仓 378 用例可在 compose 网络内一次跑绿。
@@ -382,6 +383,7 @@ F1 登录 → F2 鉴权 → F3 日志 → F4 三域 → F5 分类树 → F6–F1
 |---|---|---|
 | A0 工程基线 | 根 `composer.json` 加 `require-dev`（PHPUnit 11.5 / php-cs-fixer 3.x）、`version: 1.0.0` 与 `^1.0` 约束；`.php-cs-fixer.dist.php`（@PSR12 + `declare_strict_types`）；`phpunit.xml`（suites: app / contracts / database） | `composer dump-autoload -o --strict-psr` 零告警；`php-cs-fixer --dry-run` 零差异 |
 | A1 contracts 依赖倒置 | `Request`/`Response` 下沉 contracts；`MiddlewareInterface::process(Request, callable): Response`；新增 `SessionHandlerInterface`、`LoggerInterface`(PSR-3)、`CacheInterface`、`EventDispatcherInterface`、`EventListenerInterface` | contracts 19 用例（含反射锁方法集的 `ContractsTest`） |
+| C5 event 包 | 新包 `event`：`Event` 基类（stopPropagation）、`Dispatcher`（按事件类名索引、注册幂等、实例按类缓存、按序执行）、`InvalidListener`；`config/Event.php::LISTENERS` + Registry `event.listeners` + `support/Events.php` 门面；示例 `App\Event\UserRegistered` + 3 个监听器、`/api/test/event`、phpunit `event` suite、自检第 18 项 | event 11 用例 / 21 断言；全仓 434 用例 / 1842 断言 / 0 跳过；自检 18 checks；AOT 编译 142 文件；二进制实测顺序链路与 `?blocked=1` 停止传播（详见 §10.25） |
 | C4 validation 包 | 新包 `validation`：`Validator`（规则串/数组解析、nullable/sometimes、点号字段、只回第一条错误）、`RuleRegistry`（18 条规则 `match` 显式分发）、`Rules/*` 18 个规则类、`Arr` 点号读写、`ValidationException`；新增 `/api/test/validation`、phpunit `validation` suite、自检第 17 项 | validation 19 用例 / 96 断言；全仓 422 用例 / 1814 断言 / 0 跳过；自检 17 checks；AOT 编译 134 文件；二进制实测合法子集裁剪 + 5 条中文错误文案（详见 §10.24） |
 | C3 session 包 | 新包 `session`：`Session`（惰性 start、get/set/put/pull/forget/flush、regenerate 先毁旧再换 ID、只在脏/fresh 时写）、`SessionManager`（cookie 解析/下发、handler 按 store 选型）、`FileSessionHandler`（tmp+rename、ID 校验）、`RedisSessionHandler`（`SET EX`）；`config/Session.php` + Registry 10 键 + `TYPEPHP_SKELETON_SESSION_*`；`GET /api/test/session`、phpunit `session` suite、自检第 16 项；顺带修 Exception 命名空间漏段与 `require`→`require_once` | session 23 用例 / 84 断言；全仓 402 用例 / 1717 断言 / 0 跳过；自检 16 checks；AOT 编译 112 文件；cookie 两连击实测 fresh→非 fresh、visits 递增（详见 §10.23） |
 | C2 cache 包 | 新包 `cache`：`Store` 基类（键前缀 / 类型编码 / 计数器 / `forever`）、`ArrayStore`、`FileStore`（sha1 文件名 + tmp/rename）、`RedisStore`（`INCRBY` 原子计数）、`Cache` 门面；`config/Cache.php` + Registry 3 键 + `TYPEPHP_SKELETON_CACHE_*`；新增 `/api/test/cache`、phpunit `cache` suite、自检第 15 项 | cache 30 用例 / 100 断言；非 DB 分组 217 用例 / 1063 断言 / 2 跳过全绿；自检 15 checks；AOT 编译 107 文件 + 镜像冒烟全绿（scripts 见 §10.22）；顺带修掉 C1 遗留的 `RepositoryTest` 写死键数 38（改为对齐 `Registry::providers()`）（详见 §10.22） |
@@ -1375,6 +1377,36 @@ docker run --rm --network typephp-skeleton_default `
 | AOT 编译 | 134 文件，`Build successful` |
 | 镜像 | 重建后 `RestartCount` 0；`/api/test/validation`、`/api/test/session`、`/api/test/cache`、`/api/test/redis`、`/api/server/tables`、`/api/cms/news` 均 200 |
 | 接口 | `valid.ok=true` 且子集只含 7 个登记字段；`invalid.ok=false`，5 个字段各一条中文文案（`姓名 不能为空` / `邮箱 不是合法邮箱` / `age 必须在 1,120 之间` / `role 只能是 admin,editor 之一` / `两次输入的密码不一致`），耗时 0.6ms |
+
+### 10.25 C5 event 包（已完成）
+
+**键是事件类名，不是事件名字符串**
+
+契约（`contracts/EventDispatcherInterface`）定的是 `dispatch(object): object` + `listen(class-string, class-string)`，所以索引直接用事件类：类型化事件 + 类名做键，编译期就能看出「谁监听谁」，不用维护一张 `'user.registered' => ...` 的字符串表。
+
+| 角色 | 职责 |
+|---|---|
+| `Event`（抽象基类） | 只管 `stopPropagation()` / `isPropagationStopped()`；业务字段由子类声明为 readonly 属性 |
+| `Dispatcher` | 注册（幂等、重复注册只保留一份）、`stopListen`、按注册顺序执行、监听器实例**按类缓存**、停止传播即中断后续 |
+| `InvalidListener` | 注册期就拦下「没实现 `EventListenerInterface`」的类，不等 dispatch 才炸 |
+
+**为什么监听器必须是类**：契约明确不做闭包监听——AOT 编译期看不见闭包里的调用目标，类监听器 `handle()` 是静态可解析的调用点。`new $listenerClass()` 与 kernel 的控制器实例化同款（`new $class()` 已在二进制里验证可用），监听器类都在 sources 内。
+
+**接线**：`config/Event.php::LISTENERS`（类常量表，事件类 => 监听器类数组，**顺序即执行顺序**）→ Registry 登记 `event.listeners` → `support/Events.php` 门面懒加载单例（测试用 `reset()`）。新增事件三步：建 `App\Event\*`、写 `App\Listener\*`、登记配置。第一方包累计 **16 个**。
+
+**示例链路**：`App\Event\UserRegistered` + 三个监听器（分配默认角色 → 发欢迎邮件 → 写审计）。`SendWelcomeMail` 在黑名单域名（`@blocked.test`）时 `stopPropagation()`，验证「第 3 个监听器不执行」。
+
+**验收**
+
+| 门禁 | 结果 |
+|---|---|
+| 单测 | event 11 用例 / 21 断言（顺序、停止传播、幂等注册、stopListen、实例缓存、非法监听器、构造表注入、reset） |
+| 全仓单测 | compose 网络内 **434 用例 / 1842 断言全绿、0 跳过** |
+| 自检 | 18 checks, 0 failed（新增「3 监听器按序 + 停止传播」） |
+| 风格 | 237 文件零差异 |
+| AOT 编译 | 142 文件，`Build successful` |
+| 镜像 | 重建后 `RestartCount` 0；7 个验收端点全 200 |
+| 接口 | 普通请求 `handled_by=["AssignDefaultRole","SendWelcomeMail","WriteAuditLog"]`、`stopped=false`、0.028ms；`?blocked=1` 时只剩前两个、`stopped=true` |
 
 ---
 
