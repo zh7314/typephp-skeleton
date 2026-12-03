@@ -138,6 +138,31 @@ final class RedisIntegrationTest extends TestCase
         Redis::command('incr', [self::PREFIX . 'err']);
     }
 
+    public function testEvalScriptRunsInOneRoundTripWithPrefixedKeys(): void
+    {
+        $reply = Redis::evalScript(
+            "redis.call('SET', KEYS[1], ARGV[1]) return {redis.call('GET', KEYS[1]), redis.call('TTL', KEYS[1])}",
+            ['k'],
+            ['v-eval']
+        );
+
+        self::assertIsArray($reply);
+        self::assertSame('v-eval', $reply[0]);
+        self::assertSame(-1, $reply[1]);
+        // 脚本里的键同样过前缀：裸键为空，带前缀的键才是刚写入的值
+        self::assertNull(Redis::command('get', ['k']));
+        self::assertSame('v-eval', Redis::command('get', [self::PREFIX . 'k']));
+    }
+
+    public function testEvalScriptPropagatesRedisErrors(): void
+    {
+        // 脚本里对字符串键做 INCR：错误必须冒到 PHP 层，不能被吞成 null
+        Redis::command('set', [self::PREFIX . 'err', 'abc']);
+
+        $this->expectException(RedisException::class);
+        Redis::evalScript("return redis.call('INCR', KEYS[1])", ['err']);
+    }
+
     public function testPoolStatsVisible(): void
     {
         Redis::ping();

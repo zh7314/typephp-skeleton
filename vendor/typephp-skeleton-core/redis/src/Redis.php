@@ -259,6 +259,27 @@ final class Redis
         return (int) self::command('publish', [self::key($channel), $message]);
     }
 
+    // ---------------------------------------------------------------- 脚本
+
+    /**
+     * 执行 Lua 脚本（`EVAL`）：把「读 → 判断 → 写」合成**一次往返**，并且天然原子。
+     *
+     * 用它是为了替代 pipeline：本项目缺的从来不是「一次发多条」，而是
+     * 「固定窗口计数这类复合操作要 2–3 次 RTT 才能做完」（实测单次往返约 60–80 µs）。
+     * 脚本在服务端一次跑完，既省往返，又消掉「INCR 之后 EXPIRE 之前被别的协程插进来」
+     * 那类窗口——pipeline 只能省往返，不能消窗口。
+     *
+     * 不提供无约束的 pipeline 对象：一次写多命令、读多回复时，只要中途异常就可能有半包残留在
+     * 连接缓冲里，必须整条连接 `discard`，这个约束交给调用方很容易写错。
+     *
+     * @param list<string> $keys 会被加 `redis.key_prefix`
+     * @param list<string|int|float> $args
+     */
+    public static function evalScript(string $script, array $keys = [], array $args = []): mixed
+    {
+        return self::command('eval', array_merge([$script, count($keys)], self::keys($keys), $args));
+    }
+
     // ---------------------------------------------------------------- 运维
 
     public static function ping(): bool

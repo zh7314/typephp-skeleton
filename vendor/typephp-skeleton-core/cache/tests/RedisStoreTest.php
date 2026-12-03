@@ -112,6 +112,23 @@ final class RedisStoreTest extends TestCase
         self::assertSame(3, $this->store->get('mixed'));
     }
 
+    /**
+     * 只有「值不是整数」才回退成 SET；键本身是 hash/list 时继续抛，
+     * 不能因为少了一次 GET 就把结构型键悄悄覆盖成字符串。
+     */
+    public function testIncrementOnWrongTypeThrows(): void
+    {
+        Redis::command('hset', [self::PREFIX . 'h', 'f', 'v']);
+
+        $this->expectException(RedisException::class);
+
+        try {
+            $this->store->increment('h');
+        } finally {
+            Redis::command('del', [self::PREFIX . 'h']);
+        }
+    }
+
     public function testTtlIsApplied(): void
     {
         self::assertTrue($this->store->set('ttl', 'v', 30));

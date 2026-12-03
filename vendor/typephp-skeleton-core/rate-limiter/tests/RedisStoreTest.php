@@ -70,6 +70,34 @@ final class RedisStoreTest extends TestCase
         self::assertSame(1, $this->store->peek('k')['count']);
     }
 
+    public function testHitReturnsWindowTtlOnFirstHit(): void
+    {
+        $hit = $this->store->hit('k', 30);
+
+        self::assertSame(1, $hit['count']);
+        // 首次 hit 就在同一次往返里补了 TTL，不必等第二次请求
+        self::assertGreaterThan(0, $hit['ttl']);
+        self::assertLessThanOrEqual(30, $hit['ttl']);
+        self::assertGreaterThan(0, Redis::command('ttl', [self::PREFIX . 'k']));
+    }
+
+    public function testHitRepairsKeyWithoutTtl(): void
+    {
+        // 模拟「旧版本 INCR 之后进程挂了」留下的无 TTL 键：新实现必须顺手补回窗口
+        Redis::command('set', [self::PREFIX . 'k', '5']);
+
+        $hit = $this->store->hit('k', 30);
+
+        self::assertSame(6, $hit['count']);
+        self::assertGreaterThan(0, $hit['ttl']);
+        self::assertGreaterThan(0, Redis::command('ttl', [self::PREFIX . 'k']));
+    }
+
+    public function testPeekOnMissingKeyIsZero(): void
+    {
+        self::assertSame(['count' => 0, 'ttl' => 0], $this->store->peek('absent'));
+    }
+
     public function testLimiterDeniesAfterLimitInRedis(): void
     {
         $limiter = new RateLimiter($this->store, 2, 30, '');

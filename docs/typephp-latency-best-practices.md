@@ -452,3 +452,61 @@ serve: listening on 0.0.0.0:8080 ...
 - `AOT compile`：`Successfully compiled 166 files`；
 - 冒烟：`/doctor`、`/api/test/{random,admin,static}` 全 200，`/test/demo.html` 615B + ETag + 304 正常；
 - `max_request` 回收链路见 10.5 的实测日志。
+
+---
+
+## 11. 第三轮：Redis 复合命令合成一次往返
+
+### 11.1 先量清楚：一次往返值多少钱
+
+本机 docker 网络到 redis 容器（2026-12-03，`.doubao/bench-redis-pipeline.php`）：
+
+| 场景 | 耗时 |
+| --- | --- |
+| 单命令往返（裸连接） | 58–73 µs |
+| 单命令往返（`Redis::` 门面，含池借还） | 71–83 µs（池 get+put 本身 0.26 µs） |
+| 3 条命令顺序 / 一次管道 | 170 µs / 96 µs |
+| 10 条命令顺序 / 一次管道 | 576 µs / 75 µs（边际 0.2 µs/条） |
+
+结论：命令本身的协议开销可以忽略，**成本几乎全是往返**。所以优化方向只有两个——减少往返次数，或者把往返合起来。跨机房 Redis（RTT 0.3–0.5 ms）时同样的改法收益放大 4–6 倍。
+
+### 11.2 为什么选 Lua（EVAL）而不是 pipeline
+
+- 限流这类「读 → 判断 → 写」不是批量，而是**复合**：`INCR` 之后要看结果决定是否 `EXPIRE`。pipeline 能把两条命令一起发，但省不掉窗口，逻辑还得回 PHP 再判一次。
+- 一次写多命令、读多回复时，中途异常会留半包在连接缓冲里，必须整条连接 `discard`。这个约束交给调用方很容易写错（本项目门面是「每命令借还」，天然不适合）。
+- Lua 在服务端一次跑完，**省往返 + 消窗口**，代价是脚本字符串要当常量维护。
+
+### 11.3 改了什么
+
+| 位置 | 改法 |
+| --- | --- |
+| `redis/src/Redis.php` | 新增 `evalScript(string $script, array $keys, array $args)`，keys 自动过 `redis.key_prefix` |
+| `rate-limiter/src/RedisStore.php` | `hit()` / `peek()` 各一段 Lua，**1 次往返**；`hit()` 里 `count==1` 或 `ttl<0` 都补 `EXPIRE` |
+| `cache/src/RedisStore.php` | `increment()` 去掉 `GET`：直接 `INCRBY`，只在「值不是整数」时回退 `SET`；`WRONGTYPE` 继续抛 |
+
+限流的原子性顺带修好了：旧实现「`INCR` 之后才 `EXPIRE`」之间进程退出，键会永久没有 TTL（计数永不过期＝把用户永久限死）；现在同一个脚本里完成，这个窗口不存在。
+
+### 11.4 实测对比
+
+`.doubao/bench-redis-hit.php`（旧路径用等价命令序列复现，不是估算）：
+
+| 调用 | 旧 | 新 | 省 |
+| --- | --- | --- | --- |
+| `RateLimiter\RedisStore::hit()` | 122.2 µs（INCR+TTL） | 71.2 µs（1×EVAL） | 51.0 µs/次 |
+| `Cache\RedisStore::increment()` | 130.0 µs（GET+INCRBY） | 60.9 µs（1×INCRBY） | 69.1 µs/次 |
+
+限流是每个受限请求都走的路径，这条改动等于**每请求固定省 50 µs**（跨机房 0.2–0.3 ms）。
+
+### 11.5 没做的，以及为什么
+
+- **通用 pipeline API**：当前请求里能合并的独立命令最多 2 条，收益 80 µs，但要引入连接独占与半包处理；等业务出现「一次读 5+ 个键」再说。
+- **DI 容器**：实测每次解析 0.006–0.08 µs（`new` 0.033、反射 0.079、闭包工厂 0.046、单例命中 0.006），一个请求解析 20 个服务 ≈ 1–1.6 µs，**性能上等于没有**。它的价值是装配、生命周期、可替换（测试替身）。而且在 AOT + 协程下有三个坑：反射/注解不可靠、单例持有连接会串协程（与池探活/收缩直接冲突）、请求级作用域清理没有 `defer` 可用。等 Service 数量到几十个再评估，且只能是零反射的编译期注册表。
+- **会话的 2 次往返**：读 1 + 写 1 省不掉；跳过写会变成「绝对过期」，语义变了。
+
+### 11.6 验证
+
+- `phpunit`：`504 tests / 2483 assertions`（+6 例）；
+  新增用例覆盖：首次 `hit` 当次就带 TTL、无 TTL 键会被补回窗口、缺键 `peek` 为 0、
+  `EVAL` 键前缀生效、脚本错误能冒泡到 PHP、`WRONGTYPE` 不被静默覆盖成字符串；
+- `AOT compile`：`Successfully compiled 166 files`（Lua 脚本作为 nowdoc 常量，编译无碍）；
+- 门禁见 `.doubao/gate-round3.log`。

@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace TypePhpSkeleton\Cache;
 
 use TypePhpSkeleton\Config\Repository;
+use TypePhpSkeleton\Redis\Exception\RedisException;
 use TypePhpSkeleton\Redis\Redis;
 
 /**
@@ -66,19 +67,30 @@ final class RedisStore extends Store
         return true;
     }
 
+    /**
+     * 直接 `INCRBY`，不再先 `GET` 判类型。
+     *
+     * 旧实现是 `GET` → 判是不是整数 → `INCRBY`，为了兼容「键里先 set 过字符串」这一种情况，
+     * 让**每一次自增**都多付一次往返（实测约 60–80 µs），而且 `GET` 与 `INCRBY` 之间
+     * 值可能被别的协程改掉（读到整数、写时已不是整数）。
+     *
+     * 现在只在 `INCRBY` 真的因为「不是整数」失败时才回退成 `SET`；`WRONGTYPE`
+     * （键是 hash/list）继续抛出，不把结构型键悄悄改成字符串。
+     */
     public function increment(string $key, int $step = 1): int
     {
         $id = $this->id($key);
-        $raw = Redis::get($id);
 
-        // 未命中 / 已是整数：交给 INCRBY，原子且并发安全
-        if ($raw === null || preg_match('/^-?\d+$/', $raw) === 1) {
-            return Redis::incr($id, $step);
+        try {
+            return (int) Redis::incr($id, $step);
+        } catch (RedisException $e) {
+            if (!str_contains($e->getMessage(), 'not an integer')) {
+                throw $e;
+            }
+
+            Redis::set($id, (string) $step);
+
+            return $step;
         }
-
-        // 现存值不是整数（例如先 set 了字符串）：覆盖成新计数，语义与 Array/File 一致
-        Redis::set($id, (string) $step);
-
-        return $step;
     }
 }
