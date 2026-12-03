@@ -173,3 +173,143 @@ wrk -t4 -c64 -d30s --latency \
 
 **先加 `admin.token` 索引，再缓存权限映射，再谈日志异步；其余都是锦上添花。**
 前两项加起来大约半天，能把普通管理员的每请求 SQL 从 4 条压到 2 条，且不动任何对外契约。
+
+补充（第 8 节核查后的修正）：**§8.2 的 LogPruner 出请求路径应该排在最前**——它改动最小
+（一段 1/200 的代码挪进已有的 TimerService），但直接把 P99 的那根尖刺削掉。
+
+---
+
+# 第二部分：项目自身（与上面那份 webman 文档无关）
+
+以下是在读代码过程中查出来的、属于本框架/本 CMS 自己的延迟成本，按「收益 / 改动成本」排序。
+每条都给了文件与行号，判断标准和第一部分一致：能不能落到请求路径上的「往返次数」和「不可抢占的 CPU」。
+
+## 8. 项目自身的优化点
+
+### 8.1 日志写在响应路径上（P0）
+
+前台开放接口（`app/middleware/ApiLogMiddleware.php`）每个请求做两次 DB 写：
+
+- `begin()`（:62）`INSERT request_log` 拿自增 id；
+- `finish()`（:91）`UPDATE request_log SET data, return_at WHERE id`。
+
+`finish` 在 `process()` 返回前执行（:36-38），而响应真正写出发生在更外层的
+`HttpServer::dispatch()`——也就是说**用户要多等一次 UPDATE 的往返**才看到响应。
+两次写各是一次 `prepare` + `execute`，合计 4 个网络来回。
+
+后台（`app/Service/Cms/AdminLogService.php:105`）是单条 INSERT，位置在权限判定之前（故意的，
+被拒请求也要留痕），所以是 1 次写、2 个来回。
+
+改法（由轻到重）：
+
+1. **最小改动**：把 `finish()` 塞进协程 defer——Swoole 的 `defer()` 在请求协程结束时跑，
+   此时响应已经 `end()`，用户早已收到。改动约 10 行，不动表结构。
+2. **彻底**：`begin` 只 `lpush` 一条 JSON 到 Redis，`finish` 再 `lpush` 一条；由 TimerService
+   每秒批量落库（一次 INSERT 多条 + 一次 UPDATE 批量）。代价是多一条异步链路要观测。
+
+原文 §5.5 批评的「先 INSERT 拿 id 再 UPDATE」在这里原样存在，且比 webman 那版更靠近响应。
+
+### 8.2 LogPruner 落在请求里，制造 P99 尖刺（P0）
+
+`LogPruner::maybePrune()`（`app/Service/Cms/LogPruner.php:46`）以 1/200 的概率在**请求内部**
+执行：两张表各一次 `COUNT(*)`，超水位再 `DELETE ... LIMIT 500`。
+
+单次成本大约 5–20ms（500 行删除 + 事务提交）。1/200 的触发率正好落在 P99 的边界上——
+压测时那根「偶发 20ms」的毛刺就是它。
+
+**关键点：它自己注释里写的理由已经不成立了。** 注释（:16）说「`Swoole\Timer::tick` 在 AOT 下不可用」，
+但项目现在有自己的 `TimerService`（`vendor/typephp-skeleton-core/server/src/Timer/TimerService.php`，
+一个调度协程 + 50ms 轮询，正是为绕开 `Swoole\Timer` 写的），并且 `HttpServer::serve()` 已经在
+`$this->timers->start()`。所以清理逻辑可以直接挂 `tick('log-prune', 60, ...)`，
+从请求路径上彻底消失，成本从「1% 的请求」变成「每分钟一次后台协程」。
+
+### 8.3 `AdminInput::params()` 每次调用都重新解析 JSON（P1）
+
+`support/AdminInput.php:24` 的 `params()` 没有任何缓存：每次调用都 `json_decode` + 递归 `flatten`。
+而调用点很密：
+
+- `MonitorController::handle` 一个请求里调了 12 次（`AdminInput::int/get`，见 :34-50），
+  即同一份 body 被解析 12 次；
+- 登录接口 5 次（`AdminAuthController:59-62`）；
+- 留言提交 5 次（`OpenController:60-75`）；
+- 后台每个资源请求：`AdminResourceController:29` 一次 + `AdminLogService:95` 一次。
+
+`Request` 是 final readonly 值对象，但可以加一个惰性的私有字段（JSON 解析幂等，不影响不可变语义），
+或者把解析结果在适配阶段一次性放进 `$request->post`。前者更小：`AdminInput::params()` 改成
+`$request->jsonParams()`，命中缓存后只剩一次 `array_merge`。
+
+### 8.4 压缩是同步 CPU，阻塞整个进程（P1）
+
+`SwooleResponseWriter::shouldCompress()`（`vendor/typephp-skeleton-core/http/src/SwooleResponseWriter.php:65`）
+只要响应 ≥1KB 且有 `Accept-Encoding: gzip` 就 `gzencode(level 5)`。这是纯 CPU、不可抢占：
+一个 100KB 的 JSON（news 列表带 `content` 很容易到这个量级）压缩要 1–3ms，
+这 1–3ms 里**同进程的其他协程全部停摆**。
+
+四种收敛方式，按推荐顺序：
+
+1. 生产环境把压缩交给前置 nginx（`gzip on; gzip_types application/json;`），应用层关掉；
+2. 阈值从 1KB 提到 8–16KB——小 JSON 压缩的收益抵不上 CPU；
+3. `gzencode` 换成 `gzdeflate` + 手工拼 gzip 头（省几十微秒，意义不大）；
+4. 什么都不改，但要意识到「大列表页的 P99 有一部分是压缩」。
+
+### 8.5 每条 SQL 两个网络往返（P2）
+
+`DB::select/execute/insert`（`vendor/typephp-skeleton-core/database/src/DB.php:87/102/120`）每条都
+`$pdo->prepare($sql)` 再 `execute()`。`ConnectionFactory` 没开 `ATTR_EMULATE_PREPARES`，
+所以 PDO 走服务端预处理：`COM_STMT_PREPARE`（1 个来回）+ `COM_STMT_EXECUTE`（1 个来回）。
+
+本地容器 RTT 约 30–100µs，跨主机 0.2–1ms。以每请求 2 条 SQL 算，多花 0.1–0.4ms。
+
+改法：在连接池那一层按 `sql` 缓存 `PDOStatement`（statement 绑定连接，连接归还后仍可用）。
+风险是游标状态（必须 `fetchAll` 取完、不残留 `closeCursor` 问题），收益是每条 SQL 省一个来回。
+优先级低于「减少 SQL 条数」——**先把 4 条压到 2 条，再考虑每条省半个来回**。
+
+### 8.6 分页无条件 count（P2）
+
+`Builder::paginate()`（`orm/src/Query/Builder.php:429`）先 `COUNT(*)` 再取页。首页（`page=1`）
+如果返回的行数小于 `pageSize`，`total` 就等于行数，那次 `COUNT(*)` 是白跑的。
+这是大表首页 50% 的查询削减，逻辑上完全等价（offset=0 时成立）。
+
+### 8.7 列表 `SELECT *` 带长字段（P2，受前端契约限制）
+
+`ResourceService::listColumns()`（`app/Service/Cms/ResourceService.php:181`）默认 `['*']`，
+news/product/video 的列表会把 `content`、`pics`、`seo_*` 整行吐回来。一页 10 条可能 100KB+。
+
+**但不能直接裁**：`admin_ui` 的编辑弹窗不请求详情，而是 `setData(row)` 把列表行灌进表单
+（代码注释 :174-176 已经把这个坑写清楚了）。要裁必须同时让前端编辑改走 `getOne`——
+那是前端改动，按「不要动前端」的约定先记在这里。
+
+### 8.8 连接池余量只够再加一个副本（P2）
+
+`database.pool_max = 32`，4 副本 = 128 条常驻上限，而 MySQL `max_connections` 默认 151。
+现在没问题，但**扩到第 5 个副本就会顶到 160**。要么扩副本前把 `pool_max` 降到 24（4×24=96，
+5×24=120），要么先调 MySQL 上限。这是容量约束，不是当前缺陷。
+
+### 8.9 监控页自己是最重的页面（P2）
+
+`MonitorService::overview()`（`app/Service/Cms/MonitorService.php:41`）每 30 秒被前端刷一次，每次跑：
+
+- `SHOW GLOBAL STATUS` + `SHOW VARIABLES`（各几百行，PHP 侧还要 `keyValue()` 逐行搬）；
+- `information_schema` 大小统计 + `SELECT VERSION()`；
+- 11 个子查询的 `businessInfo()` + `content_trend` 的 `news`/`message` 联合聚合；
+- `slowInfo()` 对 `request_log` 三次 `TIMESTAMPDIFF` 聚合（**函数列无法走索引，全表扫**）；
+- 两次 `glob` 目录统计 + `disk_free_space`。
+
+页面本身低频，不至于拖垮服务，但两处值得改：
+
+1. `overview` 结果在进程内缓存 15s（4 副本各缓存，前端 30s 一刷，等于每次刷新只算一遍）；
+2. `request_log` 增加 `duration_ms` 列，在 `ApiLogMiddleware::finish` 写 `return_at` 时一并算好，
+   慢查询从「函数列全表扫」变成 `WHERE duration_ms >= ?` + 索引。顺带把 `slowList` 的
+   `TIMESTAMPDIFF` 也换掉。
+
+### 8.10 已经做得好的，不要再改
+
+避免以后有人「优化」回去：
+
+- 路由：静态路由 O(1) 数组索引，动态路由按首段分桶（`RouteCollector.php:29` 注释里有实测：
+  5000 条线性扫 30ms/次，分桶后 <1µs）；
+- 中间件实例进程内缓存（`MiddlewareResolver.php:32`），每请求只做数组拼装；
+- 控制器签名反射按 `类::方法` 缓存（`ControllerInvoker`）；
+- 静态文件：无扩展名的路径直接短路，不做 `realpath` + `stat`（`StaticFile.php:43`）；
+- 连接池不做 `ping`、不设 `ATTR_PERSISTENT`——池化下这两件事都是负收益；
+- `HttpServer::dispatch` 只在 `compression` 开启时才读 `accept-encoding`。
