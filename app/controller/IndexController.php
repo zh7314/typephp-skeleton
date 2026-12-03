@@ -25,6 +25,8 @@ final class IndexController
             'sapi' => php_sapi_name(),
             'pdo_mysql' => extension_loaded('pdo_mysql'),
             'swoole' => extension_loaded('swoole'),
+            // T2：entrypoint 写的副本状态（4/4 还是 3/4、补位过几次）。单进程直跑时为 null。
+            'workers' => \Support\WorkerStatus::read(),
         ]);
     }
 }

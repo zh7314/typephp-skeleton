@@ -2911,7 +2911,7 @@ public static function controllers(): array
 | # | 任务 | 为什么排最后 | 交付物 | 验收 |
 |---|---|---|---|---|
 | T1 | **TypePHP IDE Helper** | 纯开发体验工具，不影响运行时与门禁；等框架 API 稳定（C 阶段收尾）再做，避免生成物反复过期 | **已完成**：第一阶段 `tools/ide-helper/generate.php`（配置键校验 + `.phpstorm.meta.php`，见 §10.40）；第二阶段 `tools/ide-helper/check-models.php`（模型属性 ↔ 表结构一致性，见 §10.48）。第二阶段实际做的是**一致性校验**而不是 docblock 生成——`app/Model` 的属性本来就是显式声明，缺的是「声明与库对不对得上」这一环 | 可重复执行；IDE 不再对 `Config\Server::PORT`、`Config\Database::DEFAULTS`、`Response::json()` 返回值报未定义；门禁 `model schema @ mysql80/mysql57` 全绿 |
-| T2 | **副本崩溃自愈策略（待决策）** | 用户 2026-12-02 明确先不处理：崩溃应先暴露，过早加 supervisor 会掩盖问题 | 二选一：entrypoint wait 循环重启该副本，或声明交给 compose/K8s restart policy 且只保留「进程退出即容器退出」语义 | 决策记录进本文档；若做重启，需验证崩溃后副本数恢复、`docker stop` 仍能整体排空 |
+| T2 | **已完成（§10.60）** 副本崩溃自愈 | 原实现串行 `wait`，第二个副本崩了看不见、也不补位，属于静默降级（比 supervisor 掩盖更糟） | `docker/entrypoint.sh` 轮询 + 有限重启（窗口 60s / 上限 3）+ 超阈值 drain 后 exit 1；`Support\WorkerStatus` + `/doctor` 暴露 `workers` | kill -9 单副本 3s 内回 4/4、`restarts=1`；连杀 4 次 `FATAL` → exit 1 → compose RestartCount=1 后恢复；`docker stop` 0.9s、4 副本 drained；补位期间 200 请求 0 失败 |
 
 T1 的已知难点（先记下来，做的时候少踩一遍）：
 
@@ -3083,5 +3083,69 @@ T1 的已知难点（先记下来，做的时候少踩一遍）：
   硬编码路径改成环境变量，结果落 `runtime/ui`。**有意不进 11 道门禁**：它要本机 Edge 和 Vue dev server，
   属于改完兼容层后的手动验收，与 `accept-cms.ps1`（纯接口）互补。
 
-仍然挂着、但已决策「不做」的只有 §11 的 T2（副本崩溃自愈）——用户 2026-12-02 定为「先不处理，
-崩溃应先暴露」。加上两条技术债（`md5(md5+salt)` 待迁 bcrypt、`delete` 是硬删除），都是有意保留。
+仍然挂着的只有两条技术债（`md5(md5+salt)` 待迁 bcrypt、`delete` 是硬删除），都是有意保留。
+副本崩溃自愈原本挂在 §11 的 T2，已在 §10.60 落地。
+
+### 10.60 副本崩溃自愈（T2）：把「静默降级」变成「偶发补位 + 连续必死」
+
+**先说旧实现的两个问题**。原 entrypoint 收尾是：
+
+```sh
+for pid in $pids; do wait "$pid" || true; done
+```
+
+1. **`wait` 是串行阻塞的**。`wait 第一个pid` 会一直阻塞到它退出——第二个副本早崩了，
+   entrypoint 也看不见。日志没有、补位没有，属于纯沉默。
+2. **崩掉的副本永不补位**。`SO_REUSEPORT` 让内核把新连接分给活着的副本，于是 `/doctor` 照样 200、
+   容器照样 healthy，只是吞吐掉了 25%。**静默降级**比被 supervisor 掩盖更糟：连暴露都没做到。
+
+这里也解释了为什么自愈必须在 shell 层：二进制里 `Swoole\Process::signal()` 回调不执行（AOT 实测），
+dist 里没有 pcntl；进程管理只能是 entrypoint 的事。
+
+**新策略：偶发崩补位，连续崩退出。**
+
+| 参数 | 默认 | 含义 |
+|---|---|---|
+| `TYPEPHP_WORKER_RESTART_MAX` | 3 | 窗口内允许的重启次数 |
+| `TYPEPHP_WORKER_RESTART_WINDOW` | 60 | 计数窗口（秒） |
+| `TYPEPHP_WORKER_RESTART_BACKOFF_MS` | 500 | 补位前等待（毫秒） |
+| `TYPEPHP_WORKER_POLL_SECONDS` | 1 | 存活轮询间隔 |
+| `TYPEPHP_WORKER_STATUS_FILE` | `runtime/worker-status.json` | 状态文件 |
+
+- 每秒轮询一次，**不再串行 wait**：发现哪个槽位没了，`wait` 立刻回收退出码并打
+  `ERROR: worker #N (pid P) exited rc=137`；
+- 窗口内崩溃 ≤ 3 → 补一个同槽位副本（`worker #N restarted (1/3 in 60s window)`）；
+- 超过 3 → `FATAL` → 排水 → `exit 1`，交给 compose 的 `restart: unless-stopped`。
+  容器进入 Restarting，问题一定看得见，不会带着 3/4 残兵长期跑。
+
+**一个容易踩的坑：僵尸进程**。子进程退出但还没被 `wait` 时，`kill -0` 仍然成功。
+只用 `kill -0` 做存活判定，会把僵尸体当活人，永远发现不了崩溃。所以改读
+`/proc/<pid>/status` 的 `State: Z`；`/proc` 不可读（非 Linux）才退回 `kill -0`，并打 WARN。
+
+**可观测**：entrypoint 原子写 `worker-status.json`（先写 `.tmp` 再 `mv`），`/doctor` 读出来挂在
+`workers` 字段：
+
+```json
+{"workers":4,"alive":4,"restarts":1,"last_exit_slot":1,"last_exit_rc":137,"updated_at":1796269822}
+```
+
+`Support\WorkerStatus::read()` 对缺失/损坏一律返回 `null`（单进程直跑、本机 CLI 就是这个值），
+不会把探活接口打成 500；`SelfCheck` 第 21 条钉住了这三种情况。
+
+**实测（4 副本，8.0.46 本机 compose）**：
+
+| 用例 | 结果 |
+|---|---|
+| `kill -9` 一个副本 | 3s 内 `alive` 回 4、`restarts=1`、`last_exit_rc=137`，日志有 ERROR + restarted |
+| 补位期间连打 200 请求 | 200/200 全是 200，无 5xx（连接落存活副本） |
+| 60s 内连杀 4 次 | `FATAL: 4 crash(es) within 60s` → drain → exit 1 → compose `RestartCount=1` → 恢复 4/4、`restarts` 归零 |
+| `docker stop` | 0.9s，4 个副本各一条 `drained`（排水语义未回归） |
+| 假 worker 单测（`.doubao/t2-test.sh`） | 三用例：补位 / 超阈值 exit 1 / SIGTERM rc=0，全过 |
+
+**已知边界**：
+
+- 补位瞬间是 3/4，容量少一份；新副本重新 bind `SO_REUSEPORT`，已有连接不受影响。
+- 如果崩溃原因是端口占用或二进制损坏，会三连崩后退出，表现为容器反复重启、日志变多——
+  这是期望行为，用窗口 + 500ms backoff 控噪。
+- 上 K8s 时更合适的做法是 `TYPEPHP_SERVER_WORKERS=1` + Deployment 副本数 + livenessProbe，
+  本方案是给「单容器多副本」这个形态兜底的。

@@ -1,0 +1,4 @@
+[entrypoint] auto workers: nproc=4 cap=4 -> 4
+[entrypoint] workers=4 reuse_port=1 flag=./runtime/drain.flag
+[entrypoint] self-heal: restart_max=3 window=60s poll=1s status=runtime/worker-status.json
+[entrypoint] signal received -> drain (flag: ./runtime/drain.flag)

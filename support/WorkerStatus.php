@@ -1,0 +1,57 @@
+<?php
+
+declare(strict_types=1);
+
+namespace Support;
+
+/**
+ * 副本运行状态（T2）：读 entrypoint 写的 `worker-status.json`，供 `/doctor` 暴露。
+ *
+ * 为什么要有这个文件：副本崩溃后由 entrypoint 补位，如果只看 HTTP，200 照常返回，
+ * 「现在是 4/4 还是 3/4」在接口上完全看不出来。状态文件让降级变成可观测的事实，
+ * 而不是要靠翻 docker logs 才发现。
+ *
+ * 文件由 shell 侧（docker/entrypoint.sh）原子写（先写 .tmp 再 mv），这里只读；
+ * 缺失或损坏一律返回 null —— 单进程直跑、本机 CLI、以及绑定了但还没起容器时都会是 null，
+ * 调用方（/doctor）要能接受这个值。
+ */
+final class WorkerStatus
+{
+    public const DEFAULT_PATH = 'runtime/worker-status.json';
+
+    public static function path(): string
+    {
+        $path = getenv('TYPEPHP_WORKER_STATUS_FILE');
+        if ($path === false || $path === '') {
+            return self::DEFAULT_PATH;
+        }
+
+        return $path;
+    }
+
+    /**
+     * @return array{workers: int, alive: int, restarts: int, last_exit_slot: int, last_exit_rc: int, updated_at: int}|null
+     */
+    public static function read(?string $path = null): ?array
+    {
+        $file = $path ?? self::path();
+        // 直接读、不做存在性预判：缺失与读取失败都退化为 null，语义不变，省一次 syscall。
+        $raw = @file_get_contents($file);
+        if ($raw === false || $raw === '') {
+            return null;
+        }
+        $data = json_decode($raw, true);
+        if (!is_array($data)) {
+            return null;
+        }
+
+        return [
+            'workers' => (int) ($data['workers'] ?? 0),
+            'alive' => (int) ($data['alive'] ?? 0),
+            'restarts' => (int) ($data['restarts'] ?? 0),
+            'last_exit_slot' => (int) ($data['last_exit_slot'] ?? 0),
+            'last_exit_rc' => (int) ($data['last_exit_rc'] ?? 0),
+            'updated_at' => (int) ($data['updated_at'] ?? 0),
+        ];
+    }
+}

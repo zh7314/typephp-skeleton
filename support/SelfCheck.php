@@ -318,6 +318,35 @@ final class SelfCheck
             'frames=' . count($frames) . ' pending=' . $decoder->pending()
         );
 
+        // 21. 副本状态文件（T2）：entrypoint 写、/doctor 读。缺失与损坏都必须退化成 null，
+        // 不能让「没起容器」或「写到一半的 json」把探活接口打成 500。
+        $statusDir = sys_get_temp_dir() . DIRECTORY_SEPARATOR . 'typephp-selfcheck-workers-' . bin2hex(random_bytes(4));
+        @mkdir($statusDir, 0777, true);
+        $statusFile = $statusDir . DIRECTORY_SEPARATOR . 'worker-status.json';
+        $missingStatus = \Support\WorkerStatus::read($statusFile);
+        @file_put_contents(
+            $statusFile,
+            '{"workers":4,"alive":3,"restarts":1,"last_exit_slot":2,"last_exit_rc":137,"updated_at":1700000000}'
+        );
+        $parsedStatus = \Support\WorkerStatus::read($statusFile);
+        @file_put_contents($statusFile, '{broken');
+        $brokenStatus = \Support\WorkerStatus::read($statusFile);
+        @unlink($statusFile);
+        @rmdir($statusDir);
+        $check(
+            'worker status file (missing/broken -> null, fields parsed)',
+            $missingStatus === null
+                && $brokenStatus === null
+                && is_array($parsedStatus)
+                && $parsedStatus['workers'] === 4
+                && $parsedStatus['alive'] === 3
+                && $parsedStatus['restarts'] === 1
+                && $parsedStatus['last_exit_rc'] === 137,
+            'missing=' . var_export($missingStatus, true)
+                . ' broken=' . var_export($brokenStatus, true)
+                . ' alive=' . ($parsedStatus['alive'] ?? 'n/a')
+        );
+
         return $cases;
     }
 
