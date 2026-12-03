@@ -41,6 +41,9 @@
 
 ## 3. 配置一：`/etc/nginx/nginx.conf`（http 级）
 
+仓库内已随附同内容文件 `docker/nginx/nginx.conf`，compose 里直接挂载即可（见 §8.3）；
+改这里要同步改文件，反之亦然。
+
 ```nginx
 user  nginx;
 worker_processes  auto;
@@ -87,6 +90,8 @@ nginx 到客户端这段（带宽/客户端慢），反之才是应用慢。
 ---
 
 ## 4. 配置二：`/etc/nginx/conf.d/typephp.conf`（upstream + server）
+
+仓库内已随附同内容文件 `docker/nginx/typephp.conf`。
 
 ```nginx
 upstream typephp {
