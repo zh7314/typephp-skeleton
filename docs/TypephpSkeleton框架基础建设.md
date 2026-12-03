@@ -2536,8 +2536,9 @@ config 4、log 10/48、apiLog 10/16——**25/25 全部 0 失败请求、0 conso
 
 `src/views/website/productCate/add.vue` 第 136 行调 `$API.website.newsCate.add`，第 127 行也拿
 `newsCate.getTree`；`save.vue` 同样调 `newsCate.save`。也就是说「产品分类」页新增/编辑，
-数据全进了 `news_cate` 表。后端 `productCate` 的 add/save 是好的（接口层面 `accept-cms` 已覆盖），
-这一条要报给前端上游，不是兼容层能修的。
+数据全进了 `news_cate` 表。后端 `productCate` 的 add/save 是好的（接口层面 `accept-cms` 已覆盖）。
+
+已于 Z9.2 在联调副本改掉并实测（§10.59）；上游仓库不提交，见 §12.7 收口说明。
 
 **巡检脚本自己的坑，值得记一笔**：第一版脚本用「下拉列表第一个选项」填 `platform`，
 而上一轮脚本刚插进去的脏数据（`value='test-383031'`，11 字符）正好排在第一，
@@ -2882,7 +2883,8 @@ public static function controllers(): array
 而 `seo` 表根本没有这两列。改成 `title` / `keyword`，正好对上后端的 `search` 白名单。
 接口实测：全量 18 条，`title~Choseal` 9 条、`keyword~Choseal` 8 条，过滤生效。
 
-三处都不是后端能修的；改动落在 `admin_ui`（联调副本），**上游要不要收需要用户决定**。
+三处都不是后端能修的；改动落在 `admin_ui`（联调副本）。**上游仓库不提交**——2026-12-03 定下的：
+那份副本只作联调基准，改动不再向上游推，`git diff` 另存 `.doubao/ui-fixes/admin-ui-z92.patch` 备查。
 另外写了一个 `write-diff` 扫描（所有 `add/save/delete` 调用的资源 vs 页面主资源），
 全量 67 处写操作，除 video 那条只有 `userCenter` 改自己资料一处误报（合理的跨资源写）。
 
@@ -3053,8 +3055,9 @@ T1 的已知难点（先记下来，做的时候少踩一遍）：
 | Z8.5 | **已完成（§10.56）** 前台请求日志 `request_log`（`monitor/slowList` 的数据源） | `app/middleware/ApiLogMiddleware.php`、`config/Middleware.php` | `/open/test` + `/message/feedback` 写入两行且 `return_at` 有值；门禁 567 tests 双绿 |
 | Z9 | **已完成（§10.57）** 接口级权限：`is_admin=10` 超管 / 登录态白名单 / 组→权限 id→path（直接命中或模块前缀映射） | `app/Service/Cms/PermissionService.php`、`AdminDispatchController` 接入、`MenuService` 复用解析、`accept-cms.ps1` 新增 4 项 | 验收 58/58：临时低权账号（组 4）download/message 200、news/admin/monitor 全 400；UI 直接访问 `#/system/admin/index` 被守卫拦 |
 | Z9.1 | **已完成（§10.58）** 日志页时间范围：前端发 `start_time`/`end_time`、原版读 `time[]`，「最近 7 天」点了没反应；按资源声明 `time_range` | `support/AdminResource.php`（adminLog/requestLog）、`ResourceService::filtered()` | 331→331→0→最近 1 小时 1；`news` 的 `start_time` 不受影响（单测钉住） |
+| Z9.2 | **已完成（§10.59）** 三个前端错配 + 日志水位清理 + CDP 脚本入库 | `LogPruner.php`、`02_cms.sql`（`idx_create_at`）、`scripts/ui/*` | 25 页巡检 0 网络失败 0 console 错误；门禁 583 tests 双库；accept-cms 58/58 |
 
-### 12.7 风险与待确认（做之前先定）
+### 12.7 风险与已定结论
 
 1. **密码算法**：`md5(md5(pwd + salt))` 是既成事实，兼容期只能照抄；单独排一条技术债，后续加 bcrypt 并双写迁移。
 2. **硬删除**：`delete` 真删行，`GlobalCode::DELETE=99` 的软删约定在 webman 版没落地；照现状复刻，但要在文档里标明，避免以后误以为有回收站。
@@ -3068,11 +3071,17 @@ T1 的已知难点（先记下来，做的时候少踩一遍）：
 7. **权限判定以 `is_admin=10` 为准**（§10.57）：库里只有 `admin` 是 10，其余种子账号是 99 且分属权限递减的组。
    不要被「99 像超管」的直觉骗到，也不要把 `is_admin` 当成 `status` 用（后者 10 才是启用）。
 
-**已知未做（有意留白，不是漏掉）**：
+**遗留收口（Z9.2 全部关闭）**：
 
-- **多图上传已补测**（§10.54）：选两个文件 → 两次上传 → `pics` 逗号拼接 → 落库 → 编辑回显两张 → 删除。
-- **`productCate` 页新增/编辑写的是 `news_cate` 表**：`admin_ui` 自身调
-  `$API.website.newsCate.add/save/getTree`，属于前端 bug，兼容层无法修，已记录待报上游。
-- **`request_log` / `admin_log` 没有自动清理**：两张表只会增。原版也没有，需要时用后台的删除按钮或定时任务。
-- **`.doubao/ui/*.mjs` 那套 CDP 巡检脚本没进仓库**：依赖本机 Edge + dev server，属于手动验收工具，
-  换机器即失效；要固化应先抽掉硬编码路径并加启动前置检查。
+- **多图上传**：已补测（§10.54）：选两个文件 → 两次上传 → `pics` 逗号拼接 → 落库 → 编辑回显两张 → 删除。
+- **`video` 删除删错表 / `productCate` 写 `news_cate` / `seo` 搜索栏**：三处都是 `admin_ui` 自身的 bug，
+  已在联调副本改完并逐条实测（§10.59）。**上游仓库不提交**（2026-12-03 定：那份改动不再动），
+  补丁另存 `.doubao/ui-fixes/`，将来要报上游可直接套。
+- **`request_log` / `admin_log` 自动清理**：已做（§10.59 `LogPruner`），写日志时 1/200 概率检查，
+  超 20000 行才按 `create_at` 删最老 500 行、保留 90 天；低于水位不动，避免清空演示数据。
+- **CDP 巡检脚本入库**：`scripts/ui/`（`login.mjs` / `pages.mjs` / `eval.mjs` / `start-edge.ps1` / `README.md`），
+  硬编码路径改成环境变量，结果落 `runtime/ui`。**有意不进 11 道门禁**：它要本机 Edge 和 Vue dev server，
+  属于改完兼容层后的手动验收，与 `accept-cms.ps1`（纯接口）互补。
+
+仍然挂着、但已决策「不做」的只有 §11 的 T2（副本崩溃自愈）——用户 2026-12-02 定为「先不处理，
+崩溃应先暴露」。加上两条技术债（`md5(md5+salt)` 待迁 bcrypt、`delete` 是硬删除），都是有意保留。
