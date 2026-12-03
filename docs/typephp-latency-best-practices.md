@@ -510,3 +510,64 @@ serve: listening on 0.0.0.0:8080 ...
   `EVAL` 键前缀生效、脚本错误能冒泡到 PHP、`WRONGTYPE` 不被静默覆盖成字符串；
 - `AOT compile`：`Successfully compiled 166 files`（Lua 脚本作为 nowdoc 常量，编译无碍）；
 - 门禁见 `.doubao/gate-round3.log`。
+
+---
+
+## 12. 第四轮：零反射 DI 容器（A7），先量后做
+
+### 12.1 先立靶子：容器到底值多少钱
+
+改之前先用微基准把「一次控制器调用」的成本量出来（`.doubao/bench-invoke.php`，20 万次）：
+
+| 项 | 改前 | 改后 |
+| --- | --- | --- |
+| `ControllerInvoker::invoke()` 平均 | 0.867 µs | 0.876 µs |
+| 端到端 p50（单副本 c=4，8000 请求） | 279 / 279 / 281 µs | 277 / 280 / 279 µs |
+| 端到端吞吐（同条件） | 13799 / 12522 / 13378 rps | 13878 / 13136 / 13481 rps |
+
+**结论：多一层容器解析的代价是 +9 ns/请求（约 +1% 的 invoke 成本，占一次请求的 0.003%），端到端测不出来。**
+
+### 12.2 对照是怎么做的（避免自欺）
+
+端到端差异只有纳秒级，单跑几次随机性远大于效应量，所以做了双镜像 A/B：
+
+1. 同一容器规格（`TYPEPHP_SERVER_WORKERS=1`，关掉多副本分摊，减少调度噪声），`c=4`；
+2. 用 `git worktree` 在 `HEAD`（改前）另建一棵树，`docker build` 出 `app:0.1.0-baseline`；主工作树构建 `app:0.1.0-di`；
+3. 两个容器同时挂在 `typephp-skeleton_default`，`a`→`b` 交替各打 3 轮 8000 请求；
+4. 只比 p50 与 rps 的中位数：`279 µs` vs `279 µs`，`13378` vs `13481` rps——差异落在同一台 Windows + Docker Desktop 的噪声带（±10%）里。
+
+顺带记录一个坑：`c=50` 的压法在这台机器上波动极大（44k–52k rps），第三轮甚至掉到 32k，**不适合做 1% 量级的对比**；压小并发（`c=4`）反而稳定。
+
+### 12.3 容器长什么样
+
+`kernel/src/Container.php`，只有闭包工厂表 + 实例表，没有反射：
+
+```php
+$container->bind(FooService::class, static fn (Container $c): FooService => new FooService($c->get(BarRepo::class)));
+$container->get(FooService::class);   // 命中实例表 = 一次数组查找
+```
+
+- 未注册的类走无参构造兜底（控制器这类零依赖类不用逐个登记）；
+- 构造器有必填参数时抛 `requires constructor arguments; bind it explicitly`，不让调用方去猜 `ArgumentCountError`；
+- 实例上限 512，超了整体清空（与控制器缓存同一策略，防动态类名吃内存）；
+- `Container::class` 自注册，需要容器的服务可以直接按类型取到同一个实例。
+
+`ControllerInvoker` 原来的 `$controllers` 缓存换成容器：行为不变（控制器仍是进程级单例），但缓存策略、上限、错误信息收敛到一处。
+
+### 12.4 三条硬约束（写进类的注释）
+
+1. **容器里只放无状态服务与池，不放连接**：`PDO` / `RedisConnection` 是单条物理连接，被单例长期持有会跨协程串线，还会和连接池的探活/收缩打架；
+2. **请求级数据不进容器**，走形参 `Request`；容器是进程级表，塞请求态就是泄漏；
+3. **控制器必须无状态**（原契约不变）。
+
+### 12.5 为什么不是 Laravel 式自动装配
+
+- AOT 下反射/注解不可靠：编译期看不到的类名，运行期也别指望；
+- 实测 `new` 0.033 µs、闭包工厂 0.046 µs、单例命中 0.006 µs——自动装配省不下什么，只会把「依赖从哪来」藏进运行时；
+- Go 生态的答案也是这个方向：Wire（编译期生成）、`svc.ServiceContext`（手写字段）、GoFrame 的 `g.DB()`（单例门面），运行时反射容器只有 Uber fx/dig 与 Goravel 这类刻意模仿 Laravel 的框架。
+
+### 12.6 验证
+
+- 门禁 11 道全过：`513 tests / 2502 assertions`（双库）、`AOT compile: 167 files`（+Container）、冒烟 `aot ok, 3 endpoints 200, restarts 0`；
+- 新增 `kernel/tests/ContainerTest.php`（9 例）：单例语义、工厂依赖链、无参兜底、必填参数报错可读、工厂必须返回对象、`instance()` 优先、`forget`/`reset` 语义、`has`/`ids`；
+- 性能对照见 12.1/12.2。

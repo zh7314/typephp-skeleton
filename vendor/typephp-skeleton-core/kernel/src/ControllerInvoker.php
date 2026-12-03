@@ -19,20 +19,28 @@ use TypePhpSkeleton\Contracts\Response;
  * ⚠️ 用 `ReflectionMethod` 读签名，并且**只在首次调用时读**（按 `类::方法` 缓存），
  *    AOT 下反射元数据来自编译期注册的 persistent class，不要每次请求都反射。
  *
- * 控制器实例同样进程内复用：路由是固定的，类不变、构造器无参，每请求 `new` 只是白付一次
+ * 控制器实例由 `Container` 持有（进程级单例）：路由是固定的，类不变，每请求 `new` 只是白付一次
  * 分配 + 属性初始化。**代价是一条契约：控制器必须无状态**——不要在控制器属性里放请求级数据
- * （当前请求放在形参 `Request` 里，本来就该这么写）。有状态需求的（缓存、计数器）放 Service。
+ * （当前请求放在形参 `Request` 里，本来就该这么写）。有状态需求的（缓存、计数器）放 Service，
+ * 由容器显式 `bind()` 后注入。
  */
 final class ControllerInvoker
 {
     /** @var array<string, array<int, array<string, mixed>>> */
     private array $signatures = [];
 
-    /** @var array<string, object> 控制器类名 => 实例 */
-    private array $controllers = [];
+    private readonly Container $container;
 
-    /** 实例缓存上限（正常项目几十个控制器；超了整体清空，防动态类名把内存吃穿） */
-    private const CONTROLLER_CACHE_MAX = 256;
+    public function __construct(?Container $container = null)
+    {
+        $this->container = $container ?? new Container();
+    }
+
+    /** 暴露容器，便于装配阶段登记服务（`App::create()` 与测试用） */
+    public function container(): Container
+    {
+        return $this->container;
+    }
 
     /**
      * @param array<int, mixed> $handler `[类名, 方法名]`
@@ -92,22 +100,15 @@ final class ControllerInvoker
     }
 
     /**
-     * 取（或建）控制器实例。
+     * 取（或建）控制器实例：交给容器，命中实例表就是一次数组查找。
      *
-     * 注意：只有当**构造器无参**时才安全——`new $class()` 不带参数，构造器有必填参数的控制器
-     * 本来就走不通（A7 容器之后由容器负责），这里不改变这个前提。
+     * 未显式 `bind()` 的控制器走容器的无参构造兜底；构造器有必填参数的控制器
+     * 必须在装配阶段注册（`$container->bind(Foo::class, fn () => new Foo($bar))`），
+     * 否则容器会抛「requires constructor arguments」。
      */
     private function controller(string $class): object
     {
-        $cached = $this->controllers[$class] ?? null;
-        if ($cached !== null) {
-            return $cached;
-        }
-        $instance = new $class();
-        if (count($this->controllers) >= self::CONTROLLER_CACHE_MAX) {
-            $this->controllers = [];
-        }
-        return $this->controllers[$class] = $instance;
+        return $this->container->get($class);
     }
 
     /**

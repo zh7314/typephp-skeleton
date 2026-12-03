@@ -66,10 +66,12 @@ final class App
         $publicPath = (string) \TypePhpSkeleton\Config\Repository::get('server.public_path', 'public');
         $debug = (bool) \TypePhpSkeleton\Config\Repository::get('app.debug', false);
 
+        $container = self::container();
+
         return new self(
             router: Router::make(),
             resolver: new MiddlewareResolver(),
-            invoker: new ControllerInvoker(),
+            invoker: new ControllerInvoker($container),
             static: new StaticFile($publicPath),
             exceptions: new ExceptionHandler($debug),
             globalMiddleware: \Config\Middleware::global(),
@@ -77,6 +79,26 @@ final class App
             methodMiddleware: \Config\Middleware::methods(),
             preRoutingMiddleware: \Config\Middleware::preRouting(),
         );
+    }
+
+    /**
+     * 进程级容器（A7）：零反射，只登记服务，不放连接。
+     *
+     * 现在是空表 + 无参构造兜底——控制器的构造器基本无依赖，够用。
+     * 业务项目在启动时往这里 `bind()` 自己的 Service 即可（工厂闭包，形参是容器）。
+     */
+    private static function container(): Container
+    {
+        $container = new Container();
+        $container->instance(Container::class, $container);
+
+        return $container;
+    }
+
+    /** 容器（`/doctor`、测试、业务装配用） */
+    public function services(): Container
+    {
+        return $this->invoker->container();
     }
 
     public function handle(Request $request): Response

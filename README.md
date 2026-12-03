@@ -86,7 +86,9 @@ pwsh -NoProfile -File scripts\accept.ps1         # 容器编排 → 三接口 �
 - 包依赖方向由 `scripts/check-deps.ps1` 守：`declared ⊆ allowed`、`src 使用 ⊆ 声明`。
 - AOT 下不要用 `Swoole\Coroutine::defer()` 与 `Swoole\Timer::tick()`：worker 会以 rc=255
   静默退出（已实测），定时任务统一走 `TypePhpSkeleton\Server\Timer\TimerService`。
-- 控制器必须**无状态**：实例进程内复用（`ControllerInvoker`），请求级数据放形参 `$request`。
+- 控制器必须**无状态**：实例由容器进程内复用（`ControllerInvoker` → `Container`），请求级数据放形参 `$request`。
+- 需要依赖的服务在装配阶段显式注册：`$container->bind(Foo::class, static fn (Container $c) => new Foo($c->get(Bar::class)))`；
+  容器零反射（无参构造兜底），**只放无状态服务与连接池，不要放 PDO / Redis 连接实例**。
 - 读原始请求体用 `$request->body()`（惰性，不读就不拷贝）；`$request->rawBody` 属性已移除。
 
 ## 运维相关开关
