@@ -239,4 +239,48 @@ final class ResourceServiceTest extends TestCase
             ResourceService::remove('file', ['id' => (string) $id]);
         }
     }
+
+    /**
+     * 日志页的日期范围：前端把 `range` 拆成 start_time/end_time，
+     * 原版读的是 `time[]`，两边对不上 → 「最近 7 天」点下去没反应。
+     */
+    public function testLogTimeRangeFiltersByCreateAt(): void
+    {
+        $all = ResourceService::getList('adminLog', ['page' => '1', 'pageSize' => '0']);
+        self::assertGreaterThan(0, (int) $all['count'], 'admin_log 应有种子数据');
+
+        // 覆盖全部历史的窗口：条数不变
+        $wide = ResourceService::getList('adminLog', [
+            'page' => '1',
+            'pageSize' => '0',
+            'start_time' => '2000-01-01 00:00:00',
+            'end_time' => '2099-12-31 23:59:59',
+        ]);
+        self::assertSame((int) $all['count'], (int) $wide['count'], '宽窗口不应过滤掉任何行');
+
+        // 2000 年那一天的窗口：一条都没有
+        $empty = ResourceService::getList('adminLog', [
+            'page' => '1',
+            'pageSize' => '0',
+            'start_time' => '2000-01-01 00:00:00',
+            'end_time' => '2000-01-02 00:00:00',
+        ]);
+        self::assertSame(0, (int) $empty['count'], '窄窗口应过滤到 0 行');
+    }
+
+    /**
+     * `time_range` 只对声明过的资源生效：news 的 `start_time` 是「发布时间」，
+     * 不能被当成 create_at 的范围，否则编辑列表会被莫名过滤。
+     */
+    public function testBusinessStartTimeIsNotTreatedAsRange(): void
+    {
+        $all = ResourceService::getList('news', ['page' => '1', 'pageSize' => '0']);
+        $withFakeRange = ResourceService::getList('news', [
+            'page' => '1',
+            'pageSize' => '0',
+            'start_time' => '2000-01-01 00:00:00',
+            'end_time' => '2000-01-02 00:00:00',
+        ]);
+        self::assertSame((int) $all['count'], (int) $withFakeRange['count'], 'news 不应把 start_time 当范围');
+    }
 }

@@ -44,6 +44,9 @@ final class AdminResource
                 'columns' => ['method', 'url', 'route_name', 'path', 'request_ip', 'data', 'admin_id', 'admin_name', 'route_desc'],
                 'filters' => ['admin_id', 'method', 'request_ip', 'route_name'],
                 'search' => ['url', 'path', 'admin_name', 'route_desc'],
+                // 前端日期范围控件把 `range` 拆成 start_time/end_time 再发，原版读的是 `time[]`，
+                // 两边对不上，时间筛选在原版就是死的。这里按列声明，避免和业务的 start_time 混淆。
+                'time_range' => 'create_at',
             ],
             'adminPermission' => [
                 'table' => 'typephp_cms.admin_permission',
@@ -160,6 +163,8 @@ final class AdminResource
                 'columns' => ['method', 'ip', 'url', 'params', 'header', 'data'],
                 'filters' => ['method', 'ip'],
                 'search' => ['url', 'ip'],
+                // 同 adminLog：前端发 start_time/end_time
+                'time_range' => 'create_at',
             ],
             'seo' => [
                 'table' => 'typephp_cms.seo',

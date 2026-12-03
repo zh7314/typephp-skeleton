@@ -2830,6 +2830,32 @@ public static function controllers(): array
 所以后台改完某个组的权限**立刻生效**，不需要重启或等缓存过期。代价是每个后台请求多 1~2 次
 覆盖索引查询，实测对 `news/getList` 的耗时没有可感知影响（日志页 100 次平均仍在 11~12 ms 量级）。
 
+### 10.58 日志页的时间范围是死的（Z9 收尾）
+
+把「搜索键对不上」这类问题系统扫了一遍（`.doubao/filter-diff.mjs`）：抽出 24 个页面里
+所有 `v-model="search.xxx"`，逐个对照后端 `filters` / `search` 白名单。23 个页面对得上，
+两处例外：
+
+- **`adminLog` / `requestLog` 的日期范围**：前端把日期控件拆成 `start_time` / `end_time`
+  两个字符串发（`apiLog/index.vue` 的 `upsearch()`），而**原版读的是 `time[]`**
+  （`AdminLogController` 里 `$request->input('time', 'array')`），前端从来不发这个参数。
+  于是「最近 1 小时 / 今天 / 最近 7 天」三个快捷项点下去毫无反应，而且是静默的 ——
+  列表照样返回全部，用户只会以为「今天没操作」。
+- **`seo` 页的搜索框**是「登录名 / 真实姓名」，传 `name` / `real_name`：整页是从管理员页
+  复制粘贴来的（`name: 'admin'` 都还留着），属于前端 bug，原版同样无效，不改。
+
+修法：注册表加 `'time_range' => 'create_at'`，只给 `adminLog` / `requestLog` 声明；
+`filtered()` 读到就按 `create_at >= start_time AND create_at <= end_time` 过滤。
+
+**为什么不给所有资源加**：`news` / `product` / `banner` 自己也有 `start_time` / `end_time`
+（发布时间/活动时间），语义完全不同。一律当范围过滤会把列表筛空，而且很难查出原因。
+`testBusinessStartTimeIsNotTreatedAsRange` 就是钉这条的。
+
+**也没补原版的 `time[]`**：前端不发，加了是死代码。真要支持，等有调用方再说。
+
+验证：`adminLog` 全量 331 → 宽窗口 331 → 2000 年窗口 0 → 最近 1 小时 1（刚登录那条）；
+`requestLog` 56 / 56 / 0。单测两项，门禁 579 tests 双库全绿。
+
 ---
 
 ## 11 后续任务
@@ -2980,6 +3006,7 @@ T1 的已知难点（先记下来，做的时候少踩一遍）：
 | Z8.4 | **已完成（§10.55）** 后台操作日志 `admin_log`（对齐 AdminLog 中间件） | `app/Service/Cms/AdminLogService.php`、`AdminDispatchController`/`AdminAuthController` 接入 | `/system/log/index` 显示 101 条、登录行 password 打码、日志页自身不自激；100 次请求平均 11.5 ms |
 | Z8.5 | **已完成（§10.56）** 前台请求日志 `request_log`（`monitor/slowList` 的数据源） | `app/middleware/ApiLogMiddleware.php`、`config/Middleware.php` | `/open/test` + `/message/feedback` 写入两行且 `return_at` 有值；门禁 567 tests 双绿 |
 | Z9 | **已完成（§10.57）** 接口级权限：`is_admin=10` 超管 / 登录态白名单 / 组→权限 id→path（直接命中或模块前缀映射） | `app/Service/Cms/PermissionService.php`、`AdminDispatchController` 接入、`MenuService` 复用解析、`accept-cms.ps1` 新增 4 项 | 验收 58/58：临时低权账号（组 4）download/message 200、news/admin/monitor 全 400；UI 直接访问 `#/system/admin/index` 被守卫拦 |
+| Z9.1 | **已完成（§10.58）** 日志页时间范围：前端发 `start_time`/`end_time`、原版读 `time[]`，「最近 7 天」点了没反应；按资源声明 `time_range` | `support/AdminResource.php`（adminLog/requestLog）、`ResourceService::filtered()` | 331→331→0→最近 1 小时 1；`news` 的 `start_time` 不受影响（单测钉住） |
 
 ### 12.7 风险与待确认（做之前先定）
 

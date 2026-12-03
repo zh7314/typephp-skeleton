@@ -276,6 +276,21 @@ final class ResourceService
             $query = $query->whereAnyLike($search, $keyword);
         }
 
+        // 时间范围：前端日志页把日期控件拆成 start_time / end_time 两个字符串发出来，
+        // 原版读的是 `time[]`（前端从不发），所以「最近 7 天」在原版点下去没反应。
+        // 只在 meta 里声明了 time_range 的资源上生效，避免撞上业务自己的 start_time（发布时间）。
+        $rangeColumn = (string) ($meta['time_range'] ?? '');
+        if ($rangeColumn !== '') {
+            $from = trim((string) ($params['start_time'] ?? ''));
+            $to = trim((string) ($params['end_time'] ?? ''));
+            if ($from !== '') {
+                $query = $query->where($rangeColumn, '>=', $from);
+            }
+            if ($to !== '') {
+                $query = $query->where($rangeColumn, '<=', $to);
+            }
+        }
+
         return $query;
     }
 
