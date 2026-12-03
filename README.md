@@ -99,8 +99,11 @@ pwsh -NoProfile -File scripts\accept.ps1         # 容器编排 → 三接口 �
 | `TYPEPHP_SKELETON_DATABASE_POOL_PROBE_SECONDS` | 30 | 空闲超过这么久才在借出前 `SELECT 1` 探活 |
 | `TYPEPHP_SKELETON_DATABASE_POOL_MAX_IDLE_SECONDS` | 120 | 空闲超过这么久就关掉，收缩到 `POOL_MIN` |
 | `TYPEPHP_SKELETON_REDIS_POOL_PROBE_SECONDS` / `..._POOL_MAX_IDLE_SECONDS` | 30 / 120 | Redis 池同上（探活用 `PING`） |
+| `TYPEPHP_SKELETON_SERVER_HTTP_COMPRESSION` | 1 | 应用层 gzip（阈值 8KB）。前面有 nginx 时设 `0`，压缩只留一层 |
+| `TYPEPHP_SKELETON_SERVER_MAX_IDLE_TIME` | 60 | 空闲连接保持秒数；前面有 nginx 时它的上游 `keepalive_timeout` 要更小 |
 
 `/doctor` 的 `workers` 字段同时给出 `restarts`（崩溃补位）与 `recycles`（max_request 主动回收）。
 
 历史与细节见 `docs/框架说明-完整版.md`（拆分前版本，接口表以本文件为准）；
-两轮性能优化的判定与实施记录见 `docs/typephp-latency-best-practices.md`。
+两轮性能优化的判定与实施记录见 `docs/typephp-latency-best-practices.md`；
+应用前面挂 nginx 时的配置、验证与坑见 `docs/nginx反向代理部署.md`（含 `nginx -t` 通过的两段可抄配置）。
