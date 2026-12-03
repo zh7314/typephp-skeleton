@@ -63,7 +63,8 @@ CREATE TABLE `admin_log` (
   `admin_id` bigint NOT NULL DEFAULT '0' COMMENT '管理员ID',
   `admin_name` varchar(20) CHARACTER SET utf8mb4 COLLATE utf8mb4_general_ci DEFAULT NULL COMMENT '管理员名称',
   `route_desc` varchar(100) CHARACTER SET utf8mb4 COLLATE utf8mb4_general_ci DEFAULT NULL COMMENT '路由描述',
-  PRIMARY KEY (`id`) USING BTREE
+  PRIMARY KEY (`id`) USING BTREE,
+  KEY `idx_create_at` (`create_at`) USING BTREE
 ) ENGINE=InnoDB AUTO_INCREMENT=5376 DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_general_ci COMMENT='管理员日志表';;
 
 DROP TABLE IF EXISTS `admin_permission`;
@@ -356,7 +357,8 @@ CREATE TABLE `request_log` (
   `header` text CHARACTER SET utf8mb4 COLLATE utf8mb4_general_ci COMMENT '请求header',
   `data` mediumtext CHARACTER SET utf8mb4 COLLATE utf8mb4_general_ci COMMENT '返回的数据 不包含data',
   `return_at` datetime DEFAULT NULL COMMENT '返回结果的时间',
-  PRIMARY KEY (`id`) USING BTREE
+  PRIMARY KEY (`id`) USING BTREE,
+  KEY `idx_create_at` (`create_at`) USING BTREE
 ) ENGINE=InnoDB AUTO_INCREMENT=17 DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_general_ci COMMENT='请求日志表';;
 
 DROP TABLE IF EXISTS `seo`;

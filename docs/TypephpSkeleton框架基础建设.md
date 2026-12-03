@@ -2820,11 +2820,13 @@ public static function controllers(): array
 - 25 页全量巡检重跑（权限改动之后）：24 页 `rows > 0`、0 网络失败 0 console 错误，
   `config` 页这次也采到了（`rows=4 / 共 4 条`）。
 
-**一个意外发现：前端的按钮级权限本来就没生效**。`v-auth` 指令、`hasPermission()` 全读
-`tool.data.get("PERMISSIONS")`（localStorage），但整个 `src/` 里**没有任何一处写入这个键**，
-所以它一直是空数组，`v-auth` 的按钮永远不会被移除。也就是说：前端只靠「菜单不显示」这一层，
-而菜单是渲染出来的、接口是裸的 —— **后端这道权限是唯一防线，不是锦上添花**。
-（这是原版前端的事实，不改；改前端会让「原版能跑」这件前提失效。）
+**一次自我纠错（值得记）**：这里一度写着「`PERMISSIONS` 没有任何一处写入，前端的按钮级权限
+从来没生效」。这是错的 —— 登录页 `src/views/login/components/passwordForm.vue` 在拿到 `getMenu`
+之后就写了 `MENU` / `PERMISSIONS` / `DASHBOARDGRID` 三个键，`v-auth` 一直是有效的。
+错因很蠢：扫描时用了 PowerShell 的 `-Path src\**\*.vue`，它**不跨目录递归**，漏掉了
+`src/views/login/components/`。后来用 CDP 读 `localStorage.PERMISSIONS`，拿到 33 条完整 path，
+当场证伪。教训：这个仓库里做「全量扫描」要用 `Get-ChildItem -Recurse` 或 Node 的
+`fs.readdirSync` 自己递归，别指望 PowerShell 的通配符替你做递归。
 
 **一个附带好处**：`permissionIds()` 每次请求直接查库（两条小结果集），没有进程内缓存，
 所以后台改完某个组的权限**立刻生效**，不需要重启或等缓存过期。代价是每个后台请求多 1~2 次
@@ -2855,6 +2857,50 @@ public static function controllers(): array
 
 验证：`adminLog` 全量 331 → 宽窗口 331 → 2000 年窗口 0 → 最近 1 小时 1（刚登录那条）；
 `requestLog` 56 / 56 / 0。单测两项，门禁 579 tests 双库全绿。
+
+### 10.59 前端三个复制粘贴 bug + 日志水位清理（Z9.2）
+
+这一节收的是那三条**只能在前端改**的，外加日志表的自动清理。
+
+**1. 视频删除删的是新闻（数据破坏级）**
+
+`video/index.vue` 的 `del()` 调的是 `$API.website.news.delete`。点视频删除 → 删掉同 id 的**新闻**，
+视频还在、提示「删除成功」、列表刷新后那条视频没走 —— 用户会反复点，连删多条新闻。
+这是本轮唯一会造成数据丢失的问题。
+
+修复后走真实前端验证：造 `news 252 / video 11` 两条测试数据 → UI 打开视频页 → 点该行「删除」
+→ 确认气泡 → 复查 `news/getOne` 仍 200、`video/getOne` 回 400（记录不存在），跑完清理测试行。
+
+**2. `productCate` 页写的是 `news_cate` 表**
+
+三个文件 6 处调用全是 `$API.website.newsCate.*`（`getTree` / `add` / `delete` / `getTree` / `save`）。
+新增产品分类会静默种到新闻分类里：新闻分类页多一条，产品分类页什么都没有。全部改成 `productCate`。
+
+**3. `seo` 页搜索框是复制管理员页的**
+
+输入框绑 `search.name` / `search.real_name`（placeholder 还写着「登录名 / 真实姓名」），
+而 `seo` 表根本没有这两列。改成 `title` / `keyword`，正好对上后端的 `search` 白名单。
+接口实测：全量 18 条，`title~Choseal` 9 条、`keyword~Choseal` 8 条，过滤生效。
+
+三处都不是后端能修的；改动落在 `admin_ui`（联调副本），**上游要不要收需要用户决定**。
+另外写了一个 `write-diff` 扫描（所有 `add/save/delete` 调用的资源 vs 页面主资源），
+全量 67 处写操作，除 video 那条只有 `userCenter` 改自己资料一处误报（合理的跨资源写）。
+
+**4. 日志水位清理**
+
+`admin_log` / `request_log` 只增不减，原版没有清理，到百万行只是时间问题。
+
+不用定时器：`Swoole\Timer::tick` 在 AOT 下不可用（早先结论），常驻任务也多一份生命周期要管。
+改成「写日志时按 1/200 概率顺手看一眼」：先 `count`，超过 20000 行才按 `create_at` 删最老的、
+单次最多 500 行。代价摊平到几乎为零，也不会有一次大 DELETE 卡住请求。
+
+两张表补了 `idx_create_at`（种子 DDL 和现有两个库都已加），否则按时间删是全表扫。
+
+保留 90 天；**低于 20000 行时什么都不做** —— 这条是为了不清空演示数据（种子日志是 2017 年的，
+按天算早该删了）。清理失败只 `error_log`，绝不影响业务响应。
+
+验证：`LogPrunerTest` 4 项（cutoff 算法、只删老行、拒绝白名单外的表、概率调用不抛异常）。
+`prune()` 的 cutoff 做成显式参数就是为了可测：测试用很老的 cutoff，只命中它自己造的行。
 
 ---
 

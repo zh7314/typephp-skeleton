@@ -115,6 +115,9 @@ final class AdminLogService
                 'create_at' => $now,
                 'update_at' => $now,
             ]);
+
+            // 水位清理：1/200 的概率看一眼，表不大就什么都不做（见 LogPruner 注释）
+            LogPruner::maybePrune();
         } catch (\Throwable $e) {
             error_log('[admin-log] ' . get_class($e) . ': ' . $e->getMessage());
         }

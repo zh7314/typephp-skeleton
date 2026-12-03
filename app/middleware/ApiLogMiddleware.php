@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace App\Middleware;
 
+use App\Service\Cms\LogPruner;
 use TypePhpSkeleton\Contracts\MiddlewareInterface;
 use TypePhpSkeleton\Contracts\Request;
 use TypePhpSkeleton\Contracts\Response;
@@ -91,6 +92,9 @@ final class ApiLogMiddleware implements MiddlewareInterface
                 'data' => substr($body, 0, self::MAX_BODY),
                 'return_at' => date('Y-m-d H:i:s'),
             ]);
+
+            // 水位清理与后台日志共用一套（见 LogPruner）：1/200 概率，表不大什么都不做
+            LogPruner::maybePrune();
         } catch (\Throwable $e) {
             error_log('[api-log] finish ' . get_class($e) . ': ' . $e->getMessage());
         }
