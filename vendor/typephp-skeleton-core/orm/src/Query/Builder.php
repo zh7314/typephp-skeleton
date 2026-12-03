@@ -412,7 +412,11 @@ final class Builder
     }
 
     /**
-     * 分页：先 count，再取当前页。
+     * 分页：先取当前页，再决定要不要 count。
+     *
+     * 首页（`page=1`）拿回来的行数小于 `pageSize` 时，总数就是这些行数——
+     * `OFFSET 0` 下这个推论严格成立，可以省掉一次 `COUNT(*)`。
+     * 大表首页因此从两条查询降到一条；`page>1` 或刚好满页时仍走 count。
      *
      * 两次查询之间数据可能变化，`total` 与本页内容理论上可能不一致——这是分页的固有取舍，
      * 不做事务包住的理由是要付出的锁代价远大于「页码边缘波动一行」的影响。
@@ -426,8 +430,6 @@ final class Builder
             throw new InvalidArgumentException('pageSize 必须为正整数');
         }
 
-        $total = $this->count();
-
         $previousLimit = $this->limit;
         $previousOffset = $this->offset;
         $this->limit = $pageSize;
@@ -435,6 +437,8 @@ final class Builder
         $items = $this->get();
         $this->limit = $previousLimit;
         $this->offset = $previousOffset;
+
+        $total = ($page === 1 && count($items) < $pageSize) ? count($items) : $this->count();
 
         return new Paginator($page, $pageSize, $total, $items);
     }

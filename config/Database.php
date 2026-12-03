@@ -57,9 +57,15 @@ final class Database
      */
     public const DEFAULT_DATABASE = 'typephp_test';
 
-    /** 连接池参数（压测前调大：min 常驻预热、max 决定并发 DB 操作上限） */
+    /**
+     * 连接池参数（min 常驻预热、max 决定并发 DB 操作上限）。
+     *
+     * 容量约束：`pool_max × 副本数` 必须给 MySQL 的 `max_connections`（默认 151）留余量。
+     * 之前是 32 × 4 = 128，看起来没超，但扩到第 5 个副本就是 160 —— 直接顶爆。
+     * 24 × 4 = 96、24 × 5 = 120，都还在安全区；单个请求也不会同时借 24 条连接。
+     */
     public const POOL_MIN = 4;
-    public const POOL_MAX = 32;
+    public const POOL_MAX = 24;
     public const TIMEOUT_SECONDS = 5;
 
     /** 慢查询阈值（毫秒）：超过就写一条 warning 到 sql channel */

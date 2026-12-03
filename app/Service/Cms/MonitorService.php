@@ -37,10 +37,27 @@ final class MonitorService
     /** 数据表容量面板默认取前 N 张 */
     private const TOP_TABLES = 12;
 
+    /**
+     * overview 结果缓存时长（秒）。
+     *
+     * 前端 30s 自动刷新一次，而一次 overview 要跑 `SHOW GLOBAL STATUS` / `SHOW VARIABLES`
+     * （各几百行）+ 11 个业务计数子查询 + 3 条 request_log 聚合。缓存 15s 后
+     * 「每 30s 全算一遍」变成「每 30s 最多算一遍」，也不会让页面看起来不实时。
+     */
+    private const OVERVIEW_TTL = 15.0;
+
+    /** @var array{at: float, data: array<string, mixed>}|null */
+    private static ?array $overviewCache = null;
+
     /** @return array<string, mixed> */
-    public static function overview(): array
+    public static function overview(bool $force = false): array
     {
-        return [
+        $now = microtime(true);
+        if (!$force && self::$overviewCache !== null && ($now - self::$overviewCache['at']) < self::OVERVIEW_TTL) {
+            return self::$overviewCache['data'];
+        }
+
+        $data = [
             'checked_at' => date('Y-m-d H:i:s'),
             'app' => self::appInfo(),
             'mysql' => self::mysqlInfo(),
@@ -49,6 +66,9 @@ final class MonitorService
             'business' => self::businessInfo(),
             'slow' => self::slowInfo(),
         ];
+        self::$overviewCache = ['at' => $now, 'data' => $data];
+
+        return $data;
     }
 
     /**
@@ -100,9 +120,9 @@ final class MonitorService
      */
     public static function slowList(array $where = [], int $page = 0, int $pageSize = 0): array
     {
-        $durationExpr = 'TIMESTAMPDIFF(MICROSECOND, create_at, return_at)';
-
-        $sql = 'FROM ' . self::DATABASE . '.request_log WHERE return_at IS NOT NULL';
+        // 用落库的 duration_ms（ApiLogMiddleware 在写 return_at 时一并算好）。
+        // 原来这里是 TIMESTAMPDIFF(...)，函数列走不了索引，2 万行的 request_log 每次全表扫。
+        $sql = 'FROM ' . self::DATABASE . '.request_log WHERE return_at IS NOT NULL AND duration_ms IS NOT NULL';
         $bindings = [];
 
         $keyword = trim((string) ($where['keyword'] ?? ''));
@@ -131,15 +151,15 @@ final class MonitorService
 
         $minMs = (int) ($where['min_ms'] ?? 0);
         if ($minMs > 0) {
-            $sql .= ' AND ' . $durationExpr . ' >= ?';
-            $bindings[] = $minMs * 1000;
+            $sql .= ' AND duration_ms >= ?';
+            $bindings[] = $minMs;
         }
 
         $countRows = DB::select('SELECT COUNT(*) AS `aggregate` ' . $sql, $bindings);
         $total = (int) ($countRows[0]['aggregate'] ?? 0);
 
         $select = 'SELECT id, create_at, return_at, method, url, ip, '
-            . 'ROUND(' . $durationExpr . ' / 1000) AS duration_ms, '
+            . 'duration_ms, '
             . 'SUBSTRING_INDEX(url, CHAR(63), 1) AS path ' . $sql . ' ORDER BY id DESC';
 
         if ($page > 0 && $pageSize > 0) {
@@ -184,9 +204,9 @@ final class MonitorService
 
         return DB::execute(
             'DELETE FROM ' . self::DATABASE . '.request_log WHERE return_at IS NOT NULL '
-            . 'AND TIMESTAMPDIFF(MICROSECOND, create_at, return_at) >= ? '
+            . 'AND duration_ms IS NOT NULL AND duration_ms >= ? '
             . 'AND create_at < DATE_SUB(NOW(), INTERVAL ' . $days . ' DAY)',
-            [$minMs * 1000]
+            [$minMs]
         );
     }
 
@@ -525,8 +545,8 @@ final class MonitorService
     {
         $threshold = self::SLOW_MS;
         $since = date('Y-m-d H:i:s', time() - 86400);
-        $durationExpr = 'TIMESTAMPDIFF(MICROSECOND, create_at, return_at)';
-        $base = 'FROM ' . self::DATABASE . '.request_log WHERE return_at IS NOT NULL AND create_at >= ?';
+        $base = 'FROM ' . self::DATABASE . '.request_log WHERE return_at IS NOT NULL '
+            . 'AND duration_ms IS NOT NULL AND create_at >= ?';
 
         $count = 0;
         $maxMs = 0;
@@ -534,20 +554,20 @@ final class MonitorService
 
         try {
             $countRows = DB::select(
-                'SELECT COUNT(*) AS `aggregate` ' . $base . ' AND ' . $durationExpr . ' >= ?',
-                [$since, $threshold * 1000]
+                'SELECT COUNT(*) AS `aggregate` ' . $base . ' AND duration_ms >= ?',
+                [$since, $threshold]
             );
             $count = (int) ($countRows[0]['aggregate'] ?? 0);
 
-            $maxRows = DB::select('SELECT ROUND(MAX(' . $durationExpr . ') / 1000) AS `max_ms` ' . $base, [$since]);
+            $maxRows = DB::select('SELECT MAX(duration_ms) AS `max_ms` ' . $base, [$since]);
             $maxMs = (int) ($maxRows[0]['max_ms'] ?? 0);
 
             $pathRows = DB::select(
                 'SELECT SUBSTRING_INDEX(url, CHAR(63), 1) AS `path`, COUNT(*) AS `times`, '
-                . 'ROUND(AVG(' . $durationExpr . ') / 1000) AS `avg_ms`, '
-                . 'ROUND(MAX(' . $durationExpr . ') / 1000) AS `max_ms` '
-                . $base . ' AND ' . $durationExpr . ' >= ? GROUP BY `path` ORDER BY `times` DESC LIMIT 8',
-                [$since, $threshold * 1000]
+                . 'ROUND(AVG(duration_ms)) AS `avg_ms`, '
+                . 'MAX(duration_ms) AS `max_ms` '
+                . $base . ' AND duration_ms >= ? GROUP BY `path` ORDER BY `times` DESC LIMIT 8',
+                [$since, $threshold]
             );
             foreach ($pathRows as $row) {
                 $topPaths[] = [

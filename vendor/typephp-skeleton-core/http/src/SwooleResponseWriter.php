@@ -14,7 +14,14 @@ use TypePhpSkeleton\Contracts\Response;
  */
 final class SwooleResponseWriter
 {
-    public const COMPRESS_MIN_BYTES = 1024;
+    /**
+     * 压缩阈值（字节）。
+     *
+     * 1KB 太小：`gzencode` 是同步 CPU、不可抢占，几 KB 的 JSON 压缩 0.3–1ms 里
+     * 同进程所有协程都停摆，省下的带宽抵不上延迟。8KB 起才划得来；
+     * 生产环境更推荐把压缩交给前置 nginx（`gzip on`），应用层直接关。
+     */
+    public const COMPRESS_MIN_BYTES = 8192;
     public const COMPRESS_LEVEL = 5;
 
     public static function write(\Swoole\Http\Response $res, Response $response, string $acceptEncoding = ''): void
