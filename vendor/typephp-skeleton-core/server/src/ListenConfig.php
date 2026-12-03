@@ -23,6 +23,9 @@ final class ListenConfig
         public readonly int $gracefulTimeout,
         public readonly string $drainFlagFile = '',
         public readonly bool $reusePort = false,
+        public readonly int $packageMaxLength = 8388608,
+        public readonly int $bufferOutputSize = 8388608,
+        public readonly int $maxRequest = 0,
     ) {
     }
 
@@ -39,6 +42,9 @@ final class ListenConfig
             gracefulTimeout: (int) Repository::get('server.graceful_timeout', 10),
             drainFlagFile: $flag !== false && $flag !== '' ? $flag : (string) Repository::get('server.drain_flag_file', 'runtime/drain.flag'),
             reusePort: (bool) Repository::get('server.reuse_port', false),
+            packageMaxLength: (int) Repository::get('server.package_max_length', 8388608),
+            bufferOutputSize: (int) Repository::get('server.buffer_output_size', 8388608),
+            maxRequest: (int) Repository::get('server.max_request', 0),
         );
     }
 
@@ -55,6 +61,10 @@ final class ListenConfig
             'backlog' => $this->backlog,
             'open_tcp_nodelay' => true,
             'max_idle_time' => $this->maxIdleTime,
+            // 这两个值 Swoole 默认都是 2MB：不显式给，上传超过 2MB 会被连接层直接断开，
+            // 大响应也要多走一次临时文件。见 Config\Server 的注释。
+            'package_max_length' => $this->packageMaxLength,
+            'buffer_output_size' => $this->bufferOutputSize,
         ];
     }
 
@@ -65,6 +75,9 @@ final class ListenConfig
             && $this->maxConn > 0
             && $this->backlog > 0
             && $this->maxCoroutine > 0
-            && $this->gracefulTimeout >= 0;
+            && $this->gracefulTimeout >= 0
+            && $this->packageMaxLength > 0
+            && $this->bufferOutputSize > 0
+            && $this->maxRequest >= 0;
     }
 }

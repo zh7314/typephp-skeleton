@@ -64,7 +64,7 @@ final class ResponseTest extends TestCase
         self::assertSame('', $response->body);
     }
 
-    public function testFileReturnsContentAndLength(): void
+    public function testFileReturnsPathWithoutReadingContent(): void
     {
         $path = tempnam(sys_get_temp_dir(), 'tpc');
         self::assertIsString($path);
@@ -72,7 +72,9 @@ final class ResponseTest extends TestCase
         try {
             $response = Response::file($path, 'text/plain; charset=utf-8');
             self::assertSame(200, $response->status);
-            self::assertSame('hello', $response->body);
+            // 零拷贝：内容不进 body，交给写出层的 sendfile
+            self::assertSame('', $response->body);
+            self::assertSame($path, $response->file);
             self::assertSame('5', $response->headers['Content-Length']);
         } finally {
             unlink($path);

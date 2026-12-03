@@ -26,6 +26,10 @@ use TypePhpSkeleton\Server\Timer\TimerService;
  * 职责边界：只做「收请求 → 交给 HttpHandlerInterface → 写回响应」，不认识路由与中间件。
  * 同一监听器内按路径可挂 WebSocket 升级（见 WebSocketListener）；长连接不计入 InFlight。
  * SIGTERM/SIGINT：停止 accept → 等在途协程排空（上限 gracefulTimeout）→ 退出。
+ *
+ * `max_request`（`ListenConfig::$maxRequest`）：处理满 N 个请求后走**同一条优雅停机路径**主动退出，
+ * 由 entrypoint 识别 rc=0 补位。用途是把常驻进程的 PHP 堆打回初始水位（碎片、循环引用、
+ * 静态缓存都只涨不还），与 php-fpm 的 `pm.max_requests` 同一思路。
  */
 final class HttpServer
 {
@@ -36,6 +40,14 @@ final class HttpServer
     private ?SseListener $sse = null;
 
     private ?TcpListener $tcp = null;
+
+    private ?\Swoole\Coroutine\Http\Server $server = null;
+
+    /** 已处理的普通 HTTP 请求数（WS/SSE 长连接与 drain 期的 503 不计） */
+    private int $handled = 0;
+
+    /** 是否已经因 max_request 触发过回收，防止并发协程重复触发 */
+    private bool $recycling = false;
 
     public function __construct(
         private readonly ListenConfig $config,
@@ -73,6 +85,7 @@ final class HttpServer
             $this->config->reusePort,
         );
         $server->set($this->config->toServerSettings());
+        $this->server = $server;
 
         $inflight = new InFlight();
         $self = $this;
@@ -152,6 +165,9 @@ final class HttpServer
             . ', reuse_port: ' . ($this->config->reusePort ? 'on' : 'off')
             . ', max_coroutine: ' . $this->config->maxCoroutine
             . ', max_conn: ' . $this->config->maxConn
+            . ', package_max_length: ' . $this->config->packageMaxLength
+            . ', buffer_output_size: ' . $this->config->bufferOutputSize
+            . ', max_request: ' . ($this->config->maxRequest > 0 ? $this->config->maxRequest : 'off')
             . ', graceful_timeout: ' . $this->config->gracefulTimeout . "s)\n";
 
         $server->start();
@@ -196,7 +212,36 @@ final class HttpServer
             SwooleResponseWriter::write($res, $response, $acceptEncoding);
         } finally {
             $inflight->leave();
+            $this->afterRequest($inflight);
         }
+    }
+
+    /**
+     * 请求收尾：计数，到达 `max_request` 就异步走一次优雅停机（回收进程）。
+     *
+     * 为什么必须**异步**：`drain()` 要等 InFlight 归零，而这里还在请求协程里；
+     * 同步调会把「等自己退出」变成死等到 gracefulTimeout。开一个新协程后，
+     * 当前请求先正常返回，drain 才看到计数归零。
+     */
+    private function afterRequest(InFlight $inflight): void
+    {
+        $this->handled++;
+        $max = $this->config->maxRequest;
+        if ($max <= 0 || $this->handled < $max || $this->recycling || $this->server === null) {
+            return;
+        }
+
+        $this->recycling = true;
+        $self = $this;
+        $server = $this->server;
+        echo 'serve: max_request reached (' . $this->handled . '/' . $max . "), recycling gracefully\n";
+        \Swoole\Coroutine::create(static function () use ($self, $server, $inflight): void {
+            $self->drain($server, $inflight);
+            // ⚠️ `shutdown()` 之后 `start()` **不会**自己返回（实测：drain 打印 drained 后进程仍挂着，
+            //    只是不再 accept，槽位永远不补位、端口由 docker-proxy 接住，请求全挂）。
+            //    所以主动回收必须显式退出；rc=0 由 entrypoint 认成「回收」而不是「崩溃」。
+            exit(0);
+        });
     }
 
     /** 优雅停机：先去在途 → 再停在途排空 → 最后关监听（顺序不能反，shutdown 会掐断在途请求） */

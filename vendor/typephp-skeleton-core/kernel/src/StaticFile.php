@@ -19,11 +19,21 @@ use TypePhpSkeleton\Http\MimeTypes;
  *
  * 缓存：`ETag` 用 `W/"<size>-<mtime>"`（不读文件内容，零 IO）；`If-None-Match` 命中或
  * `If-Modified-Since` 不早于 mtime 时返回 304 且不带 body。
+ *
+ * 性能：
+ * - **根目录在构造期 `realpath` 一次**，不再每个请求做一次（进程常驻，public/ 不会中途搬家）；
+ * - `stat()` 一次拿 size + mtime，替代 `filesize()` + `filemtime()` 两次系统调用；
+ * - 文件体交给 `Response::$file` 走 sendfile，不 `file_get_contents` 进 PHP 堆。
  */
 final class StaticFile
 {
-    public function __construct(private readonly string $root)
+    /** 解析后的根目录（绝对路径，末尾不带分隔符） */
+    private readonly string $root;
+
+    public function __construct(string $root)
     {
+        $resolved = @realpath($root);
+        $this->root = $resolved === false ? rtrim($root, '/\\') : $resolved;
     }
 
     public function handle(Request $request): ?Response
@@ -49,15 +59,11 @@ final class StaticFile
             return Response::error('not found: ' . $path, 404);
         }
 
-        $root = realpath($this->root);
-        if ($root === false) {
-            return null;
-        }
-        $candidate = realpath($root . '/' . ltrim($decoded, '/'));
+        $candidate = @realpath($this->root . '/' . ltrim($decoded, '/'));
         if ($candidate === false || !is_file($candidate)) {
             return null;
         }
-        if (!str_starts_with($candidate, $root . DIRECTORY_SEPARATOR)) {
+        if (!str_starts_with($candidate, $this->root . DIRECTORY_SEPARATOR)) {
             return Response::error('not found: ' . $path, 404);
         }
 
@@ -66,13 +72,16 @@ final class StaticFile
 
     private static function response(Request $request, string $file, string $method): Response
     {
-        $size = (int) filesize($file);
-        $mtime = (int) filemtime($file);
+        $stat = @stat($file);
+        if ($stat === false) {
+            return Response::error('not found: ' . $file, 404);
+        }
+        $size = (int) $stat['size'];
+        $mtime = (int) $stat['mtime'];
         $etag = 'W/"' . $size . '-' . $mtime . '"';
-        $mime = MimeTypes::withCharset(MimeTypes::guess($file));
 
         $headers = [
-            'Content-Type' => $mime,
+            'Content-Type' => self::mime($file),
             'ETag' => $etag,
             'Last-Modified' => gmdate('D, d M Y H:i:s', $mtime) . ' GMT',
             'Cache-Control' => 'public, max-age=0, must-revalidate',
@@ -87,8 +96,21 @@ final class StaticFile
             return new Response(200, '', $headers);
         }
 
-        $content = (string) file_get_contents($file);
-        return new Response(200, $content, $headers);
+        return new Response(200, '', $headers, $file);
+    }
+
+    /** 扩展名 → Content-Type（按扩展名缓存，避免每个请求重复 strrpos + strtolower） */
+    private static function mime(string $file): string
+    {
+        static $cache = [];
+        $dot = strrpos($file, '.');
+        $ext = $dot === false ? '' : strtolower(substr($file, $dot + 1));
+        $cached = $cache[$ext] ?? null;
+        if ($cached !== null) {
+            return $cached;
+        }
+
+        return $cache[$ext] = MimeTypes::withCharset(MimeTypes::guess($file));
     }
 
     private static function notModified(Request $request, string $etag, int $mtime): bool

@@ -10,8 +10,11 @@ use TypePhpSkeleton\Contracts\UploadedFileInterface;
 /**
  * Swoole 请求 → 框架 Request（唯一允许出现 Swoole 类型的边界之一，另一个是 server 包）。
  *
- * 映射范围：method / path / query / post / headers / cookies / files / rawBody / clientIp。
+ * 映射范围：method / path / query / post / headers / cookies / files / body / clientIp。
  * 头名统一小写；嵌套参数（`a[b][]`）压平成 `a[b][0]` 形式的字符串键，避免丢信息。
+ *
+ * 请求体**不在这里读**：传一个 `SwooleRequestBody` 过去，等业务真要 `Request::body()` 时才 `rawContent()`。
+ * GET、只读 `post`/`files`、只看 query 的接口都不用为大 body 付一次整包拷贝。
  */
 final class SwooleRequestAdapter
 {
@@ -32,9 +35,9 @@ final class SwooleRequestAdapter
             post: self::flatten($raw->post ?? []),
             headers: self::headers($raw->header ?? []),
             cookies: self::flatten($raw->cookie ?? []),
-            rawBody: self::rawBody($raw),
             clientIp: (string) ($server['remote_addr'] ?? ''),
             files: self::files($raw->files ?? []),
+            bodyProvider: new SwooleRequestBody($raw),
         );
     }
 
@@ -96,9 +99,4 @@ final class SwooleRequestAdapter
         return $out;
     }
 
-    private static function rawBody(\Swoole\Http\Request $raw): string
-    {
-        $body = $raw->rawContent();
-        return is_string($body) ? $body : '';
-    }
 }

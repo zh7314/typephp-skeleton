@@ -41,6 +41,9 @@ final class Registry
             'server.max_conn' => static fn (): int => \Config\Server::MAX_CONN,
             'server.backlog' => static fn (): int => \Config\Server::BACKLOG,
             'server.max_idle_time' => static fn (): int => \Config\Server::MAX_IDLE_TIME,
+            'server.package_max_length' => static fn (): int => \Config\Server::PACKAGE_MAX_LENGTH,
+            'server.buffer_output_size' => static fn (): int => \Config\Server::BUFFER_OUTPUT_SIZE,
+            'server.max_request' => static fn (): int => \Config\Server::MAX_REQUEST,
             'server.graceful_timeout' => static fn (): int => \Config\Server::GRACEFUL_TIMEOUT,
             'server.drain_flag_file' => static fn (): string => \Config\Server::DRAIN_FLAG_FILE,
             'server.websocket_path' => static fn (): string => \Config\Server::WEBSOCKET_PATH,
@@ -73,6 +76,8 @@ final class Registry
     'database.default_database' => static fn (): string => \Config\Database::DEFAULT_DATABASE,
             'database.pool_min' => static fn (): int => \Config\Database::POOL_MIN,
             'database.pool_max' => static fn (): int => \Config\Database::POOL_MAX,
+            'database.pool_probe_seconds' => static fn (): int => \Config\Database::POOL_PROBE_SECONDS,
+            'database.pool_max_idle_seconds' => static fn (): int => \Config\Database::POOL_MAX_IDLE_SECONDS,
             'database.timeout_seconds' => static fn (): int => \Config\Database::TIMEOUT_SECONDS,
             'database.slow_query_ms' => static fn (): int => \Config\Database::SLOW_QUERY_MS,
             'database.log_queries' => static fn (): bool => \Config\Database::LOG_QUERIES,
@@ -102,6 +107,8 @@ final class Registry
             'redis.timeout' => static fn (): int => \Config\Redis::TIMEOUT,
             'redis.pool_min' => static fn (): int => \Config\Redis::POOL_MIN,
             'redis.pool_max' => static fn (): int => \Config\Redis::POOL_MAX,
+            'redis.pool_probe_seconds' => static fn (): int => \Config\Redis::POOL_PROBE_SECONDS,
+            'redis.pool_max_idle_seconds' => static fn (): int => \Config\Redis::POOL_MAX_IDLE_SECONDS,
             'redis.key_prefix' => static fn (): string => \Config\Redis::KEY_PREFIX,
 
             // config/Cache.php（C2）

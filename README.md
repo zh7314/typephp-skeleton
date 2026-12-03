@@ -86,5 +86,21 @@ pwsh -NoProfile -File scripts\accept.ps1         # 容器编排 → 三接口 �
 - 包依赖方向由 `scripts/check-deps.ps1` 守：`declared ⊆ allowed`、`src 使用 ⊆ 声明`。
 - AOT 下不要用 `Swoole\Coroutine::defer()` 与 `Swoole\Timer::tick()`：worker 会以 rc=255
   静默退出（已实测），定时任务统一走 `TypePhpSkeleton\Server\Timer\TimerService`。
+- 控制器必须**无状态**：实例进程内复用（`ControllerInvoker`），请求级数据放形参 `$request`。
+- 读原始请求体用 `$request->body()`（惰性，不读就不拷贝）；`$request->rawBody` 属性已移除。
 
-历史与细节见 `docs/框架说明-完整版.md`（拆分前版本，接口表以本文件为准）。
+## 运维相关开关
+
+| 环境变量 | 默认 | 作用 |
+| --- | --- | --- |
+| `TYPEPHP_SKELETON_SERVER_PACKAGE_MAX_LENGTH` | 8MB | 单请求字节上限（Swoole 默认 2MB，超了连接层直接断） |
+| `TYPEPHP_SKELETON_SERVER_BUFFER_OUTPUT_SIZE` | 8MB | 单次响应写出缓冲上限 |
+| `TYPEPHP_SKELETON_SERVER_MAX_REQUEST` | 200000 | 单副本处理 N 个请求后优雅回收（0 = 关闭）；entrypoint 认 rc=0 补位，不计崩溃 |
+| `TYPEPHP_SKELETON_DATABASE_POOL_PROBE_SECONDS` | 30 | 空闲超过这么久才在借出前 `SELECT 1` 探活 |
+| `TYPEPHP_SKELETON_DATABASE_POOL_MAX_IDLE_SECONDS` | 120 | 空闲超过这么久就关掉，收缩到 `POOL_MIN` |
+| `TYPEPHP_SKELETON_REDIS_POOL_PROBE_SECONDS` / `..._POOL_MAX_IDLE_SECONDS` | 30 / 120 | Redis 池同上（探活用 `PING`） |
+
+`/doctor` 的 `workers` 字段同时给出 `restarts`（崩溃补位）与 `recycles`（max_request 主动回收）。
+
+历史与细节见 `docs/框架说明-完整版.md`（拆分前版本，接口表以本文件为准）；
+两轮性能优化的判定与实施记录见 `docs/typephp-latency-best-practices.md`。

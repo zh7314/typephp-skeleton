@@ -223,17 +223,22 @@ final class AppTest extends TestCase
 
         $first = $app->handle(new Request('GET', '/hello.txt'));
         self::assertSame(200, $first->status);
-        self::assertSame('hello-static', $first->body);
+        // 零拷贝：body 为空，文件交给写出层 sendfile；内容正确性由「路径 + 大小」保证
+        self::assertSame('', $first->body);
+        self::assertNotNull($first->file);
+        self::assertSame('hello-static', file_get_contents($first->file));
         self::assertSame('text/plain; charset=utf-8', $first->headers['Content-Type']);
         $etag = $first->headers['ETag'];
 
         $second = $app->handle(new Request('GET', '/hello.txt', headers: ['if-none-match' => $etag]));
         self::assertSame(304, $second->status);
         self::assertSame('', $second->body);
+        self::assertNull($second->file);
 
         $nested = $app->handle(new Request('GET', '/sub/page.html'));
         self::assertSame(200, $nested->status);
         self::assertSame('text/html; charset=utf-8', $nested->headers['Content-Type']);
+        self::assertNotNull($nested->file);
     }
 
     public function testStaticFileBlocksPathTraversal(): void

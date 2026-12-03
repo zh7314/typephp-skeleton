@@ -16,6 +16,10 @@ use TypePhpSkeleton\Redis\Exception\RedisPoolTimeoutException;
  * 再各自读回复，回复就会串到别的协程手里（$A 的命令拿到 $B 的结果）。
  * 所以每个协程必须独占一条连接；池化只是为了不每次都 TCP 三次握手。
  *
+ * 生命周期与 MySQL 池同构：借出前按空闲时长探活（`PING`，见 `RedisConnection::isAlive()`），
+ * `sweep()` 定时把空闲过久的连接关回 `min`。判据是 `redis.pool_probe_seconds` /
+ * `redis.pool_max_idle_seconds`。
+ *
  * 非协程环境（CLI / PHPUnit）不建池：直接给新连接，调用方在 `Redis::command()` 里
  * put/discard，行为与协程路径一致。
  */
@@ -37,6 +41,13 @@ final class RedisPool
     private int $created = 0;
     private int $discarded = 0;
 
+    /** 探活次数 / 探活发现死连接的次数 */
+    private int $probed = 0;
+    private int $replaced = 0;
+
+    /** @var array<int, float> spl_object_id(RedisConnection) => 归还时刻 */
+    private array $lastUsed = [];
+
     private function __construct(
         private readonly string $host,
         private readonly int $port,
@@ -45,6 +56,8 @@ final class RedisPool
         private readonly int $min,
         private readonly int $max,
         private readonly float $timeoutSeconds,
+        private readonly float $probeSeconds = 30.0,
+        private readonly float $maxIdleSeconds = 120.0,
     ) {
     }
 
@@ -62,6 +75,8 @@ final class RedisPool
             max(0, (int) Repository::get('redis.pool_min', 2)),
             max(1, (int) Repository::get('redis.pool_max', 16)),
             1.0 * (int) Repository::get('redis.timeout', 2),
+            (float) Repository::get('redis.pool_probe_seconds', 30),
+            (float) Repository::get('redis.pool_max_idle_seconds', 120),
         );
         self::$pool = $pool;
 
@@ -72,6 +87,12 @@ final class RedisPool
     public static function reset(): void
     {
         self::$pool = null;
+    }
+
+    /** 定时收缩（kernel 的维护定时器调用）；还没建池时什么都不做 */
+    public static function sweepAll(): int
+    {
+        return self::$pool === null ? 0 : self::$pool->sweep();
     }
 
     public function get(): RedisConnection
@@ -89,7 +110,7 @@ final class RedisPool
         if ($conn instanceof RedisConnection) {
             $this->borrowed++;
 
-            return $conn;
+            return $this->reuse($conn);
         }
 
         if ($this->total < $this->max) {
@@ -105,7 +126,7 @@ final class RedisPool
         if ($conn instanceof RedisConnection) {
             $this->borrowed++;
 
-            return $conn;
+            return $this->reuse($conn);
         }
 
         throw new RedisPoolTimeoutException(sprintf(
@@ -117,6 +138,31 @@ final class RedisPool
         ));
     }
 
+    /** 复用空闲连接：空闲超过 probe 阈值的先 PING，死了就地换一条（对调用方透明） */
+    private function reuse(RedisConnection $conn): RedisConnection
+    {
+        $id = spl_object_id($conn);
+        $last = $this->lastUsed[$id] ?? 0.0;
+        unset($this->lastUsed[$id]);
+
+        if ($last > 0.0 && microtime(true) - $last <= $this->probeSeconds) {
+            return $conn;
+        }
+
+        $this->probed++;
+        if ($conn->isAlive()) {
+            return $conn;
+        }
+
+        $this->replaced++;
+        $this->discarded++;
+        $this->created++;
+        $conn->close();
+        $conn = null;
+
+        return $this->makeConnection();
+    }
+
     public function put(RedisConnection $conn): void
     {
         if ($this->idle === null) {
@@ -124,8 +170,13 @@ final class RedisPool
 
             return;
         }
-        if ($conn->bufferEmpty() && $this->idle->push($conn, 0.0001)) {
-            return;
+        $id = spl_object_id($conn);
+        if ($conn->bufferEmpty()) {
+            $this->lastUsed[$id] = microtime(true);
+            if ($this->idle->push($conn, 0.0001)) {
+                return;
+            }
+            unset($this->lastUsed[$id]);
         }
         // 空闲队列满 / 连接里有残留字节：直接关掉，别把脏状态塞回池子
         $conn->close();
@@ -135,10 +186,53 @@ final class RedisPool
     public function discard(RedisConnection $conn): void
     {
         $this->discarded++;
+        unset($this->lastUsed[spl_object_id($conn)]);
         $conn->close();
         if ($this->idle !== null) {
             $this->total = max(0, $this->total - 1);
         }
+    }
+
+    /**
+     * 关掉空闲超过 `maxIdleSeconds` 的连接，池不低于 `min`（与 MySQL 池同策略）。
+     *
+     * @return int 关掉的条数
+     */
+    public function sweep(int $limit = 8): int
+    {
+        if ($this->idle === null || $this->total <= $this->min) {
+            return 0; // 没超过下界：没什么可收的
+        }
+
+        $now = microtime(true);
+        $closed = 0;
+        $keep = [];
+        $checked = 0;
+
+        while ($checked < $limit) {
+            $conn = $this->idle->pop(0.0001);
+            if (!$conn instanceof RedisConnection) {
+                break;
+            }
+            $checked++;
+            $id = spl_object_id($conn);
+            $idleFor = $now - ($this->lastUsed[$id] ?? 0.0);
+
+            if ($idleFor > $this->maxIdleSeconds && $this->total > $this->min) {
+                unset($this->lastUsed[$id]);
+                $this->total--;
+                $closed++;
+                $conn->close();
+                continue;
+            }
+            $keep[] = $conn;
+        }
+
+        foreach ($keep as $conn) {
+            $this->idle->push($conn, 0.0001);
+        }
+
+        return $closed;
     }
 
     /** @return array<string, int|float|string> */
@@ -155,6 +249,10 @@ final class RedisPool
             'waited' => $this->waited,
             'created' => $this->created,
             'discarded' => $this->discarded,
+            'probed' => $this->probed,
+            'replaced' => $this->replaced,
+            'probe_seconds' => $this->probeSeconds,
+            'max_idle_seconds' => $this->maxIdleSeconds,
         ];
     }
 
@@ -184,7 +282,9 @@ final class RedisPool
         }
         $this->idle = new Channel($this->max);
         for ($i = 0; $i < $this->min; $i++) {
-            $this->idle->push($this->makeConnection());
+            $conn = $this->makeConnection();
+            $this->lastUsed[spl_object_id($conn)] = microtime(true);
+            $this->idle->push($conn);
             $this->total++;
             $this->created++;
         }

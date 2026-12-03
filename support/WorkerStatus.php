@@ -30,7 +30,7 @@ final class WorkerStatus
     }
 
     /**
-     * @return array{workers: int, alive: int, restarts: int, last_exit_slot: int, last_exit_rc: int, updated_at: int}|null
+     * @return array{workers: int, alive: int, restarts: int, recycles: int, last_exit_slot: int, last_exit_rc: int, updated_at: int}|null
      */
     public static function read(?string $path = null): ?array
     {
@@ -49,6 +49,8 @@ final class WorkerStatus
             'workers' => (int) ($data['workers'] ?? 0),
             'alive' => (int) ($data['alive'] ?? 0),
             'restarts' => (int) ($data['restarts'] ?? 0),
+            // 主动回收次数（max_request 到点走优雅停机再补位），与崩溃计数分开，别混成一个数
+            'recycles' => (int) ($data['recycles'] ?? 0),
             'last_exit_slot' => (int) ($data['last_exit_slot'] ?? 0),
             'last_exit_rc' => (int) ($data['last_exit_rc'] ?? 0),
             'updated_at' => (int) ($data['updated_at'] ?? 0),

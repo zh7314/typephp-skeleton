@@ -336,7 +336,7 @@ final class SelfCheck
         $missingStatus = \Support\WorkerStatus::read($statusFile);
         @file_put_contents(
             $statusFile,
-            '{"workers":4,"alive":3,"restarts":1,"last_exit_slot":2,"last_exit_rc":137,"updated_at":1700000000}'
+            '{"workers":4,"alive":3,"restarts":1,"recycles":2,"last_exit_slot":2,"last_exit_rc":137,"updated_at":1700000000}'
         );
         $parsedStatus = \Support\WorkerStatus::read($statusFile);
         @file_put_contents($statusFile, '{broken');
@@ -351,6 +351,8 @@ final class SelfCheck
                 && $parsedStatus['workers'] === 4
                 && $parsedStatus['alive'] === 3
                 && $parsedStatus['restarts'] === 1
+                // 主动回收（max_request）与崩溃分开计数：混在一起会让「正常回收」看起来像故障
+                && $parsedStatus['recycles'] === 2
                 && $parsedStatus['last_exit_rc'] === 137,
             'missing=' . var_export($missingStatus, true)
                 . ' broken=' . var_export($brokenStatus, true)

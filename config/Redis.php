@@ -31,6 +31,12 @@ final class Redis
 
     public const POOL_MAX = 16;
 
+    /** 空闲连接探活阈值（秒）：空闲超过它才 `PING` 一次，见 `Config\Database::POOL_PROBE_SECONDS` */
+    public const POOL_PROBE_SECONDS = 30;
+
+    /** 空闲连接最长保留（秒）：超时且池高于 `POOL_MIN` 就关掉，收缩回下界 */
+    public const POOL_MAX_IDLE_SECONDS = 120;
+
     /** 键前缀，便于同实例多项目隔离（空串 = 不加前缀） */
     public const KEY_PREFIX = '';
 }

@@ -49,7 +49,39 @@ final class RequestTest extends TestCase
 
         self::assertSame([], $request->query);
         self::assertSame([], $request->post);
-        self::assertSame('', $request->rawBody);
+        self::assertSame('', $request->body());
         self::assertSame('', $request->clientIp);
+    }
+
+    public function testBodyIsLazyAndCached(): void
+    {
+        $provider = new CountingBodyProvider('{"a":1}');
+        $request = new Request('POST', '/', bodyProvider: $provider);
+
+        // 构造时不取体：大上传请求只要不读 body 就不该产生整包拷贝
+        self::assertSame(0, $provider->calls);
+        self::assertSame(['a' => 1], $request->jsonBody());
+        self::assertSame(1, $provider->calls);
+        // 解析结果与原始体都缓存，重复读不再问来源
+        self::assertSame(['a' => 1], $request->jsonBody());
+        self::assertSame('{"a":1}', $request->body());
+        self::assertSame(1, $provider->calls);
+    }
+}
+
+/** 测试用惰性体来源：记录被问了几次 */
+final class CountingBodyProvider implements \TypePhpSkeleton\Contracts\RequestBodyProviderInterface
+{
+    public int $calls = 0;
+
+    public function __construct(private readonly string $payload)
+    {
+    }
+
+    public function body(): string
+    {
+        $this->calls++;
+
+        return $this->payload;
     }
 }

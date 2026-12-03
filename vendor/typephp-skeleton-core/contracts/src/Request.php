@@ -29,12 +29,17 @@ final class Request
     /** @var array<string, string>|null 压平后的缓存 */
     private ?array $flattenedBody = null;
 
+    /** 原始请求体缓存（惰性来源解析后落这里；构造时已有值就直接用，不再问来源） */
+    private ?string $bodyCache = null;
+
     /**
      * @param array<string, string> $query
      * @param array<string, string> $post
      * @param array<string, string> $headers 键统一小写
      * @param array<string, string> $cookies
      * @param array<string, UploadedFileInterface> $files 键为表单字段名，多文件形如 `photos[0]`
+     * @param string $rawBody 已拿到的原始体；生产链路由 `$bodyProvider` 惰性提供，这里留空
+     * @param RequestBodyProviderInterface|null $bodyProvider 惰性体来源（Swoole 请求用），见 `body()`
      */
     public function __construct(
         public readonly string $method,
@@ -43,10 +48,12 @@ final class Request
         public readonly array $post = [],
         public readonly array $headers = [],
         public readonly array $cookies = [],
-        public readonly string $rawBody = '',
+        string $rawBody = '',
         public readonly string $clientIp = '',
         public readonly array $files = [],
+        private readonly ?RequestBodyProviderInterface $bodyProvider = null,
     ) {
+        $this->bodyCache = $rawBody === '' ? null : $rawBody;
     }
 
     public static function fromGlobals(): self
@@ -104,6 +111,27 @@ final class Request
     }
 
     /**
+     * 原始请求体（惰性）。
+     *
+     * 第一次调用时才向 `$bodyProvider` 要，结果缓存到本对象；没有 provider（构造时给了值、
+     * 或 `fromGlobals()`）就直接返回已有值。大上传请求只要不读 body，就不会产生那份整包拷贝。
+     *
+     * ⚠️ 这是**读原始体**的唯一入口。原来的 `$request->rawBody` 属性已删除（无法惰性化），
+     *    改成方法调用是为了保留「每次读都返回同一份」的语义。
+     */
+    public function body(): string
+    {
+        if ($this->bodyCache !== null) {
+            return $this->bodyCache;
+        }
+        if ($this->bodyProvider === null) {
+            return $this->bodyCache = '';
+        }
+
+        return $this->bodyCache = $this->bodyProvider->body();
+    }
+
+    /**
      * `application/json` 请求体的原始解码结构（惰性，缓存到本对象）。
      *
      * @return array<mixed>|null null = 空 body / 非 JSON / 解析失败
@@ -115,7 +143,7 @@ final class Request
         }
 
         $this->jsonBodyParsed = true;
-        $body = trim($this->rawBody);
+        $body = trim($this->body());
         if ($body === '' || ($body[0] !== '{' && $body[0] !== '[')) {
             return $this->jsonBodyRaw = null;
         }

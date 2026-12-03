@@ -47,6 +47,20 @@ final class ListenConfigTest extends TestCase
         self::assertSame(2048, $settings['backlog']);
         self::assertTrue($settings['open_tcp_nodelay']);
         self::assertSame(60, $settings['max_idle_time']);
+        // Swoole 默认只有 2MB：不显式配置，>2MB 上传会被连接层直接断开
+        self::assertSame(8388608, $settings['package_max_length']);
+        self::assertSame(8388608, $settings['buffer_output_size']);
+    }
+
+    public function testMaxRequestFollowsConfig(): void
+    {
+        $config = ListenConfig::fromConfig();
+        self::assertSame((int) \Config\Server::MAX_REQUEST, $config->maxRequest);
+        self::assertTrue($config->isValid());
+
+        // 0 = 关闭回收；负数非法
+        self::assertTrue((new ListenConfig('0.0.0.0', 8080, 8192, 2048, 60, 200000, 10, maxRequest: 0))->isValid());
+        self::assertFalse((new ListenConfig('0.0.0.0', 8080, 8192, 2048, 60, 200000, 10, maxRequest: -1))->isValid());
     }
 
     public function testReusePortFollowsConfig(): void

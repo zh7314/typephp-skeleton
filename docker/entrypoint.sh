@@ -15,7 +15,9 @@
 #   - 窗口（RESTART_WINDOW，默认 60s）内崩溃 <= RESTART_MAX（默认 3）→ 补一个同槽位副本，记 ERROR；
 #   - 超过阈值 → 认为不是偶发（编译产物/内存/端口），落排水标记、exit 1，交给 compose restart 策略，
 #     让问题以「容器 Restarting」暴露，而不是带着残兵长期跑；
-#   - 状态写 STATUS_FILE，/doctor 读出来挂在 workers 字段上。
+#   - **rc=0 是主动回收**（`Config\Server::MAX_REQUEST` 满了走优雅停机退出）：直接补位，
+#     不计崩溃预算、不退避。两者靠退出码区分，不需要额外的握手文件；
+#   - 状态写 STATUS_FILE，/doctor 读出来挂在 workers 字段上（restarts 只统计崩溃，回收另记 recycles）。
 #
 # 环境变量（都有默认值，不配也能跑）：
 #   TYPEPHP_SERVER_WORKERS=auto            副本数；auto = min(nproc, TYPEPHP_SERVER_WORKERS_MAX)
@@ -105,8 +107,8 @@ write_status() {
     slot_n=$3
     rc_n=$4
     now=$(date +%s)
-    printf '{"workers":%s,"alive":%s,"restarts":%s,"last_exit_slot":%s,"last_exit_rc":%s,"updated_at":%s}\n' \
-        "$WORKERS" "$alive_n" "$restarts_n" "$slot_n" "$rc_n" "$now" > "$STATUS_FILE.tmp" 2>/dev/null \
+    printf '{"workers":%s,"alive":%s,"restarts":%s,"recycles":%s,"last_exit_slot":%s,"last_exit_rc":%s,"updated_at":%s}\n' \
+        "$WORKERS" "$alive_n" "$restarts_n" "$total_recycles" "$slot_n" "$rc_n" "$now" > "$STATUS_FILE.tmp" 2>/dev/null \
         && mv "$STATUS_FILE.tmp" "$STATUS_FILE" 2>/dev/null
 }
 
@@ -135,6 +137,7 @@ EXIT_CODE=0
 trap 'STOP=1' TERM INT
 
 total_restarts=0
+total_recycles=0
 window_start=$(date +%s)
 window_count=0
 last_slot=0
@@ -145,20 +148,30 @@ write_status "$WORKERS" 0 0 0
 while [ "$STOP" -eq 0 ]; do
     survivors=""
     crashed=""
+    recycled=""
     for item in $pids; do
         s=${item%%:*}
         p=${item#*:}
         if worker_alive "$p"; then
             survivors="$survivors $s:$p"
         else
-            # 回收退出码（137=被 SIGKILL/OOM，139=段错误，1=启动失败）
+            # 回收退出码（137=被 SIGKILL/OOM，139=段错误，1=启动失败，0=主动回收）
             wait "$p" 2>/dev/null
             rc=$?
-            crashed="$crashed $s"
             last_slot=$s
             last_rc=$rc
-            total_restarts=$((total_restarts + 1))
-            echo "[entrypoint] ERROR: worker #$s (pid $p) exited rc=$rc" >&2
+            if [ "$rc" -eq 0 ]; then
+                # rc=0 是**主动回收**（`Config\Server::MAX_REQUEST` 满了之后走优雅停机退出）：
+                # 它和崩溃的区别就在退出码，所以绝不能计入崩溃预算——4 副本一起回收时
+                # 会被误判成「窗口内 4 次崩溃」直接把容器打成 exit 1。
+                recycled="$recycled $s"
+                total_recycles=$((total_recycles + 1))
+                echo "[entrypoint] worker #$s recycled gracefully (rc=0), restarting slot"
+            else
+                crashed="$crashed $s"
+                total_restarts=$((total_restarts + 1))
+                echo "[entrypoint] ERROR: worker #$s (pid $p) exited rc=$rc" >&2
+            fi
         fi
     done
     pids=$survivors
@@ -199,6 +212,19 @@ while [ "$STOP" -eq 0 ]; do
             echo "[entrypoint] worker #$s restarted (${window_count}/${RESTART_MAX} in ${RESTART_WINDOW}s window)" >&2
         done
 
+        alive_n=0
+        for item in $pids; do
+            alive_n=$((alive_n + 1))
+        done
+        write_status "$alive_n" "$total_restarts" "$last_slot" "$last_rc"
+    fi
+
+    # 主动回收的槽位：无条件补位，不计崩溃预算、不做退避（进程是正常退出的）
+    if [ -n "$recycled" ]; then
+        for s in $recycled; do
+            ./start.sh "$@" &
+            pids="$pids $s:$!"
+        done
         alive_n=0
         for item in $pids; do
             alive_n=$((alive_n + 1))

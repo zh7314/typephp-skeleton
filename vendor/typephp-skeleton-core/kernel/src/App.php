@@ -27,6 +27,20 @@ use TypePhpSkeleton\Route\DispatchResult;
 final class App
 {
     /**
+     * 中间件链缓存：`类::方法|路由中间件签名` → 已解析实例列表。
+     *
+     * 链的构成只取决于「handler + 各层中间件类名」，与请求无关；进程常驻时每请求重建
+     * 那几个数组纯属浪费（还要走一遍 `isset` 拼装 + resolver 查表）。
+     * 键里不含路由参数，所以缓存条目数 = 路由数，不会随流量无界增长。
+     *
+     * @var array<string, array<int, MiddlewareInterface>>
+     */
+    private array $chains = [];
+
+    /** 链缓存上限：超过就整体清空（正常项目远到不了，防的是动态注册路由的极端场景） */
+    private const CHAIN_CACHE_MAX = 512;
+
+    /**
      * @param array<int, string> $globalMiddleware 全局中间件类名
      * @param array<string, array<int, string>> $controllerMiddleware 控制器类名 => 中间件类名
      * @param array<string, array<int, string>> $methodMiddleware `类::方法` => 中间件类名
@@ -76,7 +90,7 @@ final class App
             // 路由前阶段：预检、限流之类的「必须早于路由」的判断放这里。
             // 没有这类中间件时不建链，避免给常规请求增加分配。
             if ($this->preRoutingMiddleware !== []) {
-                $instances = $this->resolver->resolve($this->preRoutingMiddleware);
+                $instances = $this->chain('__pre', $this->preRoutingMiddleware);
 
                 return MiddlewareChain::run($instances, $request, new RoutingCore($this));
             }
@@ -158,8 +172,27 @@ final class App
         }
 
         $core = new ControllerCore($this->invoker, $handler, $params, $forceStatus);
-        /** @var array<int, MiddlewareInterface> $instances */
-        $instances = $this->resolver->resolve($middleware);
-        return MiddlewareChain::run($instances, $request, $core);
+        return MiddlewareChain::run($this->chain($methodKey, $middleware), $request, $core);
+    }
+
+    /**
+     * 取（或建）一条中间件链的实例列表。
+     *
+     * @param array<int, string> $classNames
+     * @return array<int, MiddlewareInterface>
+     */
+    private function chain(string $methodKey, array $classNames): array
+    {
+        $key = $classNames === [] ? $methodKey : $methodKey . '|' . implode(',', $classNames);
+        $cached = $this->chains[$key] ?? null;
+        if ($cached !== null) {
+            return $cached;
+        }
+
+        $instances = $this->resolver->resolve($classNames);
+        if (count($this->chains) >= self::CHAIN_CACHE_MAX) {
+            $this->chains = [];
+        }
+        return $this->chains[$key] = $instances;
     }
 }

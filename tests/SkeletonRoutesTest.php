@@ -29,7 +29,10 @@ final class SkeletonRoutesTest extends TestCase
         $response = App::create()->handle(new Request('GET', '/api/test/static'));
 
         self::assertSame(200, $response->status);
-        self::assertStringContainsString('静态文件测试页', $response->body);
+        // Response::file 走零拷贝：body 为空，内容在 $response->file 指向的磁盘文件里
+        self::assertSame('', $response->body);
+        self::assertNotNull($response->file);
+        self::assertStringContainsString('静态文件测试页', (string) file_get_contents($response->file));
         self::assertStringContainsString('text/html', (string) ($response->headers['Content-Type'] ?? ''));
     }
 

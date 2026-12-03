@@ -9,7 +9,12 @@ namespace Config;
  */
 final class Timer
 {
-    /** 总开关；关闭后服务端不启动调度协程（demo 任务也不注册） */
+    /**
+     * 业务任务开关：关闭后不注册 `App\Timer\DemoTimers`。
+     *
+     * ⚠️ 调度协程本身仍然会起：连接池空闲收缩（`pool.sweep`）挂在同一个 TimerService 上，
+     * 那属于框架的内存卫生，不是业务任务。停掉它的方法是停整个服务，不是这个开关。
+     */
     public const ENABLED = true;
 
     /**

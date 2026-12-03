@@ -303,7 +303,8 @@ news/product/video 的列表会把 `content`、`pics`、`seo_*` 整行吐回来�
 - 中间件实例进程内缓存（`MiddlewareResolver.php:32`），每请求只做数组拼装；
 - 控制器签名反射按 `类::方法` 缓存（`ControllerInvoker`）；
 - 静态文件：无扩展名的路径直接短路，不做 `realpath` + `stat`（`StaticFile.php:43`）；
-- 连接池不做 `ping`、不设 `ATTR_PERSISTENT`——池化下这两件事都是负收益；
+- 连接池**不在每次借出时 ping**、不设 `ATTR_PERSISTENT`：每条 SQL 多一次 RTT 是负收益。
+  只有「空闲超过 `pool_probe_seconds`（默认 30s）的连接」才探活，见 §10.2；
 - `HttpServer::dispatch` 只在 `compression` 开启时才读 `accept-encoding`。
 
 ---
@@ -336,3 +337,118 @@ news/product/video 的列表会把 `content`、`pics`、`seo_*` 整行吐回来�
 
 **现网数据库补丁**：`pwsh -NoProfile -File scripts/db-migrate.ps1`（幂等，mysql80 / mysql57 都跑）。
 新建的库由 `02_cms.sql` 直接带上索引和列，不需要再补。
+
+---
+
+## 10. 第二轮：对标 webman / hyperf 的实现差距
+
+对照 `webman-2.2.3`（`workerman\webman-framework`、`webman\redis`）与 `hyperf-3.2.5`
+（`hyperf\pool`、`hyperf\db-connection`、`hyperf\redis`）的源码逐项核对后的结论：
+**路由/配置/中间件实例/控制器签名这些骨架已经预编译的部分没有明显浪费**，
+差距集中在「连接池生命周期」和「响应体零拷贝」两块。本轮把这 4 + 4 项做完，并补了 `max_request`。
+
+### 10.1 静态文件改 sendfile（P0）
+
+原来 `StaticFile::response()` 是 `file_get_contents()` + `$res->end($body)`：1MB 的文件就是
+1MB 的 PHP 堆分配 + 一次用户态拷贝，并发上来先打满内存带宽。
+
+现在 `Response` 多了一个 `?string $file`：
+
+- `StaticFile` / `Response::file()` 只给**路径**，body 留空；
+- `SwooleResponseWriter::write()` 见到 `file` 就 `$res->sendfile($path)`，内核在 socket 上直传；
+- 两者与 gzip 天然互斥：`shouldCompress()` 看的是 body 长度，文件响应 body 为空，恒不压缩
+  （压缩本来也必须把内容读进内存，不可能零拷贝）；
+- `php -S` 开发期没有 sendfile，`Kernel::handleHttpRequest()` 退化成 `readfile()`。
+
+顺带两个小优化：根目录 `realpath()` 从「每请求一次」改为「构造期一次」；`filesize()+filemtime()`
+两次 `stat` 合成一次 `stat()`；扩展名 → MIME 按扩展名缓存。
+
+对照组：webman `Response::withFile()` → workerman sendfile；hyperf `Response::sendfile()`。
+
+### 10.2 连接池借出前探活（P0）
+
+**这是本轮最有价值的一条。** 原来 `ConnectionPool::get()` 只判断 `$pdo instanceof PDO` 就借出，
+而 MySQL `wait_timeout`（默认 28800s）到点是**服务端单方面**断开的：池里躺着的就是死连接，
+借出去执行第一条 SQL 抛 `MySQL server has gone away`，`DB` 虽然会 `discard()`，
+但**这次请求已经 500 了**，没法重试。
+
+现在的策略是**懒探活**：
+
+- 每条连接记 `lastUsedAt`（`spl_object_id` → 时间戳）；
+- 借出时如果空闲时长 > `database.pool_probe_seconds`（默认 30s），先 `SELECT 1`；
+- 探活失败 → **就地换一条新连接**（`total` 槽位不变），对调用方完全透明，不会变成 500；
+- 刚归还的连接（毫秒级间隔）不探——每次 borrow 都 ping 等于每条 SQL 多一次 RTT。
+
+Redis 同构，探活用 `ping()`（`RedisConnection::isAlive()` 本来就有）。
+
+对照组：webman/redis `setHeartbeatChecker(PING)` + `heartbeat_interval=50`；
+hyperf `Pool\Connection::check()`（按 `max_idle_time` 判死）+ `getConnection()` catch 后重试一次。
+
+### 10.3 连接池空闲收缩（P0）
+
+池原来只涨不缩：一次突发把 24 条全建出来，之后一直挂着，4 副本就是 96 条常驻连接白占
+MySQL 的连接数和内存。
+
+`ConnectionPool::sweep()` / `RedisPool::sweep()`：非阻塞抽干空闲队列 → 逐条判断
+「空闲超过 `pool_max_idle_seconds`（默认 120s）且 total > pool_min」→ 关掉，新鲜的放回。
+抽干期间 `total` 不变，别的协程最多在 `pop` 上等一个微秒级窗口，不需要额外锁。
+
+触发方式：kernel 在 `TimerService` 上注册 `pool.sweep`（30s 一次）。**没有新起协程**——
+多一个常驻协程会让 `Co\run` 在 `shutdown()` 后不返回（见 10.5 的坑），而且停机时要单独停它。
+代价是 `Config\Timer::ENABLED` 的语义变了：它现在只管业务 demo 任务，调度协程本身始终在跑。
+
+### 10.4 `package_max_length` / `buffer_output_size`（P0）
+
+`ListenConfig::toServerSettings()` 原来只给 4 个键，Swoole 的这两个值都是默认 **2MB**：
+上传超过 2MB 会被**连接层直接断开**（业务代码看不到请求，也不会有 413），大响应还要多走临时文件。
+
+现在显式配到 8MB（`Config\Server::PACKAGE_MAX_LENGTH` / `BUFFER_OUTPUT_SIZE`），并在启动日志里回显。
+注意这是「三层里最短的板」：网关/前端的上传限制要一起调。
+
+### 10.5 `max_request`（P2，本轮唯一做的 P2）
+
+常驻进程的 PHP 堆只涨不还（碎片、循环引用、第三方静态缓存）。`Config\Server::MAX_REQUEST`
+（默认 200000，0 = 关闭）到点后走**同一条优雅停机路径**：停止 accept → 等在途排空 →
+关长连接 → `shutdown()` → `exit(0)`。entrypoint 把 **rc=0 认成「主动回收」**，
+直接补位、不计崩溃预算、不退避（`restarts` 与 `recycles` 分开计数，`/doctor` 都能看到）。
+
+两个坑，都写进注释了：
+
+1. **`shutdown()` 之后 `start()` 不会自己返回**。实测 drain 打印 `drained` 后进程仍挂着，
+   只是不再 accept，端口被 docker-proxy 接住，后续请求全部挂起、槽位永远不补位。
+   所以主动回收必须显式 `exit(0)`。
+2. **回收不能计入崩溃预算**。4 副本同时回收，在「60s 内 3 次」的窗口里会被判成连续崩溃，
+   容器直接 exit 1。entrypoint 用退出码区分：rc=0 是回收，其余是崩溃。
+
+实测（`TYPEPHP_SERVER_WORKERS=1 TYPEPHP_SKELETON_SERVER_MAX_REQUEST=3`）：
+
+```
+serve: max_request reached (3/3), recycling gracefully
+shutdown: draining (inflight=0) → shutdown: drained (inflight=0)
+[entrypoint] worker #1 recycled gracefully (rc=0), restarting slot
+serve: listening on 0.0.0.0:8080 ...
+```
+
+连续 8 个请求全部 200，`/doctor` 的 `workers` 为 `{"restarts":0,"recycles":2,...}`。
+
+### 10.6 P1 四项微优化
+
+| 项 | 做法 | 说明 |
+|---|---|---|
+| 中间件链预编译 | `App::chain()` 按 `类::方法\|中间件签名` 缓存已解析实例列表 | 键不含路由参数，条目数 = 路由数；`CHAIN_CACHE_MAX=512` 兜底 |
+| 控制器实例缓存 | `ControllerInvoker::controller()` 按类复用 | 代价是契约：**控制器必须无状态**（请求级数据放形参） |
+| 请求体惰性化 | `Request::body()` + `RequestBodyProviderInterface`，Swoole 侧实现 `SwooleRequestBody` | 大上传不读 body 就不产生整包拷贝；JSON 解析仍只做一次 |
+| 静态文件 root / MIME 缓存 | 见 10.1 | — |
+
+⚠️ **破坏性变更**：`Request::$rawBody` 属性删了（无法惰性化），改为 `Request::body()` 方法。
+`jsonBody()` / `flattenedJsonBody()` 内部已改用它，业务侧只读 `post`/`files` 的不受影响。
+
+### 10.7 验证
+
+- `phpunit`：`498 tests / 2467 assertions`（8.0.46）；
+- 新增 `database/tests/ConnectionPoolTest.php`（3 例）：**用 `KILL <id>` 真杀连接**，
+  证明借出时能换新；`sweep()` 能关到 0、且不低于 `pool_min`；
+- 新增 `redis/tests/RedisPoolTest.php`（2 例）：`CLIENT KILL ID` 同法验证；
+- `AOT compile`：`Successfully compiled 166 files`；
+- 冒烟：`/doctor`、`/api/test/{random,admin,static}` 全 200，`/test/demo.html` 615B + ETag + 304 正常；
+- `max_request` 回收链路见 10.5 的实测日志。

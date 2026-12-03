@@ -68,6 +68,24 @@ final class Database
     public const POOL_MAX = 24;
     public const TIMEOUT_SECONDS = 5;
 
+    /**
+     * 空闲连接探活阈值（秒）：借出时发现这条连接空闲超过这么久，就先 `SELECT 1` 验一下。
+     *
+     * 为什么需要：MySQL `wait_timeout`（默认 28800s）到点会**服务端单方面**断开，
+     * 池里躺着的连接已经是死的，借出来执行第一条 SQL 就是 `MySQL server has gone away`，
+     * 这次请求直接 500 且无法重试。空闲越久的连接越可能是死的，所以只在「明显空闲过」时探活，
+     * 刚归还的连接（毫秒级间隔）不探——那样等于每条 SQL 多一次 RTT。
+     */
+    public const POOL_PROBE_SECONDS = 30;
+
+    /**
+     * 空闲连接最长保留（秒）：定时把空闲超过它的连接真正关掉，收缩到 `POOL_MIN`。
+     *
+     * 没有这一条，池只会涨：一次突发把 24 条全部建出来后，空闲连接会一直挂到进程重启，
+     * 4 副本就是 96 条常驻连接白占 MySQL 的连接数与内存。
+     */
+    public const POOL_MAX_IDLE_SECONDS = 120;
+
     /** 慢查询阈值（毫秒）：超过就写一条 warning 到 sql channel */
     public const SLOW_QUERY_MS = 100;
 

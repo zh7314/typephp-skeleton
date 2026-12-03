@@ -18,11 +18,21 @@ use TypePhpSkeleton\Contracts\Response;
  *
  * ⚠️ 用 `ReflectionMethod` 读签名，并且**只在首次调用时读**（按 `类::方法` 缓存），
  *    AOT 下反射元数据来自编译期注册的 persistent class，不要每次请求都反射。
+ *
+ * 控制器实例同样进程内复用：路由是固定的，类不变、构造器无参，每请求 `new` 只是白付一次
+ * 分配 + 属性初始化。**代价是一条契约：控制器必须无状态**——不要在控制器属性里放请求级数据
+ * （当前请求放在形参 `Request` 里，本来就该这么写）。有状态需求的（缓存、计数器）放 Service。
  */
 final class ControllerInvoker
 {
     /** @var array<string, array<int, array<string, mixed>>> */
     private array $signatures = [];
+
+    /** @var array<string, object> 控制器类名 => 实例 */
+    private array $controllers = [];
+
+    /** 实例缓存上限（正常项目几十个控制器；超了整体清空，防动态类名把内存吃穿） */
+    private const CONTROLLER_CACHE_MAX = 256;
 
     /**
      * @param array<int, mixed> $handler `[类名, 方法名]`
@@ -36,7 +46,7 @@ final class ControllerInvoker
             throw new \InvalidArgumentException('invalid controller handler');
         }
 
-        $controller = new $class();
+        $controller = $this->controller($class);
         $signature = $this->signature($class, $method);
 
         // 快路径：签名只有 (Request) —— 绝大多数动作方法都是这样，跳过参数数组拼装
@@ -79,6 +89,25 @@ final class ControllerInvoker
 
         $result = $controller->{$method}(...$args);
         return ResponseNormalizer::normalize($result);
+    }
+
+    /**
+     * 取（或建）控制器实例。
+     *
+     * 注意：只有当**构造器无参**时才安全——`new $class()` 不带参数，构造器有必填参数的控制器
+     * 本来就走不通（A7 容器之后由容器负责），这里不改变这个前提。
+     */
+    private function controller(string $class): object
+    {
+        $cached = $this->controllers[$class] ?? null;
+        if ($cached !== null) {
+            return $cached;
+        }
+        $instance = new $class();
+        if (count($this->controllers) >= self::CONTROLLER_CACHE_MAX) {
+            $this->controllers = [];
+        }
+        return $this->controllers[$class] = $instance;
     }
 
     /**

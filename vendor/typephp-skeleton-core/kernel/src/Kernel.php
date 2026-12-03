@@ -42,6 +42,11 @@ final class Kernel
         foreach ($response->headers as $name => $value) {
             header($name . ': ' . $value);
         }
+        // 文件响应（sendfile 通道）在 php -S 下没有 sendfile，这里退化成 readfile
+        if ($response->file !== null) {
+            readfile($response->file);
+            return;
+        }
         echo $response->body;
     }
 
@@ -70,16 +75,27 @@ final class Kernel
 
         $wsPath = (string) \TypePhpSkeleton\Config\Repository::get('server.websocket_path', '/ws');
 
-        // D4：定时任务宿主。关闭开关时传 null，服务端不会起调度协程。
-        $timers = null;
+        // D4：定时任务宿主。**始终创建**——池维护（空闲收缩）挂在这里，属于框架自身的内存卫生，
+        // 不能因为业务关掉了 demo 任务就停掉；`timer.enabled` 现在只决定 App\Timer\DemoTimers 是否注册。
+        $timers = new \TypePhpSkeleton\Server\Timer\TimerService(
+            (float) \TypePhpSkeleton\Config\Repository::get('timer.sweep_seconds', 0.05),
+            null,
+            static function (string $name, \Throwable $e): void {
+                echo 'timer: task failed name=' . $name . ' ' . $e->getMessage() . "\n";
+            },
+        );
+
+        // 连接池空闲收缩：每 30s 把空闲超过 max_idle 的连接关回 pool_min。
+        // 没有它，一次突发建出来的连接会一直挂到进程重启（4 副本 × 24 = 96 条常驻）。
+        $timers->tick('pool.sweep', 30.0, static function (): void {
+            $closed = \TypePhpSkeleton\Database\ConnectionPool::sweepAll()
+                + \TypePhpSkeleton\Redis\RedisPool::sweepAll();
+            if ($closed > 0) {
+                echo 'timer: pool sweep closed=' . $closed . "\n";
+            }
+        });
+
         if ((bool) \TypePhpSkeleton\Config\Repository::get('timer.enabled', true)) {
-            $timers = new \TypePhpSkeleton\Server\Timer\TimerService(
-                (float) \TypePhpSkeleton\Config\Repository::get('timer.sweep_seconds', 0.05),
-                null,
-                static function (string $name, \Throwable $e): void {
-                    echo 'timer: task failed name=' . $name . ' ' . $e->getMessage() . "\n";
-                },
-            );
             \App\Timer\DemoTimers::boot($timers);
         }
 

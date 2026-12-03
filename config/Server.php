@@ -48,6 +48,36 @@ final class Server
     public const BACKLOG = 2048;
     public const MAX_IDLE_TIME = 60;
 
+    /**
+     * 单个请求的最大字节数（Swoole `package_max_length`，默认只有 2MB）。
+     *
+     * 这是**连接层**上限，不是业务层的 413：超了 Swoole 直接断连接，业务代码看不到请求。
+     * 上传类接口放开到多少，这里就得跟到多少；调后端/网关的上传限制也要同步，
+     * 否则三层里最短的那块板决定实际能力。
+     */
+    public const PACKAGE_MAX_LENGTH = 8388608;
+
+    /**
+     * 单次响应写出缓冲上限（Swoole `buffer_output_size`，默认 2MB）。
+     *
+     * 超过它的大响应会走临时文件/分片，多一次落盘 IO。静态文件走 sendfile 之后
+     * 这个值主要影响 JSON 列表接口，8MB 已经远超合理响应体。
+     */
+    public const BUFFER_OUTPUT_SIZE = 8388608;
+
+    /**
+     * 单副本处理多少个请求后主动优雅重启（0 = 关闭）。
+     *
+     * 常驻进程的 PHP 堆只会涨不会还：长跑之后碎片化、被 `gc` 漏掉的循环引用、
+     * 第三方库的静态缓存都在累积。`max_request` 是唯一能真正把内存打回初始水位的手段，
+     * 思路与 php-fpm 的 `pm.max_requests`、Swoole 的 `max_request` 一致。
+     *
+     * 取值口径：正常流量下一天重启 1–2 次即可，默认 200000；压测时想观察重启路径可临时调小。
+     * 重启走的是**优雅停机**（等在途请求排空 → 关长连接 → shutdown），
+     * 由 entrypoint 识别 rc=0 后补位，不计入崩溃预算。
+     */
+    public const MAX_REQUEST = 200000;
+
     /** 优雅停机：收到 SIGTERM 后等待在途请求排空的上限（秒），超时强制退出 */
     public const GRACEFUL_TIMEOUT = 10;
 
