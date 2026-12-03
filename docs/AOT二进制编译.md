@@ -350,7 +350,137 @@ docker compose up -d app
 
 ---
 
-## 本机实测记录
+## 十二、单文件 musl 静态（已跑通：自建 builder）
+
+### 12.1 怎么跑
+
+```powershell
+# 直接拉 tinywan/typephp-builder:alpine 会超时（registry-1.docker.io 连不上），走 rat.dev 源
+docker pull hub.rat.dev/tinywan/typephp-builder:alpine
+docker tag  hub.rat.dev/tinywan/typephp-builder:alpine tinywan/typephp-builder:alpine
+
+docker run --rm --platform linux/amd64 `
+  -v "D:\php_code\typephp-skeleton:/workspace" `
+  -e TYPEPHP_OUTPUT_DIR=dist-static -e TYPEPHP_OUTPUT_NAME=typephp-skeleton `
+  -e TYPEPHP_FORCE=1 -e TYPEPHP_STATIC=1 `
+  tinywan/typephp-builder:alpine
+```
+
+### 12.2 编译确实成功了
+
+```text
+Successfully compiled 169 files
+clang ... -static -B '/opt/typephp/vendor/swoole/phpx/full-static/sdk/lib/musl' \
+      --target=x86_64-unknown-linux-musl -lphpx -lphp
+Build successful: /native/.../bin/typephp-skeleton
+[INFO] Packaging full-static single binary...
+  ELF 64-bit LSB executable, x86-64, statically linked, stripped
+[SUCCESS] 🎉 Full-static AOT binary created at 'dist-static'
+```
+
+`dist-static/` 只有六项，合计 **28.0 MB**：
+
+| 项 | 体积 |
+|---|---|
+| `typephp-skeleton`（单文件） | 27.9 MB |
+| `config/` `public/` `support/` `runtime/` | 70 KB |
+| `start.sh` | 343 B |
+
+`ldd` 返回 `Not a valid dynamic program` —— 确实是静态链接。
+
+### 12.3 官方镜像出的单文件：能编出来，但启动就挂
+
+```text
+Warning: Cannot load module "typephp_typephp_skeleton" because required module "pdo_mysql" is not loaded
+Fatal error: Failed to startup module [typephp_typephp_skeleton]
+```
+
+`alpine:3.20`、`tinywan/typephp-builder:alpine` 里表现一致。
+
+### 12.4 根因：镜像自带的静态 PHP 里没有 pdo_mysql、没有 swoole
+
+实测 `php -m`，这个镜像的 PHP 只有 29 个模块：
+
+```text
+Core ctype curl date dom filter hash json lexbor libxml mbstring openssl pcntl
+pcre Phar posix random readline Reflection session SimpleXML SPL standard
+tokenizer uri xml OPcache zlib
+```
+
+**缺 `pdo_mysql`、`swoole`、`redis`——正好是本项目必须的三个。**
+
+全静态模式下 `dist-static/` 里没有 `ext/` 目录，扩展不能外挂 `.so`，只能编进镜像里那份预编译的 `full-static/sdk/lib/libphp.a`。tctb 生成的最终链接命令又是固定的：
+
+```text
+clang ... -static --target=x86_64-unknown-linux-musl -lphpx -lphp
+```
+
+它不会替我们加 `-lssl -lcurl -lcares`。所以**任何新依赖都必须先并进 `libphp.a`**。
+
+### 12.5 解决：自建 static builder，把缺的扩展编进 SDK
+
+做法见 `docker/builder-static/`（`Dockerfile` + `build-sdk.sh`），思路是"重编 SDK 而不是改 tctb"：
+
+1. 以 `tinywan/typephp-builder:alpine` 为基础（它自带 1.35 GB 的 full-static SDK 和 musl 工具链）；
+2. 源码编**非 LTO** 的 brotli 与 curl；
+3. 把 swoole 6.3.0、phpredis 6.3.0 塞进 `php-src/ext`，`buildconf --force` 后重新 `./configure`，额外打开
+   `--with-openssl`、`--with-curl`、`--enable-pdo --with-pdo-mysql=mysqlnd`、`--enable-swoole`、`--enable-redis`；
+4. `make -j libphp.la` 只出静态归档，再用 `ar` 把 `libssl/libcrypto/libcurl/libbrotli*/libcares/libz/libonig/libc/libstdc++` 全部并进 `libphp.a`；
+5. 重编 `libphpx.a`、同步头文件，最后 `nm` 自检 5 个模块入口。
+
+产物（`dist-static/`）：
+
+| 项 | 值 |
+|---|---|
+| 单文件 `typephp-skeleton` | **40.26 MB**（静态、stripped） |
+| 整个目录 | 40.33 MB |
+| 内置 | PHP 8.5.0、Swoole 6.3.0、phpredis 6.3.0、OpenSSL 3.5.10、libcurl 8.11.1、c-ares、brotli、mysqlnd |
+
+### 12.6 首次跑通的验证（`alpine:3.20` 纯净容器）
+
+```text
+/doctor           200  {"php":"8.5.0","sapi":"embed","pdo_mysql":true,"swoole":true}
+/doctor?aot=1     200  "aot":{"ok":true,"total":16,"required":12,"required_failed":0,"failed":0}
+/api/test/random  200
+/api/test/static  200
+/api/test/admin   200  ← 真查了 MySQL
+```
+
+另外两条针对性验证：
+
+- **Redis**：接进 `typephp-skeleton_default` 网络后 `ws/sse relay` 全部订阅成功（接了 phpredis）。
+- **caching_sha2 + TLS**：在 mysql80 上建 `REQUIRE SSL` + `caching_sha2_password` 的账号，改产物配置指过去，`/api/test/admin` 仍 200。MySQL 端强制 TLS，能连通就说明 mysqlnd 的 TLS 握手和 caching_sha2 全流程是通的（靠镜像自带 openssl）。
+
+### 12.7 五处实际踩到的坑
+
+1. **swoole 的 configure 强制查 `libssl`**：报 `Package requirements (libssl) were not met`。加 `openssl-dev openssl-libs-static`。
+2. **phpredis 6.1.0 在新 PHP 上编不过**：`ext/standard/php_smart_string.h: No such file`（PHP 8 早就删了）。换 6.3.0，实测 6.3.0 / 6.4.0RC2 都能在 8.5 下编。
+3. **Alpine 的 `brotli-static`、`libpsl-static` 是 GCC LTO 瘦对象**：最终链接直接调 `ld` 不带 `-plugin`，报 `plugin needed to handle lto object`；手动补 `-plugin` 又触发 `lto_wrapper_argv` 断言。只能自己编不带 LTO 的 brotli，再用"不带 psl/idn2/zstd"的 curl 替掉 `curl-static`。
+4. **PHP 的 libcurl 探测只链 `-lcurl`**：静态 libcurl 的传递依赖没跟上就报 `The libcurl check failed`。configure 前把 `curl-config --static-libs` 塞进 `LIBS`。
+5. **`start.sh` 是 `#!/usr/bin/env bash`**：`alpine:3.20` 没 bash，`/app/start.sh serve` 直接 `exec 127`。要么装 bash，要么直接跑二进制 `./typephp-skeleton serve`。
+
+### 12.8 命令（构建 + 部署）
+
+```powershell
+# ① 构建一次静态 builder（约 12 分钟，1.67 GB）
+docker build --platform linux/amd64 -t typephp-skeleton/builder-static:0.2.0 docker/builder-static
+
+# ② 出单文件（约 1 分钟，169 单元）
+docker run --rm --platform linux/amd64 `
+  -v "D:/php_code/typephp-skeleton:/workspace" `
+  -e TYPEPHP_OUTPUT_DIR=dist-static -e TYPEPHP_OUTPUT_NAME=typephp-skeleton `
+  -e TYPEPHP_FORCE=1 -e TYPEPHP_STATIC=1 `
+  typephp-skeleton/builder-static:0.2.0
+
+# ③ 部署：任何 linux/amd64 容器都行，不用装 PHP
+docker run -d -p 8080:8080 -w /app `
+  -v "D:/php_code/typephp-skeleton/dist-static:/app" `
+  alpine:3.20 /app/typephp-skeleton serve
+```
+
+要 `./start.sh serve` 那条老用法，就把最后一行换成 `-w /app alpine:3.20 sh -c "apk add -q bash && /app/start.sh serve"`。
+
+---
 
 **日期**：2026-12-03　**机器**：ZX（Windows，PowerShell 7）　**HEAD**：`7ae3a14`
 

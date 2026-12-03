@@ -1,6 +1,7 @@
 # tpc 编译中间产物
 build/
 dist/
+dist-static/
 bin/
 
 # Composer：第三方依赖由 composer install 生成，不入库；
