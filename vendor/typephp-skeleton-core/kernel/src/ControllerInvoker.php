@@ -14,32 +14,28 @@ use TypePhpSkeleton\Contracts\Response;
  * - 形参类型是 `Contracts\Request` → 注入请求对象，位置随意；
  * - 形参名能在路由参数里找到同名值 → 注入并按形参类型转换（int/float/bool/string）；
  * - 找不到 → 用形参默认值；没有默认值 → 抛 `MissingRouteParameterException`（App 会转 400）；
- * - 形参类型是其它类 → 抛 `UnsupportedParameterException`（依赖注入留给 A7 容器）。
+ * - 形参类型是其它类 → 抛 `UnsupportedParameterException`（动作方法的依赖注入不做：服务走构造器注入）。
  *
  * ⚠️ 用 `ReflectionMethod` 读签名，并且**只在首次调用时读**（按 `类::方法` 缓存），
  *    AOT 下反射元数据来自编译期注册的 persistent class，不要每次请求都反射。
  *
- * 控制器实例由 `Container` 持有（进程级单例）：路由是固定的，类不变，每请求 `new` 只是白付一次
- * 分配 + 属性初始化。**代价是一条契约：控制器必须无状态**——不要在控制器属性里放请求级数据
+ * 控制器实例来自**生成期装配表**（`App\Generated\Wire::controllers()`，由 `tools/wire/generate.php`
+ * 按 provider 图生成）：路由是固定的，类不变，实例在 worker 内只构造一次。这里只剩一次数组读，
+ * 没有容器、没有工厂闭包、没有 `new $class` 的兜底分支——忘登记就是启动即错，不会拖到某个请求才 500。
+ * **代价是一条契约：控制器必须无状态**——不要在控制器属性里放请求级数据
  * （当前请求放在形参 `Request` 里，本来就该这么写）。有状态需求的（缓存、计数器）放 Service，
- * 由容器显式 `bind()` 后注入。
+ * 在 `app/Wire/Providers.php` 里声明后按构造器注入。
  */
 final class ControllerInvoker
 {
     /** @var array<string, array<int, array<string, mixed>>> */
     private array $signatures = [];
 
-    private readonly Container $container;
-
-    public function __construct(?Container $container = null)
+    /**
+     * @param array<string, object> $controllers `类名 => 实例`，由生成代码提供
+     */
+    public function __construct(private readonly array $controllers = [])
     {
-        $this->container = $container ?? new Container();
-    }
-
-    /** 暴露容器，便于装配阶段登记服务（`App::create()` 与测试用） */
-    public function container(): Container
-    {
-        return $this->container;
     }
 
     /**
@@ -100,15 +96,22 @@ final class ControllerInvoker
     }
 
     /**
-     * 取（或建）控制器实例：交给容器，命中实例表就是一次数组查找。
+     * 取控制器实例：生成期装配表里的一次数组读。
      *
-     * 未显式 `bind()` 的控制器走容器的无参构造兜底；构造器有必填参数的控制器
-     * 必须在装配阶段注册（`$container->bind(Foo::class, fn () => new Foo($bar))`），
-     * 否则容器会抛「requires constructor arguments」。
+     * 表是 `App\Generated\Wire::controllers()` 的产物；没登记只有两种原因——
+     * 路由指向了不存在的类，或加了控制器却没重新生成装配代码。
      */
     private function controller(string $class): object
     {
-        return $this->container->get($class);
+        $controller = $this->controllers[$class] ?? null;
+        if ($controller === null) {
+            throw new \RuntimeException(
+                'controller not registered in generated wire: ' . $class
+                . ' (run: php tools/wire/generate.php)'
+            );
+        }
+
+        return $controller;
     }
 
     /**

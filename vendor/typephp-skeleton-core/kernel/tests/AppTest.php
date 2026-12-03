@@ -73,7 +73,7 @@ final class AppTest extends TestCase
         return new App(
             router: $router,
             resolver: new MiddlewareResolver(),
-            invoker: new ControllerInvoker(),
+            invoker: new ControllerInvoker([FixtureController::class => new FixtureController()]),
             static: new StaticFile($this->staticRoot),
             exceptions: new ExceptionHandler($debug),
             globalMiddleware: $global,
@@ -292,7 +292,7 @@ final class AppTest extends TestCase
         $app = new App(
             router: Router::fromRoutes(['GET /plain' => [FixtureController::class, 'plain']]),
             resolver: $resolver,
-            invoker: new ControllerInvoker(),
+            invoker: new ControllerInvoker([FixtureController::class => new FixtureController()]),
             static: new StaticFile($this->staticRoot),
             exceptions: new ExceptionHandler(false),
             globalMiddleware: [GlobalMiddleware::class],

@@ -4,9 +4,9 @@ declare(strict_types=1);
 
 namespace App\Controller;
 
+use App\Service\AdminRepository;
 use TypePhpSkeleton\Contracts\Request;
 use TypePhpSkeleton\Contracts\Response;
-use TypePhpSkeleton\Database\DB;
 
 /**
  * 骨架自带的三个测试接口，分别覆盖三条最基本链路：
@@ -17,9 +17,16 @@ use TypePhpSkeleton\Database\DB;
  *
  * 刻意保持最小：不碰业务表、不写缓存、不产生副作用。要验缓存 / 队列 / 事件，
  * 请在自己的业务项目里加接口，或用对应包的 PHPUnit。
+ *
+ * 构造器有依赖：由 `App\Wire\Providers::testController()` 装配，生成到
+ * `App\Generated\Wire::controllers()`；仍然必须无状态（实例在 worker 内复用）。
  */
 final class TestController
 {
+    public function __construct(private readonly AdminRepository $adminRepository)
+    {
+    }
+
     /**
      * 最小 JSON 往返冒烟（不碰 IO）。
      */
@@ -42,15 +49,7 @@ final class TestController
      */
     public function admin(Request $request): Response
     {
-        /** @var array<string, mixed> $row */
-        $row = DB::run(static function (\PDO $pdo): array {
-            $stmt = $pdo->query(
-                'SELECT id, username, display_name, role, created_at FROM typephp_test.admin ORDER BY RAND() LIMIT 1'
-            );
-            $row = $stmt->fetch(\PDO::FETCH_ASSOC);
-
-            return $row === false ? [] : $row;
-        }, (int) \TypePhpSkeleton\Config\Repository::get('database.default_server', 1));
+        $row = $this->adminRepository->random();
 
         if ($row === []) {
             return Response::error('admin 表为空或不存在（检查 mysql80 初始化 SQL 是否已执行）', 404);

@@ -515,6 +515,9 @@ serve: listening on 0.0.0.0:8080 ...
 
 ## 12. 第四轮：零反射 DI 容器（A7），先量后做
 
+> **已被 §13 取代**：这一节记录的是「运行时容器」形态（闭包工厂 + 实例表），性能对照仍然有效，
+> 但装配方式后来改成了 Wire 形态（生成代码）。保留此节作为对照与「为什么换」的上下文。
+
 ### 12.1 先立靶子：容器到底值多少钱
 
 改之前先用微基准把「一次控制器调用」的成本量出来（`.doubao/bench-invoke.php`，20 万次）：
@@ -571,3 +574,121 @@ $container->get(FooService::class);   // 命中实例表 = 一次数组查找
 - 门禁 11 道全过：`513 tests / 2502 assertions`（双库）、`AOT compile: 167 files`（+Container）、冒烟 `aot ok, 3 endpoints 200, restarts 0`；
 - 新增 `kernel/tests/ContainerTest.php`（9 例）：单例语义、工厂依赖链、无参兜底、必填参数报错可读、工厂必须返回对象、`instance()` 优先、`forget`/`reset` 语义、`has`/`ids`；
 - 性能对照见 12.1/12.2。
+
+---
+
+## 13. 第五轮：把「零反射容器」改成 Wire 形态（生成代码）
+
+### 13.1 上一轮错在哪
+
+第四轮做的是**运行时容器**：`bind()` 存闭包、`get()` 先查实例表再跑工厂，未注册走无参构造兜底。
+它是 GoFrame `gcontainer` / go-zero `ServiceContext` 那一类——**依赖关系存成数据，运行期才解析**。
+
+实测它不慢（+9ns），但它有三个结构性问题：
+
+1. **缺依赖的报错发生在运行期**，而且是第一次请求到那条路由时——不是构建时；
+2. 工厂闭包形参是容器，依赖关系只能靠读闭包体，`get()` 拿到的类型是否正确全靠人；
+3. 它天生是「惰性」的：构造顺序、构造次数都取决于调用顺序，想静态分析也分析不了。
+
+google/wire 的答案相反：**构建期把图算好，生成一段显式的 `new` 链**，运行期没有容器。
+
+### 13.2 现在的形态
+
+三件套：
+
+```text
+app/Wire/Providers.php      手写：一个静态方法 = 一种类型，参数是它的依赖
+tools/wire/generate.php     构建期：读 provider + 路由表，算闭包与拓扑序，生成代码
+app/Generated/Wire.php      生成物：一串显式 new，最后返回 类名 => 实例 的表（提交进仓库）
+```
+
+生成物长这样（骨架当前的真实输出）：
+
+```php
+final class Wire
+{
+    public static function controllers(): array
+    {
+        $indexController = new \App\Controller\IndexController();
+        $adminRepository = \App\Wire\Providers::adminRepository();
+        $testController = \App\Wire\Providers::testController($adminRepository);
+
+        return [
+            \App\Controller\IndexController::class => $indexController,
+            \App\Controller\TestController::class => $testController,
+        ];
+    }
+}
+```
+
+规则与 wire 一致：
+
+- **根是控制器**：从 `Config\Route` 注册的 handler 出发做闭包，没被用到的 provider 不进生成物；
+- **共享依赖只构造一次**：同一类型在整张表里只出现一次赋值（进程级单例由此而来，不需要再搞实例表）；
+- **拓扑序**：依赖先赋值，消费者后赋值；
+- **无参类可以省 provider**：直接 `new`，但构造器一旦有必填参数就必须显式声明 provider。
+
+`ControllerInvoker` 因此只剩一次数组读（`$this->controllers[$class]`），`Container` 类与它的 9 个测试一起删掉了。
+
+### 13.3 性能对照
+
+微基准（`ControllerInvoker::invoke()`，20 万次，同机三次取中位数）：
+
+| 项 | 第四轮：运行时容器 | 第五轮：Wire 生成 |
+| --- | --- | --- |
+| 平均 | 0.887 µs | 0.876 µs |
+
+端到端（单副本 `TYPEPHP_SERVER_WORKERS=1`、`c=4`、8000 请求，两个容器交替各 3 轮）：
+
+| 轮次 | 容器版 p50 / rps | Wire 版 p50 / rps |
+| --- | --- | --- |
+| 1 | 280 µs / 13413 | 276 µs / 13400 |
+| 2 | 279 µs / 13421 | 275 µs / 13695 |
+| 3 | 281 µs / 13198 | 276 µs / 13696 |
+| 中位数 | **280 µs / 13413 rps** | **276 µs / 13696 rps** |
+
+**结论：省下的是「一次容器查找 + 一次分支」，-4 µs（-1.4%）在噪声带边缘，3 轮方向一致但不值得当作卖点。**
+Wire 的价值在别处：依赖错误提前到生成阶段、运行期零反射、装配代码可读、AOT 编译期就能看到全部构造。
+
+### 13.4 生成期就会失败的四类错误
+
+`php tools/wire/generate.php` 会直接退出，而不是留到线上：
+
+| 错误 | 触发 | 报错信息（节选） |
+| --- | --- | --- |
+| 缺依赖 | 控制器构造器要 `AdminRepository` 但没人提供 | `构造器参数 $adminRepository 需要 App\Service\AdminRepository，但没有 provider 提供它` |
+| 成环 | `A → B → A` | `依赖成环：A -> B -> A` |
+| 标量参数 | `provider(int $port)` | `参数 $port 是内置类型 int：标量配置请在 provider 方法体里自己读 Repository::get()` |
+| 重复提供 | 两个方法都返回同一类型 | `被多个 provider 重复提供` |
+
+门禁新增一道 **`wire generated`**：`php tools/wire/generate.php --check`，生成物和 Providers/路由不一致就直接挂
+（等价于 CI 里的 `wire check`），防止「改了 provider 忘了重新生成」上线才发现控制器没登记。
+
+### 13.5 约束
+
+1. **只放无状态服务与池，不放连接**：`PDO` / `RedisConnection` 是单条物理连接，被单例长期持有会跨协程串线，
+   还会和池的探活/收缩打架——这条从第四轮延续，换形态不改变物理事实；
+2. **请求级数据不进 provider**，走形参 `Request`；
+3. **provider 方法体里不要做 IO**：它在 worker 启动时各跑一次，慢查询会拖慢冷启动；
+4. **生成物提交进仓库**：线上不跑生成器，AOT 也只认生成后的那份代码；
+5. 控制器必须无状态（原契约）。
+
+### 13.6 与 Go 生态的对应
+
+| 做法 | 代表 | 解析时机 |
+| --- | --- | --- |
+| 生成代码 | google/wire | 构建期（AST 分析 → `wire_gen.go`） |
+| 手写字段 | go-zero `svc.ServiceContext` | 写代码时 |
+| 单例门面 | GoFrame `g.DB()`、`g.Redis()` | 首次调用（账在库里，不在容器） |
+| 反射容器 | Uber fx/dig、Goravel | 运行期 |
+
+骨架现在站在第一列：和 wire 一样，用构建期换运行期的确定性。差别只有一个——wire 解析 Go AST，
+这里解析 PHP 反射，但都只发生在构建期，生成的代码里一行反射都没有。
+
+### 13.7 验证
+
+- 门禁 12 道全过：`512 tests / 2507 assertions`（mysql80 + mysql57）、`AOT compile: 169 files`、冒烟
+  `aot ok, 3 endpoints 200, restarts 0`；
+- 生成器测试 8 例（`tests/WireGeneratorTest.php`）：拓扑序、共享依赖只构造一次、`write`/`isUpToDate`，
+  以及缺依赖/成环/标量/默认值/重复提供五类错误的报错内容；
+- 性能对照见 13.3。

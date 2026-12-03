@@ -81,7 +81,7 @@ final class SelfCheck
         $paramApp = new App(
             Router::fromCollector($paramCollector),
             new \TypePhpSkeleton\Kernel\MiddlewareResolver(),
-            new \TypePhpSkeleton\Kernel\ControllerInvoker(),
+            new \TypePhpSkeleton\Kernel\ControllerInvoker(\App\Generated\Wire::controllers()),
             new \TypePhpSkeleton\Kernel\StaticFile((string) \TypePhpSkeleton\Config\Repository::get('server.public_path', 'public')),
             new \TypePhpSkeleton\Kernel\ExceptionHandler(false),
         );

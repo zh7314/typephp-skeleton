@@ -79,6 +79,13 @@ Invoke-Gate 'config keys' {
     (($out -split "`n") | Select-String -Pattern '注册' | Select-Object -First 1).Line
 }
 
+# 1.7) 装配代码新鲜度（Wire 形态）：Providers / 路由改了却没重新生成，运行期会「控制器未登记」
+Invoke-Gate 'wire generated' {
+    $out = php tools/wire/generate.php --check 2>&1 | Out-String
+    Assert-True ($LASTEXITCODE -eq 0) '生成代码已过期：跑 php tools/wire/generate.php 并提交 app/Generated/Wire.php'
+    Get-MatchLine $out 'wire:'
+}
+
 # 2) 代码风格
 Invoke-Gate 'php-cs-fixer' {
     $out = php vendor/bin/php-cs-fixer fix --dry-run --diff 2>&1 | Out-String
