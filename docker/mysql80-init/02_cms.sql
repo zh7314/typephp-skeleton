@@ -34,7 +34,9 @@ CREATE TABLE `admin` (
   `update_at` datetime NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP COMMENT '更新时间',
   `token` varchar(32) CHARACTER SET utf8mb4 COLLATE utf8mb4_general_ci DEFAULT NULL COMMENT 'token',
   PRIMARY KEY (`id`) USING BTREE,
-  UNIQUE KEY `name` (`name`)
+  UNIQUE KEY `name` (`name`),
+  -- 每个后台请求都按 token 查一次（AdminAuthService::adminByToken），没有索引就是全表扫
+  KEY `idx_token` (`token`) USING BTREE
 ) ENGINE=InnoDB AUTO_INCREMENT=10 DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_general_ci COMMENT='管理员表';;
 
 DROP TABLE IF EXISTS `admin_group`;
@@ -357,8 +359,10 @@ CREATE TABLE `request_log` (
   `header` text CHARACTER SET utf8mb4 COLLATE utf8mb4_general_ci COMMENT '请求header',
   `data` mediumtext CHARACTER SET utf8mb4 COLLATE utf8mb4_general_ci COMMENT '返回的数据 不包含data',
   `return_at` datetime DEFAULT NULL COMMENT '返回结果的时间',
+  `duration_ms` int unsigned DEFAULT NULL COMMENT '本次请求耗时（毫秒），写 return_at 时算好；历史行为 NULL',
   PRIMARY KEY (`id`) USING BTREE,
-  KEY `idx_create_at` (`create_at`) USING BTREE
+  KEY `idx_create_at` (`create_at`) USING BTREE,
+  KEY `idx_duration_ms` (`duration_ms`) USING BTREE
 ) ENGINE=InnoDB AUTO_INCREMENT=17 DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_general_ci COMMENT='请求日志表';;
 
 DROP TABLE IF EXISTS `seo`;

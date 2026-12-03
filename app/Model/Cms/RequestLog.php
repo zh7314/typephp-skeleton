@@ -9,7 +9,8 @@ use TypePhpSkeleton\Orm\Model;
 /**
  * 请求日志（`typephp_cms.request_log`，原库用 utf8mb4_unicode_ci，初始化脚本已统一成 general_ci）。
  *
- * `data` 是 mediumtext，存响应体；`return_at` 与 `create_at` 的差就是耗时。
+ * `data` 是 mediumtext，存响应体；`duration_ms` 在写 `return_at` 时算好
+ * （慢请求查询直接按这一列过滤 + 索引，不再对每一行做 TIMESTAMPDIFF）。
  */
 final class RequestLog extends Model
 {
@@ -38,4 +39,6 @@ final class RequestLog extends Model
     public ?string $data = null;
 
     public ?string $return_at = null;
+
+    public ?int $duration_ms = null;
 }
