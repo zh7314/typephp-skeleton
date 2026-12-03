@@ -1,0 +1,418 @@
+# TypePHP 二进制（AOT）编译手册
+
+> 读者对象：要在这台 Windows 机器上把 `typephp-skeleton` 编成原生二进制的人。
+> 一句话：**`docker compose run --rm builder-glibc` 一条命令出 `dist/`，`dist/start.sh` 直接跑。**
+> 本文命令均为 PowerShell（pwsh），在仓库根目录执行。
+
+---
+
+## 一、三条命令，先跑通再读细节
+
+```powershell
+cd D:\php_code\typephp-skeleton
+
+# 1) 编译：出 dist/ 便携包（二进制 + 依赖库 + 扩展 + php.ini + 启动器）
+docker compose run --rm builder-glibc
+
+# 2) 运行：把 dist/ 挂进容器启动（不要在 Windows 宿主机直接跑 start.sh，原因见 7.1）
+docker run -d --rm --name aot-verify -p 8081:8080 `
+  -v "D:\php_code\typephp-skeleton\dist:/app" ubuntu:22.04 /app/start.sh serve
+
+# 3) 验证：AOT 语言级检查必须 required_failed = 0
+curl.exe -s "http://127.0.0.1:8081/doctor?aot=1"
+```
+
+要**可交付镜像**（而不是目录）时，把第 1 步换成 `docker compose build app`，见第四节。
+
+---
+
+## 二、编译链的三层结构
+
+```
+  docker/builder/Dockerfile                    ← 编译引擎镜像（只在换机/升级时构建一次）
+  tinywan/typephp-webman-builder:v0.9.4-fixed
+        + Swoole 6.3.0（源码编译，协程内核）
+        ↓ docker build -t typephp-skeleton/builder:0.1.0
+  ┌─────────────────────────────────────────────────────┐
+  │ builder 镜像里的 /entrypoint.sh（引擎自带，不在本仓库） │
+  │   1. /workspace 同步到容器原生存储（规避 Windows 挂载 I/O）│
+  │   2. tpc project.yml 编译 → 原生二进制                  │
+  │   3. ldd 追依赖，打包 dist/ 便携目录                     │
+  └─────────────────────────────────────────────────────┘
+        ↓ 产物：dist/
+  ┌─────────────────────────────────────────────────────┐
+  │ typephp-skeleton.bin   主程序（5.5 MB 左右）            │
+  │ typephp-skeleton       启动器（290 B shell）           │
+  │ libphp.so / libphpx.so PHP 运行时与 TypePHP 胶水        │
+  │ lib/                  全部 .so（RPATH 已修为 $ORIGIN）  │
+  │ ext/                  pdo_mysql、swoole、redis 等扩展   │
+  │ php.ini               扩展注册 + opcache + 时区         │
+  │ config/ public/ support/ runtime/  运行期资源           │
+  │ start.sh              设 PHPRC / LD_LIBRARY_PATH 并 exec│
+  └─────────────────────────────────────────────────────┘
+        ↓ docker compose build app（多阶段）
+  typephp-skeleton/app:0.1.0   318 MB，ubuntu:22.04 底座
+```
+
+要点：**编译发生在 builder 容器里，产物落在宿主机的 `dist/`**（compose 把 `./` 挂到 `/workspace`），所以宿主机不需要装 tpc、g++、PHP 运行时。
+
+---
+
+## 三、方式一：只要二进制（日常最常用）
+
+```powershell
+docker compose run --rm builder-glibc
+```
+
+发生的事：
+
+1. compose 启动 `builder-glibc` 服务（`typephp-skeleton/builder:0.1.0`，`platform: linux/amd64`）；
+2. 服务已声明三个环境变量，**不要覆盖**：
+
+   | 变量 | 值 | 作用 |
+   |---|---|---|
+   | `TYPEPHP_OUTPUT_DIR` | `dist` | 产物目录 |
+   | `TYPEPHP_OUTPUT_NAME` | `typephp-skeleton` | 产物文件名 |
+   | `TYPEPHP_FORCE` | `1` | 强制重编，禁用增量缓存 |
+
+3. 引擎按 `project.yml` 收集源码，PHP → C++ 转换，再并形编译（`job: 8`，实测用 4 并发）；
+4. 成功后把 `dist/` 回写到宿主机。
+
+**判据**：输出里出现 `Build successful`（门禁脚本就是匹配这一行）。失败时见第九节。
+
+### 产物结构核对
+
+```powershell
+Get-ChildItem dist | Format-Table Name,Length
+```
+
+| 项 | 期望 |
+|---|---|
+| `typephp-skeleton.bin` | 数 MB，主程序 |
+| `typephp-skeleton` | 约 290 B，shell 启动器 |
+| `libphp.so` / `libphpx.so` | 运行时 |
+| `lib/` `ext/` | 依赖库与扩展 |
+| `php.ini` `start.sh` | 启动配置 |
+
+### 运行便携包
+
+Windows 宿主机上**不要**直接 `bash dist/start.sh`：`C:\Windows\System32\bash.exe` 只是 WSL 的中转，本机 WSL 没有安装发行版，会报 `execvpe(/bin/bash) failed`。把 `dist/` 挂进一个带 bash 的容器即可：
+
+```powershell
+docker run -d --rm --name aot-verify -p 8081:8080 `
+  -v "D:\php_code\typephp-skeleton\dist:/app" ubuntu:22.04 /app/start.sh serve
+```
+
+实测结果：`/doctor` 200，`/doctor?aot=1` 的 `required_failed = 0`，`/api/test/random` 与 `/api/test/static` 200。`/api/test/admin` 返回 500 是预期——那个端点要连 MySQL，而这个临时容器没接数据库网络（日志里 redis 连接失败同理）。
+
+`start.sh` 做了三件事，漏一件就跑不起来：
+
+```bash
+export PHPRC="$SCRIPT_DIR"            # 让 PHP 读 dist/php.ini
+export PHP_INI_SCAN_DIR=""            # 屏蔽宿主机残留的 conf.d
+export LD_LIBRARY_PATH="$SCRIPT_DIR:$SCRIPT_DIR/lib:$LD_LIBRARY_PATH"
+exec "$SCRIPT_DIR/typephp-skeleton" "$@"
+```
+
+> **不要直接执行 `dist/typephp-skeleton.bin`**。不做 `LD_LIBRARY_PATH` 与 `PHPRC` 的话，会表现成「找不到 libphp.so」或「扩展未加载」。
+
+---
+
+## 四、方式二：要可交付镜像（部署用）
+
+`Dockerfile` 是多阶段构建，一次 `build` 同时完成"编译"和"打包运行镜像"：
+
+```powershell
+docker compose build app      # 阶段1 编译 + 阶段2 组装，产出 typephp-skeleton/app:0.1.0
+docker compose up -d app      # 起容器：8080（HTTP）、9502（原生 TCP）
+```
+
+阶段 1（builder）：只 `COPY` 编译需要的目录，然后 `RUN bash /entrypoint.sh`：
+
+```
+project.yml  main.php  vendor/  support/  config/  app/  public/
+```
+
+阶段 2（runtime）：`ubuntu:22.04` → 换阿里云源 → 装 `ca-certificates tzdata` → 时区 `Asia/Shanghai` → **只拷 `dist/`** 到 `/app` → 加 `docker/entrypoint.sh`。
+
+运行镜像里没有任何编译工具，只有产物，所以是 318 MB（builder 是 1.02 GB）。
+
+**注意阶段 1 的 COPY 清单**：新增顶层源码目录（比如 `database/`、`routes/`）时，Dockerfile 与 `project.yml` 的 `sources` 两处都要加，否则镜像里编不到。
+
+---
+
+## 五、方式三：从零构建编译引擎镜像
+
+只在换机器、升级 Swoole/PHP 版本时做一次：
+
+```powershell
+docker build -t typephp-skeleton/builder:0.1.0 docker/builder/
+```
+
+`docker/builder/Dockerfile` 做的事：
+
+| 步骤 | 内容 | 为什么 |
+|---|---|---|
+| 基础镜像 | `tinywan/typephp-webman-builder:v0.9.4-fixed` | 编译链自洽（tpc 与 PHPX 版本配套） |
+| 换源 | 阿里云 apt | `archive.ubuntu.com` 直连易 503 |
+| 装 Swoole | 从 pecl 源码编 `6.3.0`，各特性全关（sockets/openssl/http2/mysqlnd/curl/json） | 只要协程内核；Swoole 6 无 `Coroutine\MySQL`，统一 PDO + `SWOOLE_HOOK_ALL` |
+| 注册扩展 | `phpenmod -v 8.4 swoole` | 引擎打包时按 conf.d 顺序把 .so 拷进 `dist/ext/` |
+| 补 libphp | `cp -L /usr/lib/libphp.so /usr/lib/libphp.so.embed` | 引擎用 `find ... -type f` 找 libphp，而 Debian 里它只是符号链接 |
+| 自检 | `php -m \| grep swoole` | 镜像构建期就把扩展问题暴露 |
+
+### 镜像拉不下来怎么办
+
+加速节点繁忙时换源拉取再重打标签（Dockerfile 头部注释里也写了）：
+
+```powershell
+docker pull docker.m.daocloud.io/tinywan/typephp-webman-builder:v0.9.4-fixed
+docker tag  docker.m.daocloud.io/tinywan/typephp-webman-builder:v0.9.4-fixed `
+            tinywan/typephp-webman-builder:v0.9.4-fixed
+docker build -t typephp-skeleton/builder:0.1.0 docker/builder/
+```
+
+本机已验证可用的镜像（2026-11-30 spike）：
+
+- `tinywan/typephp-webman-builder:v0.9.4-fixed`（glibc 动态，默认）
+- ⚠️ **不要用** `zx-cms-typephp-builder:latest`：它的 tpc 与 PHPX 版本不配套，会报 `typephp_opcode_table_*` 链接失败
+
+---
+
+## 六、`project.yml`：编译配置逐项
+
+```yaml
+name: typephp-skeleton
+mode: bin                 # bin=原生可执行；-m ext 可改编成 PHP 扩展挂 FPM
+version: 0.1.0
+php-version: "8.4"
+output: bin/typephp-skeleton   # 引擎靠这个键定位产物
+optimize: 2
+job: 8
+build-dir: build
+cxx-std: c++17
+```
+
+### `sources`：编什么
+
+```yaml
+sources:
+  - vendor/typephp-skeleton-core
+  - support
+  - config
+  - app
+  - main.php
+```
+
+**只有列在这里的目录才会被编进二进制。** 新增第一方目录必须同步加，否则运行期是"类不存在"。
+
+### `ignore`：不编什么
+
+```yaml
+ignore:
+  - build
+  - dist
+  - tests
+  - web
+  - vendor/typephp-skeleton-core/contracts/tests
+  - ...（每个组件包一行）
+```
+
+⚠️ **`ignore` 只做路径前缀匹配，不支持 glob**。每加一个组件包，必须把它的 `tests` 目录单独列一行，否则报 `inherits from a non-existent class PHPUnit\Framework\TestCase`。
+
+### `ext-deps`：需要哪些扩展
+
+```yaml
+ext-deps: [pdo_mysql, curl, mbstring, zlib, pcntl]
+```
+
+`bin` 模式下用于链接宿主 `libphp` 时校验；实际打进 `dist/ext/` 的扩展由 builder 镜像里的 conf.d 决定（`php.ini` 里能看到约 40 个）。
+
+### 引入第三方 Composer 包时
+
+`embedded-files` 段目前是注释状态：
+
+```yaml
+# embedded-files:
+#   - vendor
+```
+
+默认 **`vendor` 不进二进制**，只有 `vendor/typephp-skeleton-core` 因为写在 `sources` 里才被编译。真接第三方包时，要么把它加进 `sources`（编译成代码，推荐），要么启用 `embedded-files` 打成字节码（体积大、AOT 行为要重验）。这一步和 DI 方案里的"包能不能编进二进制"是同一件事。
+
+---
+
+## 七、产物怎么跑
+
+### 7.1 宿主机是 Linux / WSL2 / Git Bash
+
+```bash
+cd dist && ./start.sh serve
+```
+
+本机 WSL 没装发行版（`bash.exe` 在，但 `execvpe(/bin/bash)` 失败），所以 Windows 上请用 7.2 的容器方式。
+
+### 7.2 只要一个能跑的容器（不重新编译）
+
+```bash
+docker run --rm -p 8080:8080 -v "$PWD/dist:/app" ubuntu:22.04 /app/start.sh serve
+```
+
+需要 `ca-certificates`（HTTPS 出站）与时区时，用 `typephp-skeleton/app:0.1.0` 更省事。
+
+### 7.3 compose 起全栈
+
+```powershell
+docker compose up -d app        # 依赖 mysql80 + redis 自动拉起
+```
+
+`docker/entrypoint.sh` 是本项目自己写的进程管理层，不是引擎的：
+
+- 按 `TYPEPHP_SERVER_WORKERS`（默认 `auto` = min(nproc, 4)）拉起 N 个副本，多副本自动开 `SO_REUSEPORT`；
+- 每秒轮询 `/proc/<pid>/status` 判活（能识别僵尸，`kill -0` 不行）；
+- 崩溃补位：窗口 60s 内 ≤3 次补位并记 ERROR，超了落排水标记 `exit 1`，交给 compose 的 `restart: unless-stopped`；
+- **`rc=0` 视为主动回收**（`MAX_REQUEST` 满了优雅退出），不计崩溃预算；
+- 状态写 `runtime/worker-status.json`，`/doctor` 的 `workers` 字段读它。
+
+原因写在脚本注释里：AOT 产物里 `Swoole\Process::signal()` 回调不执行、`pcntl` 没有 `.so`，所以信号处理和进程管理只能放在 shell。
+
+---
+
+## 八、编译完必须做的验证
+
+### 8.1 一句话判据
+
+```powershell
+pwsh -NoProfile -File scripts\gate.ps1
+```
+
+12 道门禁，其中第 5 道是 AOT 编译（匹配 `Build successful`），第 6 道是镜像重建 + 冒烟（`/doctor?aot=1`、三个端点 200、`RestartCount = 0`）。
+
+只改文档时跳过重的两道：
+
+```powershell
+pwsh -NoProfile -File scripts\gate.ps1 -SkipAot -SkipSmoke
+```
+
+### 8.2 手动冒烟
+
+```powershell
+curl.exe -s "http://127.0.0.1:8080/doctor"                  # 200
+curl.exe -s "http://127.0.0.1:8080/doctor?aot=1"            # data.aot.required_failed = 0
+curl.exe -s -o NUL -w "%{http_code}" "http://127.0.0.1:8080/api/test/random"
+docker inspect -f "{{.RestartCount}}" typephp-skeleton-app   # 0
+```
+
+**为什么必须验二进制而不是只跑 phpunit**：`docs/AOT兼容性检查清单.md` 记录过三次「Zend 全绿、二进制错」——`Timer::tick()` 静默 `exit 255`、`$ms / 1000` 走 C++ 整除、`func_num_args()` 按固定形参计数。这些都只有把代码放进 `.bin` 才能看见。
+
+---
+
+## 九、常见失败与排查
+
+| 现象 | 原因 | 处理 |
+|---|---|---|
+| `Build successful` 不出现，日志停在 `convert:` | PHP 转换期报错（语法/继承/常量） | 往上翻第一条 `error`，通常是引用了未进 `sources` 的类 |
+| `inherits from a non-existent class PHPUnit\Framework\TestCase` | 组件包 tests 未加进 `ignore` | `project.yml` 的 `ignore` 加该包 `tests` 路径 |
+| `typephp_opcode_table_*` 链接失败 | builder 镜像 tpc 与 PHPX 不配套 | 换回 `typephp-skeleton/builder:0.1.0`，别用 `zx-cms-typephp-builder` |
+| 容器起不来，报 `libphp.so: cannot open shared object file` | 直接跑了 `.bin` 或没设 `LD_LIBRARY_PATH` | 用 `start.sh`，不要绕过它 |
+| 扩展未加载（`pdo_mysql` 缺失） | `PHPRC` 没指到 `dist/`，或 `PHP_INI_SCAN_DIR` 被宿主机污染 | 用 `start.sh`；它显式清空 `PHP_INI_SCAN_DIR` |
+| 改了代码但产物没变 | 增量缓存 | `TYPEPHP_FORCE=1`（compose 已设） |
+| 容器反复 Restarting | 入口脚本判定"连续崩溃"（窗口内 >3 次） | `docker logs typephp-skeleton-app` 找 `rc=`，137 是 OOM，139 是段错误 |
+| 编译中途退出，`exit code 137` | Docker Desktop 内存不足 | 调大 Desktop 内存（建议 ≥ 8 GB），或降 `job` |
+| Windows 上编译特别慢 | 挂载盘 I/O | 引擎已先把 `/workspace` 同步到容器原生存储；仍慢就把仓库放到 C: 盘 |
+| `pull access denied` / 拉取超时 | 镜像源 | 见 5.1 换源重打标签 |
+
+---
+
+## 十、耗时与资源（本机实测）
+
+- builder 镜像 1.02 GB，运行镜像 318 MB；
+- 编译一次共 169 个 C++ 翻译单元，4 并发；
+- **本机一次完整编译约 42 秒**（含 PCH 重建、169 文件编译、链接、打包）；
+- `dist/` 合计约 137 MB，其中 `lib/` 103 MB、`ext/` 21 MB、主程序 5.5 MB；
+- 内存建议 ≥ 8 GB 给 Docker Desktop，磁盘预留 ≥ 5 GB（`build/` 缓存 + `dist/`）。
+
+---
+
+## 十一、和 CI / 门禁的关系
+
+`scripts/gate.ps1` 把这条链固定成两道：
+
+```powershell
+# 第 5 道
+docker compose run --rm builder-glibc        # 断言输出含 'Build successful'
+
+# 第 6 道
+docker compose build app                     # 断言退出码 0
+docker compose up -d app
+# 30s 内 /doctor 200 → /doctor?aot=1 required_failed=0 → 3 端点 200 → RestartCount=0
+```
+
+所以「本地能编译」和「CI 能过」是同一套命令，不需要另写 CI 脚本。
+
+---
+
+## 本机实测记录
+
+**日期**：2026-12-03　**机器**：ZX（Windows，PowerShell 7）　**HEAD**：`7ae3a14`
+
+### 命令
+
+```powershell
+cd D:\php_code\typephp-skeleton
+docker compose run --rm builder-glibc 2>&1 | Tee-Object .doubao\aot-build.log
+```
+
+### 结果
+
+| 项 | 值 |
+|---|---|
+| 耗时 | 18:29:35 → 18:30:18，**约 42 秒** |
+| 翻译单元 | 169 个，4 并发 |
+| 日志行数 | 778 行 |
+
+关键输出：
+
+```text
+[pch] built: build/cache/pch/466f2fee67a964df274c351a/typephp_pch.hpp.gch
+Starting parallel compilation with 4 jobs for 169 files
+[169/169] 100% vendor/typephp-skeleton-core/http/src/MimeTypes.cc
+Successfully compiled 169 files
+Build successful: /native/20261203T102935Z-1/bin/typephp-skeleton
+[INFO] Packaging PHP extensions from /usr/lib/php/20240924 to dist/ext/ ...
+[SUCCESS] Portable directory created at 'dist' (run ./start.sh from it)
+```
+
+### 产物体积
+
+| 项 | 体积 |
+|---|---|
+| `lib/` | 103,401,600 B（约 99 MB） |
+| `ext/` | 20,817,568 B（约 20 MB） |
+| `typephp-skeleton.bin` | 5,516,920 B（5.3 MB） |
+| `libphp.so` | 5,967,896 B |
+| `libphpx.so` | 1,050,368 B |
+| `typephp-skeleton`（启动器） | 290 B |
+| `support/` `config/` `public/` | 约 71 KB |
+
+### 便携包实测运行
+
+```powershell
+docker run -d --rm --name aot-verify -p 8081:8080 `
+  -v "D:\php_code\typephp-skeleton\dist:/app" ubuntu:22.04 /app/start.sh serve
+```
+
+启动日志（节选，redis 报错是没接数据库网络，属预期）：
+
+```text
+serve: listening on 0.0.0.0:8080 (Swoole 协程 HTTP, pid: 1, reuse_port: off,
+  max_coroutine: 200000, max_conn: 8192, package_max_length: 8388608,
+  buffer_output_size: 8388608, max_request: 200000, graceful_timeout: 10s)
+```
+
+| 检查 | 结果 |
+|---|---|
+| `/doctor` | 200 |
+| `/doctor?aot=1` → `data.aot.ok` | `True` |
+| `/doctor?aot=1` → `data.aot.required_failed` | `0` |
+| `/api/test/random` | 200 |
+| `/api/test/static` | 200 |
+| `/api/test/admin` | 500（该端点需 MySQL，此容器未接 DB 网络） |
