@@ -66,7 +66,7 @@
 
 ## 3. 可落地项（按收益/成本排序）
 
-### P0-1 `admin.token` 加索引（真问题）
+### P0-1 `admin.token` 加索引（真问题，已实施）
 
 `docker/mysql80-init/01_admin.sql` 里 `admin` 只有 `PRIMARY KEY (id)` 和 `UNIQUE KEY (username)`，
 `token` 列没有索引。而**每个后台请求**都走 `WHERE token = ?` —— 现在是 9 行无感，
@@ -78,7 +78,7 @@ ALTER TABLE typephp_cms.admin ADD KEY idx_token (token);
 
 种子 DDL 与现网两个库都要加（与 §10.59 给日志表加 `idx_create_at` 是同一类事）。
 
-### P0-2 权限映射进程内缓存
+### P0-2 权限映射进程内缓存（已实施）
 
 原文 §5.3 的 `PermissionCache` 思路可以直接搬，但**键必须包含角色**，否则会串号：
 
@@ -200,57 +200,49 @@ wrk -t4 -c64 -d30s --latency \
 后台（`app/Service/Cms/AdminLogService.php:105`）是单条 INSERT，位置在权限判定之前（故意的，
 被拒请求也要留痕），所以是 1 次写、2 个来回。
 
-改法（由轻到重）：
+改法（**已实施，且第一条被证伪**）：
 
-1. **最小改动**：把 `finish()` 塞进协程 defer——Swoole 的 `defer()` 在请求协程结束时跑，
-   此时响应已经 `end()`，用户早已收到。改动约 10 行，不动表结构。
-2. **彻底**：`begin` 只 `lpush` 一条 JSON 到 Redis，`finish` 再 `lpush` 一条；由 TimerService
-   每秒批量落库（一次 INSERT 多条 + 一次 UPDATE 批量）。代价是多一条异步链路要观测。
+1. ~~最小改动：把 `finish()` 塞进协程 defer~~ —— **AOT 下不可用**。实测 `Swoole\Coroutine::defer()`
+   会让 worker 以 rc=255 静默退出（`entrypoint` 日志里能看到 `worker #N exited rc=255`，
+   与 `Swoole\Timer::tick` 是同一类问题），且 defer 从未执行，日志行停在 `return_at = NULL`。
+2. **实际采用**：请求侧只在内存里攒快照，响应回来时**一次 INSERT 写完整行**
+   （`params` / `data` / `return_at` / `duration_ms` 一起写）。往返从 4 个降到 2 个，
+   也不再需要「先 INSERT 拿 id 再 UPDATE」。
+3. 想彻底移出响应路径，只剩 Redis 缓冲 + TimerService 批量落库这条路（未做，列为后续）。
 
-原文 §5.5 批评的「先 INSERT 拿 id 再 UPDATE」在这里原样存在，且比 webman 那版更靠近响应。
+原文 §5.5 批评的「先 INSERT 拿 id 再 UPDATE」在本轮已经消除。
 
-### 8.2 LogPruner 落在请求里，制造 P99 尖刺（P0）
+### 8.2 LogPruner 落在请求里，制造 P99 尖刺（P0，已实施）
 
-`LogPruner::maybePrune()`（`app/Service/Cms/LogPruner.php:46`）以 1/200 的概率在**请求内部**
-执行：两张表各一次 `COUNT(*)`，超水位再 `DELETE ... LIMIT 500`。
+`LogPruner::maybePrune()` 以 1/200 的概率在**请求内部**执行：两张表各一次 `COUNT(*)`，
+超水位再 `DELETE ... LIMIT 500`。单次成本 5–20ms，1/200 的触发率正好压在 P99 上。
 
-单次成本大约 5–20ms（500 行删除 + 事务提交）。1/200 的触发率正好落在 P99 的边界上——
-压测时那根「偶发 20ms」的毛刺就是它。
+它注释里「`Swoole\Timer::tick` 在 AOT 下不可用」的理由成立，但项目自己的 `TimerService`
+（`vendor/typephp-skeleton-core/server/src/Timer/TimerService.php`，50ms 轮询的调度协程）
+正是为绕开它写的。本轮新增 `app/Timer/MaintenanceTimers.php`，在 `Kernel::serve()`
+里注册每分钟一次的 `sweep()`；`maybePrune()` 保留为 `timer.enabled=false` 时的兜底。
+清理成本从此与请求路径无关。
 
-**关键点：它自己注释里写的理由已经不成立了。** 注释（:16）说「`Swoole\Timer::tick` 在 AOT 下不可用」，
-但项目现在有自己的 `TimerService`（`vendor/typephp-skeleton-core/server/src/Timer/TimerService.php`，
-一个调度协程 + 50ms 轮询，正是为绕开 `Swoole\Timer` 写的），并且 `HttpServer::serve()` 已经在
-`$this->timers->start()`。所以清理逻辑可以直接挂 `tick('log-prune', 60, ...)`，
-从请求路径上彻底消失，成本从「1% 的请求」变成「每分钟一次后台协程」。
+### 8.3 `AdminInput::params()` 每次调用都重新解析 JSON（P1，已实施）
 
-### 8.3 `AdminInput::params()` 每次调用都重新解析 JSON（P1）
-
-`support/AdminInput.php:24` 的 `params()` 没有任何缓存：每次调用都 `json_decode` + 递归 `flatten`。
+`support/AdminInput.php` 的 `params()` 原来没有任何缓存：每次调用都 `json_decode` + 递归 `flatten`。
 而调用点很密：
 
-- `MonitorController::handle` 一个请求里调了 12 次（`AdminInput::int/get`，见 :34-50），
-  即同一份 body 被解析 12 次；
-- 登录接口 5 次（`AdminAuthController:59-62`）；
-- 留言提交 5 次（`OpenController:60-75`）；
-- 后台每个资源请求：`AdminResourceController:29` 一次 + `AdminLogService:95` 一次。
+- `MonitorController::handle` 一个请求里调了 12 次（`AdminInput::int/get`），即同一份 body 被解析 12 次；
+- 登录接口 5 次；留言提交 5 次；
+- 后台每个资源请求：`AdminResourceController` 一次 + `AdminLogService` 一次。
 
-`Request` 是 final readonly 值对象，但可以加一个惰性的私有字段（JSON 解析幂等，不影响不可变语义），
-或者把解析结果在适配阶段一次性放进 `$request->post`。前者更小：`AdminInput::params()` 改成
-`$request->jsonParams()`，命中缓存后只剩一次 `array_merge`。
+本轮在 `Request` 上加了惰性缓存：`jsonBody()`（原始结构）与 `flattenedJsonBody()`（压平结果），
+`AdminInput::params()` 改为调用后者。同一请求内无论取多少次参数，body 只解析一次。
 
-### 8.4 压缩是同步 CPU，阻塞整个进程（P1）
+### 8.4 压缩是同步 CPU，阻塞整个进程（P1，已把阈值提到 8KB）
 
-`SwooleResponseWriter::shouldCompress()`（`vendor/typephp-skeleton-core/http/src/SwooleResponseWriter.php:65`）
-只要响应 ≥1KB 且有 `Accept-Encoding: gzip` 就 `gzencode(level 5)`。这是纯 CPU、不可抢占：
-一个 100KB 的 JSON（news 列表带 `content` 很容易到这个量级）压缩要 1–3ms，
-这 1–3ms 里**同进程的其他协程全部停摆**。
+`SwooleResponseWriter::shouldCompress()` 只要响应 ≥1KB 且有 `Accept-Encoding: gzip` 就
+`gzencode(level 5)`。这是纯 CPU、不可抢占：一个 100KB 的 JSON（news 列表带 `content`
+很容易到这个量级）压缩要 1–3ms，这 1–3ms 里**同进程的其他协程全部停摆**。
 
-四种收敛方式，按推荐顺序：
-
-1. 生产环境把压缩交给前置 nginx（`gzip on; gzip_types application/json;`），应用层关掉；
-2. 阈值从 1KB 提到 8–16KB——小 JSON 压缩的收益抵不上 CPU；
-3. `gzencode` 换成 `gzdeflate` + 手工拼 gzip 头（省几十微秒，意义不大）；
-4. 什么都不改，但要意识到「大列表页的 P99 有一部分是压缩」。
+本轮把阈值从 1KB 提到 8KB（`COMPRESS_MIN_BYTES = 8192`）：小 JSON 压缩的收益抵不上 CPU。
+生产环境仍建议把压缩交给前置 nginx（`gzip on; gzip_types application/json;`）后关掉应用层压缩。
 
 ### 8.5 每条 SQL 两个网络往返（P2）
 
@@ -264,11 +256,11 @@ wrk -t4 -c64 -d30s --latency \
 风险是游标状态（必须 `fetchAll` 取完、不残留 `closeCursor` 问题），收益是每条 SQL 省一个来回。
 优先级低于「减少 SQL 条数」——**先把 4 条压到 2 条，再考虑每条省半个来回**。
 
-### 8.6 分页无条件 count（P2）
+### 8.6 分页无条件 count（P2，已实施）
 
-`Builder::paginate()`（`orm/src/Query/Builder.php:429`）先 `COUNT(*)` 再取页。首页（`page=1`）
-如果返回的行数小于 `pageSize`，`total` 就等于行数，那次 `COUNT(*)` 是白跑的。
-这是大表首页 50% 的查询削减，逻辑上完全等价（offset=0 时成立）。
+`Builder::paginate()` 原来先 `COUNT(*)` 再取页。首页（`page=1`）返回的行数小于 `pageSize` 时，
+`total` 就等于行数——`OFFSET 0` 下这个推论严格成立。本轮改成「先取页，首页不足一页则免 count」，
+大表首页从两条查询降到一条；`page>1` 或刚好满页时仍走 count。
 
 ### 8.7 列表 `SELECT *` 带长字段（P2，受前端契约限制）
 
@@ -279,15 +271,15 @@ news/product/video 的列表会把 `content`、`pics`、`seo_*` 整行吐回来�
 （代码注释 :174-176 已经把这个坑写清楚了）。要裁必须同时让前端编辑改走 `getOne`——
 那是前端改动，按「不要动前端」的约定先记在这里。
 
-### 8.8 连接池余量只够再加一个副本（P2）
+### 8.8 连接池余量只够再加一个副本（P2，已降到 24）
 
-`database.pool_max = 32`，4 副本 = 128 条常驻上限，而 MySQL `max_connections` 默认 151。
-现在没问题，但**扩到第 5 个副本就会顶到 160**。要么扩副本前把 `pool_max` 降到 24（4×24=96，
-5×24=120），要么先调 MySQL 上限。这是容量约束，不是当前缺陷。
+`database.pool_max` 原来是 32，4 副本 = 128 条常驻上限，而 MySQL `max_connections` 默认 151。
+扩到第 5 个副本就是 160，直接顶爆。本轮把 `POOL_MAX` 降到 24（4×24=96、5×24=120），
+并在 `Config\Database` 的注释里写清了这条容量约束。
 
-### 8.9 监控页自己是最重的页面（P2）
+### 8.9 监控页自己是最重的页面（P2，已实施）
 
-`MonitorService::overview()`（`app/Service/Cms/MonitorService.php:41`）每 30 秒被前端刷一次，每次跑：
+`MonitorService::overview()` 每 30 秒被前端刷一次，每次跑：
 
 - `SHOW GLOBAL STATUS` + `SHOW VARIABLES`（各几百行，PHP 侧还要 `keyValue()` 逐行搬）；
 - `information_schema` 大小统计 + `SELECT VERSION()`；
@@ -295,12 +287,12 @@ news/product/video 的列表会把 `content`、`pics`、`seo_*` 整行吐回来�
 - `slowInfo()` 对 `request_log` 三次 `TIMESTAMPDIFF` 聚合（**函数列无法走索引，全表扫**）；
 - 两次 `glob` 目录统计 + `disk_free_space`。
 
-页面本身低频，不至于拖垮服务，但两处值得改：
+本轮两处都改了：
 
-1. `overview` 结果在进程内缓存 15s（4 副本各缓存，前端 30s 一刷，等于每次刷新只算一遍）；
-2. `request_log` 增加 `duration_ms` 列，在 `ApiLogMiddleware::finish` 写 `return_at` 时一并算好，
-   慢查询从「函数列全表扫」变成 `WHERE duration_ms >= ?` + 索引。顺带把 `slowList` 的
-   `TIMESTAMPDIFF` 也换掉。
+1. `overview` 结果在进程内缓存 15s（前端 30s 一刷，等于每次刷新最多算一遍）；
+2. `request_log` 增加 `duration_ms` 列（在 `ApiLogMiddleware` 写 `return_at` 时一并算好），
+   `slowList` / `slowInfo` / `cleanSlow` 全部改按这一列过滤，`TIMESTAMPDIFF` 从查询里彻底消失；
+   列上带 `idx_duration_ms` 索引。
 
 ### 8.10 已经做得好的，不要再改
 
@@ -313,3 +305,34 @@ news/product/video 的列表会把 `content`、`pics`、`seo_*` 整行吐回来�
 - 静态文件：无扩展名的路径直接短路，不做 `realpath` + `stat`（`StaticFile.php:43`）；
 - 连接池不做 `ping`、不设 `ATTR_PERSISTENT`——池化下这两件事都是负收益；
 - `HttpServer::dispatch` 只在 `compression` 开启时才读 `accept-encoding`。
+
+---
+
+## 9. 本轮实施记录
+
+按优先级落地了 6 组改动，全部在 `scripts/gate.ps1 -DualDb` 下验证过。
+
+| 改动 | 文件 | 效果 |
+|---|---|---|
+| `admin.token` 索引 | `docker/mysql80-init/02_cms.sql`、`scripts/db-migrate.ps1` | 后台每请求的 token 查询不再全表扫 |
+| 权限映射缓存（TTL 60s，写后 flush） | `app/Service/Cms/PermissionService.php`、`ResourceService.php` | 普通管理员每请求 SQL 4 → 2（缓存命中时） |
+| 请求日志「两次写」→「一次写」 | `app/middleware/ApiLogMiddleware.php` | 每请求 DB 往返 4 → 2 |
+| 日志清理迁定时器 | `app/Timer/MaintenanceTimers.php`、`LogPruner.php`、`Kernel.php` | P99 尖刺从「1% 的请求」移到「每分钟一次」 |
+| 请求体解析缓存 | `Request::jsonBody/flattenedJsonBody`、`support/AdminInput.php` | 监控页单请求 12 次解析 → 1 次 |
+| 压缩阈值 1KB→8KB | `SwooleResponseWriter::COMPRESS_MIN_BYTES` | 小响应不再为省几百字节付 1ms CPU |
+| 首页免 count | `orm/src/Query/Builder.php::paginate` | 列表首页查询 2 → 1 |
+| 连接池 32→24 | `config/Database.php` | 4 副本 96 连接，留出第 5 个副本的余量 |
+| 监控缓存 + `duration_ms` 列 | `MonitorService.php`、`ApiLogMiddleware.php`、`02_cms.sql`、`db-migrate.ps1` | 监控页最多 15s 全算一次；慢请求查询可用索引 |
+
+**没做的两项，以及原因**：
+
+- **SQL 语句缓存（8.5）**：每条 SQL 省一个往返（0.1–0.4ms），但 `PDOStatement` 绑定连接的
+  游标状态很容易在池化下出错。先把 SQL 条数降下来更划算，这项留到有压测数据再说。
+- **列表裁 `content`（8.7）**：前端编辑弹窗依赖 `setData(row)` 回填，裁列必须同时改前端，
+  按「不动前端」的约定不做。
+
+**一个被证伪的方案**：`Swoole\Coroutine::defer()` 在 AOT 下会让 worker 以 rc=255 退出，
+和 `Swoole\Timer::tick` 是同一类问题。别把它当成「把副作用挪到响应之后」的通用手段。
+
+**现网数据库补丁**：`pwsh -NoProfile -File scripts/db-migrate.ps1`（幂等，mysql80 / mysql57 都跑）。
+新建的库由 `02_cms.sql` 直接带上索引和列，不需要再补。
