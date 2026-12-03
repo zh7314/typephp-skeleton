@@ -183,10 +183,10 @@ if (-not $SkipSmoke) {
         }
         Assert-True $ready '/doctor 30s 内未就绪'
 
-        $aot = curl.exe -s 'http://127.0.0.1:8080/api/test/aot' | ConvertFrom-Json
-        Assert-True ($aot.data.summary.ok -eq $true -and $aot.data.summary.required_failed -eq 0) 'AOT 语言级门禁未通过'
+        $doc = curl.exe -s 'http://127.0.0.1:8080/doctor?aot=1' | ConvertFrom-Json
+        Assert-True ($doc.data.aot.ok -eq $true -and $doc.data.aot.required_failed -eq 0) 'AOT 语言级门禁未通过'
 
-        foreach ($path in @('/api/test/random')) {
+        foreach ($path in @('/api/test/random', '/api/test/admin', '/api/test/static')) {
             $code = (curl.exe -s -o NUL -w '%{http_code}' ("http://127.0.0.1:8080" + $path))
             Assert-True ($code -eq '200') ("端点 " + $path + " 返回 " + $code)
         }
@@ -194,7 +194,7 @@ if (-not $SkipSmoke) {
         $restarts = (docker inspect -f '{{.RestartCount}}' typephp-skeleton-app).Trim()
         Assert-True ($restarts -eq '0') ("RestartCount=" + $restarts)
 
-        'aot ok, 1 endpoint 200, restarts 0'
+        'aot ok, 3 endpoints 200, restarts 0'
     }
 }
 

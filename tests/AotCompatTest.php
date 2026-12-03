@@ -59,10 +59,11 @@ final class AotCompatTest extends TestCase
 
     public function testRouteExposesProbe(): void
     {
-        $response = App::create()->handle(new Request('GET', '/api/test/aot'));
+        // 探针挂在 /doctor?aot=1 上：健康检查默认要便宜，探针只在门禁里按需跑
+        $response = App::create()->handle(new Request('GET', '/doctor', ['aot' => '1']));
 
         self::assertSame(200, $response->status);
-        self::assertStringContainsString('"probe":"aot-compat"', $response->body);
-        self::assertStringContainsString('"ok":true', $response->body);
+        self::assertStringContainsString('"aot":{"ok":true', $response->body);
+        self::assertStringContainsString('"required_failed":0', $response->body);
     }
 }

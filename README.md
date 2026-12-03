@@ -7,25 +7,28 @@ TypePHP AOT + Swoole 协程框架骨架：PHP 源码经 `tpc` 编译成单个可
 `typephp-skeleton-cms`，两者共用同一套包依赖与构建方式；业务项目在自己的
 `Config\Route`、`App\Controller`、`App\Service` 上叠加即可，不需要改骨架内部。
 
-## 三个自证接口
+## 一个健康检查 + 三个测试接口
 
 | 接口 | 用途 | 依赖 |
 | --- | --- | --- |
-| `GET /doctor` | 运行时环境：PHP 版本 / SAPI / pdo_mysql / swoole / 副本状态 | 无 |
-| `GET /api/test/aot` | AOT 语言级探针：同一段代码在 Zend 与 `.bin` 里各跑一遍，`required_failed` 必须为 0 | 无 |
-| `GET /api/test/random` | 最小冒烟：路由 → 控制器 → JSON 响应 | 无 |
+| `GET /doctor` | 运行时环境：PHP 版本 / SAPI / pdo_mysql / swoole / 副本状态；加 `?aot=1` 附带 AOT 语言级探针结果（`required_failed` 必须为 0） | 无 |
+| `GET /api/test/random` | 纯计算链路：路由 → 控制器 → JSON | 无 |
+| `GET /api/test/admin` | 数据链路：连接池 → PDO → `typephp_test.admin` 随机一条（返回含中文，乱码即 utf8mb4 断了） | mysql80 |
+| `GET /api/test/static` | 静态文件链路：`public/test/demo.html` 以 `text/html` 返回 | `public/test/demo.html` |
 
 ```bash
 curl http://127.0.0.1:8080/doctor
-curl http://127.0.0.1:8080/api/test/aot
+curl 'http://127.0.0.1:8080/doctor?aot=1'
 curl http://127.0.0.1:8080/api/test/random
+curl http://127.0.0.1:8080/api/test/admin
+curl http://127.0.0.1:8080/api/test/static
 ```
 
 ## 目录
 
 ```
 app/
-  controller/        IndexController（/doctor）、TestController（aot / random）
+  controller/        IndexController（/doctor）、TestController（random / admin / static）
   middleware/        RequestLogMiddleware（HTTP 访问日志示例）
   Event/ Listener/   事件与监听器示例
   Timer/             DemoTimers（进程内定时任务示例）

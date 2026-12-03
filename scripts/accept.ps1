@@ -152,8 +152,9 @@ Write-Host "`n==> 3. HTTP 示例端点"
 
 $checks = @(
     @{ Path = '/doctor'; Expect = 'sapi' },
-    @{ Path = '/api/test/aot'; Expect = '"probe":"aot-compat"' },
-    @{ Path = '/api/test/random'; Expect = '"random"' }
+    @{ Path = '/api/test/random'; Expect = '"random"' },
+    @{ Path = '/api/test/admin'; Expect = '"admin"' },
+    @{ Path = '/api/test/static'; Expect = 'TypePhpSkeleton 静态文件测试页' }
 )
 
 foreach ($check in $checks) {

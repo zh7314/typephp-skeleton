@@ -3,6 +3,11 @@
 -- 说明：`typephp_test.admin` 不是业务表，而是 database / orm 包集成测试的夹具表
 -- （见 vendor/typephp-skeleton-core/{database,orm}/tests）。测试会自己插探针数据并清理，
 -- 这里的种子行只用来满足 `find(1)` 这类「表里至少有一条」的断言。
+-- 必须显式声明连接字符集：官方镜像的 entrypoint 用 `mysql < file` 导入，
+-- 容器内 locale 是 POSIX，客户端默认 latin1；不写这一行，文件里的 UTF-8 中文会
+-- 被当成 latin1 再转一次 UTF-8，落库变成「é™ˆå·¥」这种双重编码（实测踩过）。
+SET NAMES utf8mb4;
+
 CREATE DATABASE IF NOT EXISTS typephp_test
   DEFAULT CHARACTER SET utf8mb4
   DEFAULT COLLATE utf8mb4_general_ci;

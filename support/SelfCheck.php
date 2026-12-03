@@ -106,7 +106,7 @@ final class SelfCheck
         );
 
         // 10. AOT 兼容探针：必要项必须全绿。
-        // 这里跑在 Zend 上，只能防「探针写错」；真正的门禁是编进 .bin 后打 GET /api/test/aot。
+        // 这里跑在 Zend 上，只能防「探针写错」；真正的门禁是编进 .bin 后打 GET /doctor?aot=1。
         $summary = \Support\AotCompat::summarize(\Support\AotCompat::run());
         $check(
             'AOT compat probe (required checks)',
