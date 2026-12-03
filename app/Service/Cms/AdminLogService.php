@@ -91,6 +91,19 @@ final class AdminLogService
             return;
         }
 
+        // 注意：不要试图用 `Swoole\Coroutine::defer()` 把它推到响应之后——
+        // AOT 下 defer 会让进程静默退出（rc=255），与 `Swoole\Timer::tick` 同一类问题。
+        // 现在是一条 INSERT、一次往返；要彻底移出请求路径只能走 Redis 缓冲 + Timer 批量落库。
+        self::persist($request, $admin, $resource, $action);
+    }
+
+    /**
+     * 真正落库（原 `write()` 的方法体）。
+     *
+     * @param array<string, mixed> $admin
+     */
+    private static function persist(Request $request, array $admin, string $resource, string $action): void
+    {
         try {
             $params = AdminInput::params($request);
             foreach (self::MASK_KEYS as $key) {

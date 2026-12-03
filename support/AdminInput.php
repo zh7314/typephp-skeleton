@@ -20,14 +20,16 @@ use TypePhpSkeleton\Contracts\Request;
  */
 final class AdminInput
 {
-    /** query + post，post 为空时解析 JSON 体并压平 */
+    /**
+     * query + post，post 为空时取 JSON 体（压平结果由 Request 惰性缓存，见 `flattenedJsonBody()`）。
+     */
     public static function params(Request $request): array
     {
         if ($request->post !== []) {
             return array_merge($request->query, $request->post);
         }
 
-        return array_merge($request->query, self::jsonBody($request));
+        return array_merge($request->query, $request->flattenedJsonBody());
     }
 
     public static function get(Request $request, string $name, string $default = ''): string
@@ -66,50 +68,6 @@ final class AdminInput
                 continue;
             }
             $out[$name] = $value;
-        }
-
-        return $out;
-    }
-
-    /** @return array<string, string> */
-    private static function jsonBody(Request $request): array
-    {
-        $body = trim($request->rawBody);
-        if ($body === '' || ($body[0] !== '{' && $body[0] !== '[')) {
-            return [];
-        }
-
-        $decoded = json_decode($body, true);
-        if (!is_array($decoded)) {
-            return [];
-        }
-
-        return self::flatten($decoded);
-    }
-
-    /**
-     * @param array<mixed> $raw
-     * @return array<string, string>
-     */
-    private static function flatten(array $raw, string $prefix = ''): array
-    {
-        $out = [];
-        foreach ($raw as $key => $value) {
-            $name = $prefix === '' ? (string) $key : $prefix . '[' . (string) $key . ']';
-            if (is_array($value)) {
-                foreach (self::flatten($value, $name) as $k => $v) {
-                    $out[$k] = $v;
-                }
-                continue;
-            }
-            if ($value === null) {
-                continue;
-            }
-            if (is_bool($value)) {
-                $out[$name] = $value ? '1' : '0';
-                continue;
-            }
-            $out[$name] = is_scalar($value) ? (string) $value : '';
         }
 
         return $out;

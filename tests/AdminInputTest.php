@@ -71,4 +71,27 @@ final class AdminInputTest extends TestCase
         self::assertSame('', AdminInput::get($request, 'nothing'));
         self::assertSame(7, AdminInput::int($request, 'nothing', 7));
     }
+
+    /**
+     * 同一份 body 被反复读取（监控页一个请求调 12 次 `AdminInput::get/int`）时，
+     * 结果必须稳定 —— 解析结果缓存在 Request 上，不能第二次就读出别的形状。
+     */
+    public function testRepeatedReadsShareOneParsedBody(): void
+    {
+        $request = new Request(
+            method: 'POST',
+            path: '/api/admin/monitor/overview',
+            rawBody: '{"where":{"status":"10"},"page":"3","days":7}'
+        );
+
+        $body = $request->flattenedJsonBody();
+        self::assertSame('10', $body['where[status]'] ?? null);
+        self::assertSame($body, $request->flattenedJsonBody(), '二次读取应命中缓存且结果一致');
+
+        for ($i = 0; $i < 5; $i++) {
+            self::assertSame(['status' => '10'], AdminInput::group($request, 'where'));
+            self::assertSame(3, AdminInput::int($request, 'page'));
+            self::assertSame(7, AdminInput::int($request, 'days'));
+        }
+    }
 }

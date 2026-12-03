@@ -147,4 +147,23 @@ final class PermissionServiceTest extends TestCase
         self::assertContains('/api/admin/monitor/overview', $paths);
         self::assertContains('/api/admin/monitor/tableStatus', $paths);
     }
+
+    /**
+     * 进程内缓存必须「按组隔离」：键是组 id 串，不是管理员 id，
+     * 否则同一个人换组、或两个人不同组，会互相读串。
+     */
+    public function testPermissionCacheIsPerGroupAndFlushable(): void
+    {
+        $groupTwo = ['is_admin' => 99, 'admin_group_ids' => '2'];
+        $groupFive = ['is_admin' => 99, 'admin_group_ids' => '5'];
+
+        $two = PermissionService::permissionIds($groupTwo);
+        $five = PermissionService::permissionIds($groupFive);
+        self::assertNotEquals($two, $five, '不同权限组不能共享缓存');
+
+        self::assertSame($two, PermissionService::permissionIds($groupTwo), '二次读取应命中缓存且结果一致');
+
+        PermissionService::flush();
+        self::assertSame($two, PermissionService::permissionIds($groupTwo), 'flush 后重建的结果必须与缓存前一致');
+    }
 }

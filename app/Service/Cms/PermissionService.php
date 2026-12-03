@@ -32,6 +32,31 @@ final class PermissionService
     /** 超级管理员：`admin.is_admin = 10` */
     public const SUPER_ADMIN = 10;
 
+    /**
+     * 权限映射的进程内缓存 TTL（秒）。
+     *
+     * 每请求要查两次（组 → 权限 id、id → path），而 `admin_permission` 只有 45 行、
+     * `admin_group` 只有 5 行，缓存收益远大于失效延迟。写路径会立刻 `flush()`，
+     * 多副本场景下其他进程最迟 TTL 后看到新权限。
+     */
+    private const CACHE_TTL = 60.0;
+
+    /** 缓存键上限；组组合远到不了这个数量，超了整体清空（不做 LRU） */
+    private const CACHE_MAX = 256;
+
+    /** @var array<string, array{value: list<int>, at: float}> 组 id 串 → 权限 id 集合 */
+    private static array $idCache = [];
+
+    /** @var array<string, array{value: list<string>, at: float}> 权限 id 串 → path 集合 */
+    private static array $pathCache = [];
+
+    /** 清空权限缓存：`adminGroup` / `adminPermission` 被写之后调用（见 ResourceService） */
+    public static function flush(): void
+    {
+        self::$idCache = [];
+        self::$pathCache = [];
+    }
+
     /** 登录态即可访问，不含具体业务模块（照抄 webman 的 $allowUrl） */
     public const ALLOW_URL = [
         '/api/admin/login',
@@ -142,6 +167,14 @@ final class PermissionService
             return [];
         }
 
+        // 键用「组 id 串」而不是 admin id：同组的人共享同一份结果，命中率更高
+        $key = implode(',', $groupIds);
+        $now = microtime(true);
+        $hit = self::$idCache[$key] ?? null;
+        if ($hit !== null && ($now - $hit['at']) < self::CACHE_TTL) {
+            return $hit['value'];
+        }
+
         $groupRows = (new Builder())
             ->table('typephp_cms.admin_group')
             ->whereIn('id', $groupIds)
@@ -154,7 +187,13 @@ final class PermissionService
             }
         }
 
-        return array_values($ids);
+        $ids = array_values($ids);
+        if (count(self::$idCache) >= self::CACHE_MAX) {
+            self::$idCache = [];
+        }
+        self::$idCache[$key] = ['value' => $ids, 'at' => $now];
+
+        return $ids;
     }
 
     /**
@@ -169,6 +208,13 @@ final class PermissionService
             return [];
         }
 
+        $key = implode(',', $ids);
+        $now = microtime(true);
+        $hit = self::$pathCache[$key] ?? null;
+        if ($hit !== null && ($now - $hit['at']) < self::CACHE_TTL) {
+            return $hit['value'];
+        }
+
         $out = [];
         foreach ((new Builder())->table('typephp_cms.admin_permission')->whereIn('id', $ids)->get() as $row) {
             $path = (string) ($row['path'] ?? '');
@@ -177,7 +223,13 @@ final class PermissionService
             }
         }
 
-        return array_values($out);
+        $paths = array_values($out);
+        if (count(self::$pathCache) >= self::CACHE_MAX) {
+            self::$pathCache = [];
+        }
+        self::$pathCache[$key] = ['value' => $paths, 'at' => $now];
+
+        return $paths;
     }
 
     /**

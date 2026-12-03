@@ -120,7 +120,10 @@ final class ResourceService
             throw new InvalidArgumentException('没有可写入的字段');
         }
 
-        return self::builder($meta)->insert($data);
+        $id = self::builder($meta)->insert($data);
+        self::afterWrite($resource);
+
+        return $id;
     }
 
     /** @param array<string, string> $params */
@@ -142,7 +145,10 @@ final class ResourceService
             throw new InvalidArgumentException('没有可更新的字段');
         }
 
-        return self::builder($meta)->where('id', $id)->update($data);
+        $rows = self::builder($meta)->where('id', $id)->update($data);
+        self::afterWrite($resource);
+
+        return $rows;
     }
 
     /** @param array<string, string> $params */
@@ -158,11 +164,25 @@ final class ResourceService
         if ($rows === 0) {
             throw new InvalidArgumentException('记录不存在或已删除：' . $id);
         }
+        self::afterWrite($resource);
 
         return $rows;
     }
 
     // ---------------------------------------------------------------- 内部
+
+    /**
+     * 写了「权限体系」相关资源后，让进程内权限缓存立刻失效。
+     *
+     * 只在这两张表上 flush：`admin` 的 `admin_group_ids` 变了不影响缓存键
+     * （缓存键是组 id 串本身，换了组就是另一个键），其余资源与权限无关。
+     */
+    private static function afterWrite(string $resource): void
+    {
+        if ($resource === 'adminGroup' || $resource === 'adminPermission') {
+            PermissionService::flush();
+        }
+    }
 
     /** @param array<string, mixed> $meta */
     private static function builder(array $meta): Builder

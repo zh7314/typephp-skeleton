@@ -60,12 +60,14 @@ final class ApiLogMiddlewareTest extends TestCase
 
         /** @var \PDO $pdo */
         $pdo = self::$pdo;
-        $row = $pdo->query("SELECT id, method, url, data, return_at FROM typephp_cms.request_log WHERE url = '/open/test' ORDER BY id DESC LIMIT 1")
+        $row = $pdo->query("SELECT id, method, url, data, return_at, duration_ms FROM typephp_cms.request_log WHERE url = '/open/test' ORDER BY id DESC LIMIT 1")
             ->fetch(\PDO::FETCH_ASSOC);
 
         self::assertNotFalse($row, 'request_log 没有写入');
         self::assertSame('GET', (string) $row['method']);
         self::assertNotNull($row['return_at'], 'return_at 必须回写，否则慢请求算不出来');
+        self::assertNotNull($row['duration_ms'], 'duration_ms 必须回写，否则慢请求只能回到 TIMESTAMPDIFF 全表扫');
+        self::assertGreaterThanOrEqual(0, (int) $row['duration_ms']);
         self::assertStringContainsString('success', (string) $row['data']);
         self::assertStringNotContainsString('"data"', (string) $row['data'], '成功响应不该把业务 data 存进日志表');
 

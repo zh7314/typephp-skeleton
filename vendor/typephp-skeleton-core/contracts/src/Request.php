@@ -13,6 +13,23 @@ namespace TypePhpSkeleton\Contracts;
 final class Request
 {
     /**
+     * JSON body 的惰性解析结果（进程内缓存，幂等）。
+     *
+     * 不是 readonly：它只是「同一份 rawBody 的派生视图」，解析一次后复用。
+     * 后台兼容层一个请求里可能调十几次 `AdminInput::get/int/group`（监控页 12 次），
+     * 没有这层缓存就是同一份 body 被 json_decode + 递归压平十几遍。
+     *
+     * @var array<mixed>|null 解码后的原始结构；null = 非 JSON / 解析失败
+     */
+    private ?array $jsonBodyRaw = null;
+
+    /** 是否已经尝试解析过（用于区分「未解析」与「解析结果为非 JSON」） */
+    private bool $jsonBodyParsed = false;
+
+    /** @var array<string, string>|null 压平后的缓存 */
+    private ?array $flattenedBody = null;
+
+    /**
      * @param array<string, string> $query
      * @param array<string, string> $post
      * @param array<string, string> $headers 键统一小写
@@ -84,6 +101,76 @@ final class Request
     public function isMethod(string $method): bool
     {
         return strtoupper($this->method) === strtoupper($method);
+    }
+
+    /**
+     * `application/json` 请求体的原始解码结构（惰性，缓存到本对象）。
+     *
+     * @return array<mixed>|null null = 空 body / 非 JSON / 解析失败
+     */
+    public function jsonBody(): ?array
+    {
+        if ($this->jsonBodyParsed) {
+            return $this->jsonBodyRaw;
+        }
+
+        $this->jsonBodyParsed = true;
+        $body = trim($this->rawBody);
+        if ($body === '' || ($body[0] !== '{' && $body[0] !== '[')) {
+            return $this->jsonBodyRaw = null;
+        }
+
+        $decoded = json_decode($body, true);
+
+        return $this->jsonBodyRaw = is_array($decoded) ? $decoded : null;
+    }
+
+    /**
+     * `application/json` 请求体 → 压平的 `参数名 => 字符串`（惰性解析，缓存到本对象）。
+     *
+     * 语义与后台兼容层一致（原 `Support\AdminInput::jsonBody()`）：
+     * 嵌套对象/数组压平成 `a[b]`；`null` 丢弃；`bool` 转 `"1"`/`"0"`；其余标量转字符串。
+     * 非 JSON（空 body、form 已解析、数组字面量）返回空数组。
+     *
+     * @return array<string, string>
+     */
+    public function flattenedJsonBody(): array
+    {
+        if ($this->flattenedBody !== null) {
+            return $this->flattenedBody;
+        }
+
+        $raw = $this->jsonBody();
+
+        return $this->flattenedBody = $raw === null ? [] : self::flattenBody($raw);
+    }
+
+    /**
+     * @param array<mixed> $raw
+     * @return array<string, string>
+     */
+    private static function flattenBody(array $raw, string $prefix = ''): array
+    {
+        $out = [];
+        foreach ($raw as $key => $value) {
+            $name = $prefix === '' ? (string) $key : $prefix . '[' . (string) $key . ']';
+            if (is_array($value)) {
+                foreach (self::flattenBody($value, $name) as $k => $v) {
+                    $out[$k] = $v;
+                }
+                continue;
+            }
+            if ($value === null) {
+                continue;
+            }
+            if (is_bool($value)) {
+                $out[$name] = $value ? '1' : '0';
+                continue;
+            }
+            $out[$name] = is_scalar($value) ? (string) $value : '';
+        }
+
+        return $out;
     }
 
     /** @return array<string, UploadedFileInterface> */
