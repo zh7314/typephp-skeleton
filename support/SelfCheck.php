@@ -31,8 +31,8 @@ final class SelfCheck
 
         // 1. 路由命中（走完整 App 管道，而不是只测 Router）
         $app = App::create();
-        $response = $app->handle(new Request('GET', '/'));
-        $check('GET / returns json', $response->status === 200 && str_contains($response->body, 'TypePhpSkeleton'), 'status=' . $response->status);
+        $response = $app->handle(new Request('GET', '/api/test/random'));
+        $check('GET /api/test/random returns json', $response->status === 200 && str_contains($response->body, '"random"'), 'status=' . $response->status);
 
         // 2. 404
         $response = $app->handle(new Request('GET', '/nope'));
@@ -65,7 +65,7 @@ final class SelfCheck
 
         // 7. URL 反查（含可选段）
         $collector = Router::make()->collector();
-        $collector->get('/demo/{id:\d+}[/{tab}]', [\App\Controller\TestController::class, 'echoRequest'], 'demo.show');
+        $collector->get('/demo/{id:\d+}[/{tab}]', [\App\Controller\TestController::class, 'param'], 'demo.show');
         $generator = UrlGenerator::fromCollector($collector);
         $check('UrlGenerator route()', $generator->route('demo.show', ['id' => 9]) === '/demo/9', (string) $generator->route('demo.show', ['id' => 9]));
         $check(
@@ -74,18 +74,28 @@ final class SelfCheck
             (string) $generator->route('demo.show', ['id' => 9, 'tab' => 'sql'])
         );
 
-        // 8. A9 新增：路径参数注入（{id} -> int $id），且会被路由前/全局中间件正常穿过
-        $response = $app->handle(new Request('GET', '/api/server/database/2'));
+        // 8. A9 新增：路径参数注入（{id} -> int $id）。骨架路由表刻意只有三个静态接口，
+        // 这里用一个独立的 Router 装配同一套 App 管道，避免为了自检在线上路由里留演示路径。
+        $paramCollector = new \TypePhpSkeleton\Route\RouteCollector();
+        $paramCollector->get('/demo/{id:\d+}', [\App\Controller\TestController::class, 'param']);
+        $paramApp = new App(
+            Router::fromCollector($paramCollector),
+            new \TypePhpSkeleton\Kernel\MiddlewareResolver(),
+            new \TypePhpSkeleton\Kernel\ControllerInvoker(),
+            new \TypePhpSkeleton\Kernel\StaticFile((string) \TypePhpSkeleton\Config\Repository::get('server.public_path', 'public')),
+            new \TypePhpSkeleton\Kernel\ExceptionHandler(false),
+        );
+        $response = $paramApp->handle(new Request('GET', '/demo/2'));
         $check(
-            'GET /api/server/database/2 injects int id',
-            $response->status === 200 && str_contains($response->body, '"id_type":"integer"'),
+            'GET /demo/2 injects int id',
+            $response->status === 200 && str_contains($response->body, '"id_type":"int"'),
             'status=' . $response->status
         );
-        $response = $app->handle(new Request('GET', '/api/server/database/99'));
-        $check('unknown server id -> 404', $response->status === 404, 'status=' . $response->status);
+        $response = $paramApp->handle(new Request('GET', '/demo/abc'));
+        $check('non-numeric param -> 404', $response->status === 404, 'status=' . $response->status);
 
         // 9. CORS 预检（路由前中间件必须早于 405）
-        $preflight = $app->handle(new Request('OPTIONS', '/api/test/echo', headers: [
+        $preflight = $app->handle(new Request('OPTIONS', '/doctor', headers: [
             'origin' => 'https://selfcheck.example',
             'access-control-request-method' => 'POST',
         ]));
@@ -127,7 +137,7 @@ final class SelfCheck
             'encoded=' . strlen($encoded) . 'B multibyte=' . strlen($multibyte) . 'B array=' . count($array)
         );
 
-        // 12. 缓存三存储共有的语义（array + file；redis 由 /api/test/cache 与 PHPUnit 覆盖）
+        // 12. 缓存三存储共有的语义（array + file；redis 由包的 PHPUnit 覆盖）
         // 只验最容易在存储之间走样的三点：数组往返、计数器基准、文件存储真落盘。
         $arrayCache = new \TypePhpSkeleton\Cache\ArrayStore('self:');
         $arrayCache->set('k', ['a' => 1, 'b' => '中文'], 60);

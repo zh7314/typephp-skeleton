@@ -81,7 +81,6 @@ final class Kernel
                 },
             );
             \App\Timer\DemoTimers::boot($timers);
-            \App\Timer\MaintenanceTimers::boot($timers);
         }
 
         $sse = null;

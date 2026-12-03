@@ -87,6 +87,10 @@ function model_classes(string $root): array
 {
     $classes = [];
     $base = $root . '/app/Model';
+    // 纯骨架不带任何模型，目录可能不存在：0 个模型是合法状态，不当错误
+    if (!is_dir($base)) {
+        return $classes;
+    }
     $it = new RecursiveIteratorIterator(new RecursiveDirectoryIterator($base, FilesystemIterator::SKIP_DOTS));
     foreach ($it as $file) {
         if (!$file instanceof SplFileInfo || $file->getExtension() !== 'php') {

@@ -77,13 +77,13 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      # 初始化 SQL 是异步跑完的（healthy 只代表 ping 通），先等库表齐再跑用例
+      # 初始化 SQL 是异步跑完的（healthy 只代表 ping 通），先等 typephp_test 里出现表再跑用例
       - name: wait for schema
         run: |
           for i in $(seq 1 60); do
             if php -r '$p=new PDO("mysql:host=".getenv("TYPEPHP_DB_HOST").";port=3306","root","root");
-              $n=(int)$p->query("SELECT COUNT(*) FROM information_schema.tables WHERE table_schema IN (\"typephp_test\",\"typephp_cms\")")->fetchColumn();
-              exit($n >= 20 ? 0 : 1);'; then
+              $n=(int)$p->query("SELECT COUNT(*) FROM information_schema.tables WHERE table_schema = \"typephp_test\"")->fetchColumn();
+              exit($n >= 1 ? 0 : 1);'; then
               echo "schema ready ($i)"; exit 0
             fi
             sleep 3

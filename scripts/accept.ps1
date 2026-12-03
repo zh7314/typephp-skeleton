@@ -151,26 +151,9 @@ if (-not $ready) {
 Write-Host "`n==> 3. HTTP 示例端点"
 
 $checks = @(
-    @{ Path = '/'; Expect = '' },
     @{ Path = '/doctor'; Expect = 'sapi' },
-    @{ Path = '/api/server/status'; Expect = '' },
-    @{ Path = '/api/server/databases'; Expect = '' },
-    @{ Path = '/api/test/random'; Expect = '' },
-    @{ Path = '/api/test/admin'; Expect = '' },
-    @{ Path = '/api/test/static'; Expect = '' },
-    @{ Path = '/api/test/timer'; Expect = '"probe":"timer"' },
-    @{ Path = '/api/test/redis'; Expect = '' },
-    @{ Path = '/api/test/cache'; Expect = '' },
-    @{ Path = '/api/test/session'; Expect = '' },
-    @{ Path = '/api/test/validation'; Expect = '' },
-    @{ Path = '/api/test/event'; Expect = '' },
-    @{ Path = '/api/test/ratelimit'; Expect = '' },
-    @{ Path = '/api/test/captcha?debug=1'; Expect = '' },
-    @{ Path = '/api/test/aot'; Expect = '' },
-    @{ Path = '/api/cms/news'; Expect = '' },
-    @{ Path = '/api/cms/cate/tree'; Expect = '' },
-    @{ Path = '/api/test/sse/push?channel=accept&msg=hi'; Expect = 'relayed' },
-    @{ Path = '/api/test/ws/push?msg=hi'; Expect = '"probe":"ws"' }
+    @{ Path = '/api/test/aot'; Expect = '"probe":"aot-compat"' },
+    @{ Path = '/api/test/random'; Expect = '"random"' }
 )
 
 foreach ($check in $checks) {
