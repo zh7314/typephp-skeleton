@@ -255,5 +255,87 @@ docker logs typephp-skeleton-app | grep 'reuse_port'
 - **进程内状态按副本翻倍**：限流、计数、`InProcessStore` 会变成 N 份独立配额；
   需要全局语义的一律外置到 Redis。
 - **keep-alive 会粘副本**：这是连接级哈希的固有行为，不是 bug；用短连接压测才会看到均匀分布。
-- entrypoint 目前**不做副本崩溃自动重启**（崩溃应先暴露）；需要自愈时交给 Docker/K8s 的 restart policy。
+- entrypoint 做副本崩溃自动重启（窗口 3 次/60s，超预算 exit 1 交给 restart policy）；
+  新镜像链路的落地与实测见 §十一。
 
+
+## 十一、新镜像链路（2026-12-04）：三阶段 Dockerfile 里的多副本
+
+三阶段 Dockerfile（`toolchain → builder → runtime`）落地的运行镜像 `typephp-skeleton:latest` 一开始是**单进程**：
+`runtime-entrypoint.sh` 无参 `exec` 一个二进制，compose 也没有副本开关。本轮把 §十 的 supervisor 逻辑
+搬进新入口，形态不变、代码重写：
+
+| 项 | 旧 `docker/entrypoint.sh`（dist 便携包） | 新 `docker/scripts/runtime-entrypoint.sh`（镜像 PID 1） |
+|---|---|---|
+| 子进程 | `./start.sh "$@"`（dist 生成的 bash 启动器） | 直接 `"${app_bin}" "$@"`，`/app` 就是 WORKDIR |
+| 单副本 | 也进 supervisor 循环 | 直接 `exec`，PID 1 = 二进制，信号路径不变 |
+| 副本数 | `TYPEPHP_SERVER_WORKERS`（默认 auto） | 同左，`auto = min(nproc, TYPEPHP_SERVER_WORKERS_MAX=4)` |
+| 自愈 | 窗口 3 次/60s，超预算 exit 1 | 同左；rc=0 记 `recycles`，不计崩溃预算 |
+| 状态文件 | `runtime/worker-status.json` | 同左，`Support\WorkerStatus` 读给 `/doctor` 的 `workers` 字段 |
+| 排水 | `touch runtime/drain.flag` | 同左（AOT 下无信号回调，只能走文件） |
+
+**一个必须记住的坑**：起子进程取 pid 不能用 `pids="$pids $slot:$(spawn)"`——命令替换会等子进程关闭 stdout，
+容器直接卡死在一行日志上；而且后台进程会变成子 shell 的孩子，后面的 `wait` 也管不到。
+正确写法是在当前 shell 里 `"$bin" &` 之后立刻取 `$!`。
+
+实测（容器 nproc=4，cap=4）：
+
+```
+[entrypoint] auto workers: nproc=4 cap=4 -> 4
+serve: listening on 0.0.0.0:9501 (pid: 16/17/18/19, reuse_port: on, ...)
+runtime/worker-status.json = {"workers":4,"alive":4,"restarts":0,"recycles":0,...}
+kill -9 一个副本 → ERROR rc=137 → worker #1 restarted (1/3 in 60s window)，alive 回到 4
+docker compose stop → shutdown: drained (inflight=0) → Exited (0)
+```
+
+## 十二、路线二：`Swoole\Http\Server` + `worker_num` 与现状的对比
+
+> 结论：**能力上更彻底，代价是换掉服务实现并重新验证 AOT+fork**。当前不落地，留给"确实要单机更高吞吐"时再动。
+
+### 12.1 两种模型在进程结构上的差别
+
+```
+现状（多副本 + SO_REUSEPORT）                路线二（master + worker_num）
+─────────────────────────────              ─────────────────────────────
+entrypoint(PID1) shell                      master 进程（C，accept + 信号）
+ ├─ 副本1: libphp.so + Co\run → listen:9501   ├─ manager（拉起/回收 worker）
+ ├─ 副本2: 同上（SO_REUSEPORT 共享端口）      ├─ worker0: onWorkerStart → 协程 HTTP
+ ├─ 副本3: 同上                              ├─ worker1: ...
+ └─ 副本4: 同上                              └─ workerN: ...
+内核按连接 4 元组哈希分流                     master accept 后 round-robin 派发给 worker
+进程间零共享，状态靠 Redis                    worker 间同样不共享内存，但归同一个 master 管
+```
+
+### 12.2 逐项对比
+
+| 维度 | 现状：多副本 + reuse_port | 路线二：`Swoole\Http\Server` + `worker_num` |
+|---|---|---|
+| 多核 | 靠 N 个 OS 进程，实测 4 副本吃 4 核 | 靠 N 个 fork 出来的 worker，同样吃满 |
+| 负载均衡 | 内核按连接哈希（**连接级**，keep-alive 会粘） | master 派发（连接级，同样有粘性；可用 `dispatch_mode` 调） |
+| 崩溃影响 | 单个副本挂，entrypoint 补位，其余照常 | worker 挂，manager 自动重建（Swoole 内建，更及时） |
+| 优雅重启 | 排水标记 + 进程退出 + 补位（本仓库已实现） | `$server->reload()`，master 拉起新 worker、旧 worker 排空退出 |
+| 全局定时器 | 每个副本都会跑，必须 Redis 锁去重 | `onWorkerStart` 里判 `worker_id === 0`，同样是 N 份，仍需去重 |
+| 进程内状态 | N 份独立 | N 份独立（同样要外置） |
+| 代码改动 | 无 | 要把 `Co\run` + `Coroutine\Http\Server` 换成 `Http\Server` + 回调，路由/中间件/WS/SSE 全部重接 |
+| AOT 风险 | 已验证可用 | **fork 必须单独验证**：AOT 产物是 C++ 生成的代码 + embed SAPI，fork 后子进程的 opcache/协程调度/连接池句柄能否正确重建未知 |
+| 运维可见性 | `worker-status.json` + `/doctor.workers` | Swoole 自带 `stats()`，但要自己做 expose 端点 |
+| 落地成本 | 0（已完成） | 估计 1–2 天改造 + 1 天 AOT 验证，且失败要能回滚 |
+
+### 12.3 如果真要上路线二，改动清单（按顺序）
+
+1. `serve` 命令改成 `new \Swoole\Http\Server(...)`，`set()` 里给 `worker_num`、`max_coroutine`、`enable_coroutine`；
+2. `onRequest` 里接现有 Kernel（请求上下文、中间件、路由分层不动，只换入口）；
+3. WS 走 `onOpen/onMessage/onClose`，SSE 走 `onRequest` 里的 chunk 写出，`sendfile` 静态文件保留；
+4. 定时器/排水/prune 全部搬进 `onWorkerStart`，用 `worker_id === 0` 或 Redis 锁去重；
+5. `max_request` 从"进程自杀"改成 `$server->set(['max_request' => N])`（Swoole 原生支持）；
+6. entrypoint 退回单进程直跑（master 自己管 worker），`TYPEPHP_SERVER_WORKERS` 改成注入 `worker_num`；
+7. **先做 AOT+fork 试验**：最小 `Http\Server` 编成 AOT 二进制，验证 fork 后 worker 能正常 accept
+   并且 opcache 不崩；这一条不过，后面全都白改。
+
+### 12.4 什么时候值得动
+
+- 单机 QPS 被"每副本一个事件循环"卡住，且副本数已经到核数上限；
+- 需要 `reload` 级热更新（改配置不发新版镜像）；
+- 需要 Swoole 的 `dispatch_mode`、`task worker`、`Table` 共享内存这些原生能力。
+
+否则维持现状：多副本 + 自愈 + 排水，已经覆盖"吃多核 + 单个挂了不影响整体 + 滚动发布"这三件事。

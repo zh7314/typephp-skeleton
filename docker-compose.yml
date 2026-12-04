@@ -1,190 +1,89 @@
-# ===========================================================================
-# typephp-skeleton 全栈编排
-#   - builder-glibc：docker-typephp-builder 同构编译引擎（本机实测可用镜像），
-#     挂载本目录到 /workspace，`docker compose run --rm builder-glibc` 一键出 dist/ 便携包
-#   - app：docker compose build app 即多阶段构建（引擎内编译打包 + 极简 glibc 运行镜像）
-#   - swoole-demo：Swoole 协程基线验证（M0 spike，协程 HTTP + PDO hook）
-#   - mysql57 / mysql80：双代联调实例，统一 utf8mb4 + utf8mb4_general_ci
+# TypePHP 应用：编译 + 运行。
 #
-#   ⚠️ 镜像加速节点繁忙时换源拉取后重打标签（示例见 Dockerfile 头部注释）
-# ===========================================================================
+# 两个服务：
+#   app        编译（builder 阶段）并运行 AOT 产物，日常用这个
+#   toolchain  只到编译链的镜像，用来单独跑 tpc（profile 默认不启动）
+#
+# 常用命令：
+#   docker compose build app                  # 首次会从源码编译 PHP/PHPX，很久；之后走缓存
+#   docker compose up -d app                  # 起服务，默认 9501
+#   docker compose logs -f app
+#   docker compose run --rm app bash          # 进容器排查
+#
+#   docker compose --profile toolchain build toolchain     # 只构建编译器镜像
+#   docker compose --profile toolchain run --rm toolchain tpc hello.php
+#   docker compose --profile toolchain run --rm toolchain tpc project.yml -O2 -j 4
+#
+# 版本（基础镜像 digest、PHP、TypePHP/tpc、校验和）只有一处，全部在 Dockerfile 顶部。
+# 要换版本时成组替换：SWOOLE_IMAGE、PHP_VERSION、PHP_SHA256、TYPEPHP_VERSION、
+# PHPX_REF、PHPY_REF、TPC_SHA256_X64、TPC_SHA256_ARM64。
+
+name: typephp-skeleton
+
+x-typephp-build-args: &typephp-build-args
+  MAKE_JOBS: ${MAKE_JOBS:-4}
+  # 编译进 libphp.so 的扩展（shared 模式 .so），逗号分隔；空值 = 基础 PHP
+  # pdo_mysql 不能走 shared（builder 类扩展只能编进私有运行时），已在 build-php.sh 里
+  # 用 --with-pdo-mysql=mysqlnd 直接编进 /opt/php/lib/libphp.so
+  TYPEPHP_EXTENSIONS: ${TYPEPHP_EXTENSIONS:-swoole,redis}
+  # 编译入口：project.yml（框架项目）或带 main() 的单文件
+  TPC_INPUT: ${TPC_INPUT:-project.yml}
+  TPC_ARGS: ${TPC_ARGS:--O2}
+  # 产物文件名，落在镜像 /app 下
+  APP_BINARY: ${APP_BINARY:-typephp-app}
+  # 运行期 PHP memory_limit（写进 php.ini，改完需重新 build）
+  PHP_MEMORY_LIMIT: ${PHP_MEMORY_LIMIT:-512M}
+
 services:
-  # ---------- 编译引擎 ----------
-  # 定制镜像 = tinywan 0.9.4-fixed + Swoole 6.3.0（构建：docker build -t typephp-skeleton/builder:0.1.0 docker/builder/）
-  # spike 实测编译链自洽（2026-11-30：AOT+Swoole 协程 /parallel 10 协程 501ms ALL PASS）
-  builder-glibc:
-    image: typephp-skeleton/builder:0.1.0
-    container_name: typephp-skeleton-builder-glibc
-    platform: linux/amd64
-    environment:
-      - TYPEPHP_OUTPUT_DIR=dist
-      - TYPEPHP_OUTPUT_NAME=typephp-skeleton
-      - TYPEPHP_FORCE=1
-    volumes:
-      - ./:/workspace
-
-  # Alpine Musl 全静态引擎：镜像未就位时先用下面命令经 daocloud 换源拉取
-  # docker pull docker.m.daocloud.io/tinywan/typephp-builder:alpine
-  # docker tag  docker.m.daocloud.io/tinywan/typephp-builder:alpine tinywan/typephp-builder:alpine
-  # builder-static:
-  #   image: tinywan/typephp-builder:alpine
-  #   container_name: typephp-skeleton-builder-alpine
-  #   platform: linux/amd64
-  #   environment:
-  #     - TYPEPHP_OUTPUT_DIR=dist
-  #     - TYPEPHP_OUTPUT_NAME=typephp-skeleton
-  #     - TYPEPHP_FORCE=1
-  #     - TYPEPHP_STATIC=1
-  #   volumes:
-  #     - ./:/workspace
-
-  # ---------- 运行服务 ----------
   app:
-    # 静态单文件形态：builder-static 出 musl 全静态二进制，alpine 运行；/app 里只有一个 40 MB 文件
-    # 换回动态形态（318 MB、glibc 底座）把下面几行指回 Dockerfile + app:0.1.0 即可
+    image: ${TYPEPHP_APP_IMAGE:-typephp-skeleton:latest}
     build:
       context: .
-      dockerfile: docker/app-static/Dockerfile
+      target: runtime
+      args: *typephp-build-args
+    init: true
+    restart: unless-stopped
+    # 本项目 AOT 产物的入口是 `serve`（不带参数只打印 banner 就退出）
+    command: ["serve"]
+    ports:
+      - "${APP_PORT:-9501}:9501"
+    environment:
+      APP_ENV: ${APP_ENV:-production}
+      APP_DEBUG: ${APP_DEBUG:-0}
+      # 注解扫描走预热缓存，AOT 类没有源码文件可扫（见 typephp-docker1111 README）
+      SCAN_CACHEABLE: ${SCAN_CACHEABLE:-true}
+      TZ: ${TZ:-UTC}
+      # 应用默认监听 8080（Config\Server::LISTEN_PORT），这里把它对齐到镜像暴露的 9501
+      TYPEPHP_SKELETON_SERVER_LISTEN_PORT: ${APP_PORT:-9501}
+      # 副本数：auto = min(nproc, 上限)。>1 时入口自动开 SO_REUSEPORT 并起 supervisor
+      TYPEPHP_SERVER_WORKERS: ${TYPEPHP_SERVER_WORKERS:-auto}
+      TYPEPHP_SERVER_WORKERS_MAX: ${TYPEPHP_SERVER_WORKERS_MAX:-4}
+    # 业务要往磁盘写日志/上传时，把宿主目录挂进来（镜像里 /app 属主是 typephp:10001）
+    # volumes:
+    #   - ./runtime:/app/runtime
+    #   - ./storage:/app/storage
+    # 端口/协议按项目改；Swoole 服务起来之前 healthcheck 会失败，先注释掉
+    # healthcheck:
+    #   test: ["CMD-SHELL", "timeout 1 bash -c '</dev/tcp/127.0.0.1/9501' || exit 1"]
+    #   interval: 10s
+    #   timeout: 3s
+    #   retries: 5
+    #   start_period: 10s
+
+  toolchain:
+    profiles: ["toolchain"]
+    image: ${TYPEPHP_TOOLCHAIN_IMAGE:-typephp-toolchain:0.10.1}
+    build:
+      context: .
+      target: toolchain
       args:
-        BUILDER_IMAGE: typephp-skeleton/builder-static:0.2.0
-        RUNTIME_IMAGE: alpine:3.20
-    image: typephp-skeleton/app:0.2.0-static
-    container_name: typephp-skeleton-app
-    ports:
-      - "8080:8080"
-      # D3 原生 TCP（line / length_prefix 协议）
-      - "9502:9502"
-    environment:
-      # 配置覆盖只认 TYPEPHP_SKELETON_<KEY> 这套名字（见 .env.example 与 TypePhpSkeleton\Config\Repository::envName）
-      # 想把本地 .env 整体注入，把下面两行换成： env_file: [.env]
-      - TYPEPHP_SKELETON_APP_DEBUG=0
-      - TYPEPHP_SKELETON_DATABASE_DEFAULT_SERVER=1
-      # 限流驱动：容器内是多副本，inprocess 计数各算各的等于没限流（Z7 实测 4 次请求全放过），
-      # 必须走 Redis 共享计数。本地单进程直跑可用 TYPEPHP_SKELETON_RATE_LIMITER_DRIVER=inprocess 覆盖。
-      - TYPEPHP_SKELETON_RATE_LIMITER_DRIVER=${TYPEPHP_SKELETON_RATE_LIMITER_DRIVER:-redis}
-      # 容器内服务副本数：auto = 按容器 nproc 取，上限 TYPEPHP_SERVER_WORKERS_MAX（默认 4）。
-      # 固定值也可以（1 = 原来的单进程行为）。多副本靠 SO_REUSEPORT 分流，entrypoint 自动打开。
-      - TYPEPHP_SERVER_WORKERS=${TYPEPHP_SERVER_WORKERS:-auto}
-      - TYPEPHP_SERVER_WORKERS_MAX=${TYPEPHP_SERVER_WORKERS_MAX:-4}
-      # 副本自愈（T2，§10.60）：窗口内崩溃不超过 RESTART_MAX 次就补位（补位本身也记 ERROR 日志），
-      # 超过则排水后 exit 1，交给下面的 restart: unless-stopped 整容器重启——崩溃不会被静默掩盖。
-      - TYPEPHP_WORKER_RESTART_MAX=${TYPEPHP_WORKER_RESTART_MAX:-3}
-      - TYPEPHP_WORKER_RESTART_WINDOW=${TYPEPHP_WORKER_RESTART_WINDOW:-60}
-      - TYPEPHP_WORKER_RESTART_BACKOFF_MS=${TYPEPHP_WORKER_RESTART_BACKOFF_MS:-500}
-      # SSE（D5）：/events 事件流；HEARTBEAT_SECONDS 是空闲时发 `: ping` 的间隔，设小便于观察。
-      - TYPEPHP_SKELETON_SSE_PATH=${TYPEPHP_SKELETON_SSE_PATH:-/events}
-      - TYPEPHP_SKELETON_SSE_HEARTBEAT_SECONDS=${TYPEPHP_SKELETON_SSE_HEARTBEAT_SECONDS:-15}
-      # 跨副本推送中继（Redis pub/sub）：0 = 只投本副本
-      - TYPEPHP_SKELETON_SSE_RELAY_ENABLED=${TYPEPHP_SKELETON_SSE_RELAY_ENABLED:-1}
-      # 原生 TCP（D3）：port=0 关闭；protocol=line|length_prefix
-      - TYPEPHP_SKELETON_TCP_PORT=${TYPEPHP_SKELETON_TCP_PORT:-9502}
-      - TYPEPHP_SKELETON_TCP_PROTOCOL=${TYPEPHP_SKELETON_TCP_PROTOCOL:-line}
-    depends_on:
-      - mysql80
-      - redis
-    restart: unless-stopped
-    # 优雅停机：entrypoint 捕获 SIGTERM → 落排水标记 → 服务端排空在途请求（上限 GRACEFUL_TIMEOUT=10s）
-    stop_grace_period: 15s
-
-  # ---------- Swoole 协程 Demo（M0 spike 基线验证） ----------
-  skeleton-demo:
-    image: phpswoole/swoole:php8.4-alpine
-    container_name: typephp-skeleton-demo
-    command: php /app/server.php
-    ports:
-      - "9501:9501"
+        MAKE_JOBS: ${MAKE_JOBS:-4}
+        TYPEPHP_EXTENSIONS: ${TYPEPHP_EXTENSIONS:-swoole}
+    working_dir: /src
     volumes:
-      - ./docker/swoole-demo:/app
-    depends_on:
-      - mysql80
-    restart: unless-stopped
-
-  mysql80:
-    image: mysql:8.0
-    container_name: typephp-skeleton-mysql80
+      - ${SRC:-.}:/src
     environment:
-      MYSQL_ROOT_PASSWORD: root
-      TZ: Asia/Shanghai
-    command:
-      - --character-set-server=utf8mb4
-      - --collation-server=utf8mb4_general_ci
-      - --default-authentication-plugin=mysql_native_password
-    ports:
-      - "33068:3306"
-    volumes:
-      - mysql80-data:/var/lib/mysql
-      - ./docker/mysql80-init:/docker-entrypoint-initdb.d:ro
-
-  # ---------- Redis（C0）：C1 客户端 / C2 缓存 / C3 会话 / C6 限流 / C7 验证码 的硬前置 ----------
-  # 关持久化（--save "" --appendonly no）：这些数据全是缓存/会话/验证码，重启即失效才是正确语义，
-  # 也避免容器往卷里写 RDB/AOF 把 CI 跑慢。
-  redis:
-    image: redis:7-alpine
-    container_name: typephp-skeleton-redis
-    command:
-      - redis-server
-      - --save
-      - ""
-      - --appendonly
-      - "no"
-      - --maxmemory
-      - 256mb
-      - --maxmemory-policy
-      - allkeys-lru
-    ports:
-      - "16379:6379"
-    restart: unless-stopped
-
-  # ---------- 双库矩阵（E3）：mysql57 ----------
-  # 默认不启动（profiles: matrix），需要时：
-  #   docker compose --profile matrix up -d mysql57
-  #   docker compose run --rm -e TYPEPHP_SKELETON_DATABASE_DEFAULT_SERVER=2 <php 镜像> php vendor/bin/phpunit
-  # 初始化脚本与 mysql80 共用同一份（utf8mb4 + utf8mb4_general_ci），跑通即证明两侧 DDL/DML 兼容。
-  mysql57:
-    image: mysql:5.7
-    container_name: typephp-skeleton-mysql57
-    profiles: ["matrix"]
-    environment:
-      MYSQL_ROOT_PASSWORD: root
-      TZ: Asia/Shanghai
-    command:
-      - --character-set-server=utf8mb4
-      - --collation-server=utf8mb4_general_ci
-    ports:
-      - "33067:3306"
-    volumes:
-      - mysql57-data:/var/lib/mysql
-      - ./docker/mysql80-init:/docker-entrypoint-initdb.d:ro
-    healthcheck:
-      test: ["CMD", "mysqladmin", "ping", "-h", "127.0.0.1", "-uroot", "-proot"]
-      interval: 5s
-      timeout: 3s
-      retries: 40
-
-  # mysql90（MySQL 9.x 联调，需要时取消注释；app 的 depends_on 同步加回 mysql90）：
-  #
-  #   ⚠️ 9.0 起 mysql_native_password 插件被**移除**，不能再写 `--default-authentication-plugin`，
-  #      否则容器直接启动失败（unknown variable）。账号默认就是 caching_sha2_password，
-  #      客户端需 PDO 7.4+/8.x（本项目 8.4 CLI 满足）。老版本客户端会报
-  #      "Plugin 'mysql_native_password' is not loaded" 或 "Authentication plugin 'caching_sha2_password' cannot be loaded"。
-  #   ⚠️ 镜像需自行拉取（mysql:9.0 / mysql:9），本机镜像加速节点对该 tag 会 403。
-  # mysql90:
-  #   image: mysql:9.0
-  #   container_name: typephp-skeleton-mysql90
-  #   environment:
-  #     MYSQL_ROOT_PASSWORD: root
-  #     TZ: Asia/Shanghai
-  #   command:
-  #     - --character-set-server=utf8mb4
-  #     - --collation-server=utf8mb4_general_ci
-  #   ports:
-  #     - "33069:3306"
-  #   volumes:
-  #     - mysql90-data:/var/lib/mysql
-  #     - ./docker/mysql80-init:/docker-entrypoint-initdb.d:ro
-
-volumes:
-  mysql80-data:
-  mysql57-data:
-  # mysql90-data:
-
+      # 编译产物交回宿主属主，避免 root 文件落到源码目录；Linux 上建议设置
+      HOST_UID: ${HOST_UID:-}
+      HOST_GID: ${HOST_GID:-}
+    command: ["tpc", "--version"]

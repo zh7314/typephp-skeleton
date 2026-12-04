@@ -1,0 +1,13 @@
+# 构建上下文只需要应用自身和 docker/（脚本、conf.d、冒烟样例）
+.git
+.github
+
+# 本地环境与日志
+.env
+.env.*
+*.log
+.build/
+
+# tpc 中间产物与运行期目录
+build/
+runtime/

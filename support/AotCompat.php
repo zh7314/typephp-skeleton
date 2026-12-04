@@ -300,7 +300,13 @@ final class AotCompat
      */
     private static function arityProbe(int $a, int $b = 2, int $c = 3): int
     {
-        return func_num_args();
+        // TypePHP AOT 直接拒绝这条调用（Cannot call func_num_args() dynamically），
+        // 抛的是 \Error，这里兜住，用 -1 表示"该运行时不让数实参"。
+        try {
+            return func_num_args();
+        } catch (\Throwable) {
+            return -1;
+        }
     }
 
     /**
