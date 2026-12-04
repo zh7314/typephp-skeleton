@@ -480,6 +480,23 @@ docker run -d -p 8080:8080 -w /app `
 
 要 `./start.sh serve` 那条老用法，就把最后一行换成 `-w /app alpine:3.20 sh -c "apk add -q bash && /app/start.sh serve"`。
 
+### 12.9 部署形态：`app` 镜像换成静态单文件（已切换）
+
+`docker-compose.yml` 的 `app` 服务现在构建 `docker/app-static/Dockerfile`，产物：
+
+| 项 | 动态形态（旧 `app:0.1.0`） | 静态形态（`app:0.2.0-static`） |
+|---|---|---|
+| 镜像 | 318 MB | **70.3 MB** |
+| `/app` 内容 | `ext/ lib/ libphp.so libphpx.so php.ini *.bin 启动器 config support public runtime` | **`typephp-skeleton`（40.3 MB）+ `public/` + `runtime/` + `start.sh` + `entrypoint.sh`** |
+| 依赖 | glibc ≥ 2.31（`ubuntu:22.04` 底座） | 无（musl 静态，`alpine:3.20`） |
+| 扩展 | 外挂 `.so` | 全编进二进制 |
+
+`entrypoint.sh` 没改，仍然是「N 副本 + 自愈 + SIGTERM 排水」；只是它调的 `start.sh` 换成了三行 POSIX sh（原版 tctb 生成的是 bash，alpine 里没有）。
+
+实测（4 副本、reuse_port=on）：`/doctor` 200（`pdo_mysql/swoole=true`、`workers 4/4`）、`/api/test/random` 200、`/api/test/static` 200、`/api/test/admin` 200。
+
+回滚：把 `docker-compose.yml` 里 `app` 的 `dockerfile` / `args` / `image` 三行指回 `Dockerfile` + `app:0.1.0`，`docker compose up -d app` 即可（旧镜像仍在本地）。
+
 ---
 
 **日期**：2026-12-03　**机器**：ZX（Windows，PowerShell 7）　**HEAD**：`7ae3a14`

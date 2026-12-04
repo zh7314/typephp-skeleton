@@ -40,13 +40,15 @@ services:
 
   # ---------- 运行服务 ----------
   app:
+    # 静态单文件形态：builder-static 出 musl 全静态二进制，alpine 运行；/app 里只有一个 40 MB 文件
+    # 换回动态形态（318 MB、glibc 底座）把下面几行指回 Dockerfile + app:0.1.0 即可
     build:
       context: .
-      dockerfile: Dockerfile
+      dockerfile: docker/app-static/Dockerfile
       args:
-        BUILDER_IMAGE: typephp-skeleton/builder:0.1.0
-        RUNTIME_IMAGE: ubuntu:22.04
-    image: typephp-skeleton/app:0.1.0
+        BUILDER_IMAGE: typephp-skeleton/builder-static:0.2.0
+        RUNTIME_IMAGE: alpine:3.20
+    image: typephp-skeleton/app:0.2.0-static
     container_name: typephp-skeleton-app
     ports:
       - "8080:8080"
