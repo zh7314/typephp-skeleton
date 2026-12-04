@@ -28,3 +28,5 @@ Thumbs.db
 
 .doubao
 .phpunit.cache
+
+tests/report.html
