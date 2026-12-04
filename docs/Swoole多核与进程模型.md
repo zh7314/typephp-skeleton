@@ -585,3 +585,31 @@ TYPEPHP_SERVER_MODE=master TYPEPHP_MASTER_WORKER_NUM=4 docker compose up -d --fo
 - 4 worker 合计只能吃到约 3.3 核（`-t2 -c64`），且出现过某个 worker 0 连接的情况（fd 取模偏斜）；
 - 再往上要么加核（Docker Desktop 的 vCPU 4 → 8），要么把 CPU 密集路径拆到 `task_worker_num`；
 - 长连接（WS/SSE）目前只能留在协程版，若要单形态统一，需要按 §13.4 把 onOpen/onMessage 重写一遍。
+
+### 16.5 换 `tests/go-stress-testing-win.exe` 复测（客户端在 Windows 侧）
+
+参数：`-c 512 -n 400 -k -cpuNumber 4`（共 204 800 请求，长连接），目标 `http://127.0.0.1:9501/api/test/random`，
+每种形态跑两轮：
+
+| 形态 | 轮次 | 总耗时 | QPS | tp90 | tp99 | 容器 CPU |
+|---|---|---|---|---|---|---|
+| 协程 ×4 副本 | 1 | 14.93s | 13 714 | 55ms | 137ms | 184% |
+| 协程 ×4 副本 | 2 | 14.83s | 13 810 | 61ms | 129ms | — |
+| master ×4 worker | 1 | 12.80s | **16 003** | **47ms** | **90ms** | 206% |
+| master ×4 worker | 2 | 13.63s | **15 028** | **50ms** | **103ms** | — |
+
+读法（重要）：
+
+- 这个客户端从 Windows 经 Docker 端口映射打过来的天花板约 **15–16k QPS**，
+  两种形态时容器 CPU 都只用到 1.8–2.1 核（共 4 核），说明**瓶颈在客户端**，不是服务端；
+- 在这个负载区间，master 仍然快 9%~17%，尾延迟低 25%~35%（tp99 90–103ms vs 129–137ms），
+  方向与容器内 wrk 的结论一致；
+- 绝对值不要和 §16.2 的 wrk 数据横向比：wrk 在容器 netns 内、能压到 60k+，
+  这把工具走宿主机→端口映射，单请求成本高一个数量级。
+
+复跑命令：
+
+```powershell
+.\tests\go-stress-testing-win.exe -c 512 -n 400 -k -cpuNumber 4 `
+  -u "http://127.0.0.1:9501/api/test/random" -format md -o .doubao\perf\gst.md
+```
