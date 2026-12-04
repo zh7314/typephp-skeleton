@@ -58,6 +58,10 @@ services:
       # 副本数：auto = min(nproc, 上限)。>1 时入口自动开 SO_REUSEPORT 并起 supervisor
       TYPEPHP_SERVER_WORKERS: ${TYPEPHP_SERVER_WORKERS:-auto}
       TYPEPHP_SERVER_WORKERS_MAX: ${TYPEPHP_SERVER_WORKERS_MAX:-4}
+      # 单副本处理满多少请求后主动优雅回收（Config\Server::MAX_REQUEST 的运行时覆盖）。
+      # 10k QPS/副本时 20 万只够跑 20 秒，等于每 20 秒断一次连接，p99 会被拉爆；
+      # 这里放大到 2000 万（≈33 分钟），兼顾"堆定期打回初始水位"与"别太频繁回收"。
+      TYPEPHP_SKELETON_SERVER_MAX_REQUEST: ${TYPEPHP_SERVER_MAX_REQUEST:-20000000}
     # 业务要往磁盘写日志/上传时，把宿主目录挂进来（镜像里 /app 属主是 typephp:10001）
     # volumes:
     #   - ./runtime:/app/runtime
