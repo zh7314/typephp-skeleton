@@ -613,3 +613,56 @@ TYPEPHP_SERVER_MODE=master TYPEPHP_MASTER_WORKER_NUM=4 docker compose up -d --fo
 .\tests\go-stress-testing-win.exe -c 512 -n 400 -k -cpuNumber 4 `
   -u "http://127.0.0.1:9501/api/test/random" -format md -o .doubao\perf\gst.md
 ```
+
+## 十七、三形态同一时间窗口复测（2026-12-04 夜）
+
+### 17.1 先说一个被误判的事实
+
+上一轮（§15.4）只证明了「**AOT 二进制** + `SWOOLE_THREAD` 必崩」，没有证明线程模式本身不可用。
+这轮把线程模式的入口从 AOT 二进制换回 **php 源码模式**（`php thread-src.php`，`require vendor/autoload.php`），
+容器里跑通：4 个线程、同 pid 不同 tid、`/api/test/random`、`/doctor`、**`/api/test/admin`（走 MySQL）** 全部 200。
+
+中间出现过一次 `SQLSTATE[HY000] [2002] getaddrinfo for mysql80 failed`，排查后确认是**宿主机 Docker 引擎重启**
+把 `mysql80` / `redis` 容器一起停掉了（`Exited (255)` / `Exited (137)`），与线程模式无关；把依赖栈拉起来即恢复。
+教训：看到 `getaddrinfo` 失败先 `docker ps -a`，不要往代码上套。
+
+### 17.2 三形态同窗口数据
+
+机器 4 vCPU Docker VM，wrk 与目标容器同 netns，`/api/test/random`，每组现跑：
+
+| 形态 | wrk -t2 -c64 | wrk -t4 -c128 | go-stress-testing（-c512 -n400） |
+|---|---|---|---|
+| 协程 ×4 副本（AOT） | 58 222 / p99 74.6ms | — | — |
+| AOT master ×4 worker | 71 605 / p99 4.36ms | — | 24.8k / tp99 43ms / 289 失败 |
+| **源码 + 线程模式 ×4 线程** | **180 404 / p99 5.25ms** | **137 182 / p99 4.70ms** | **30.9k / tp99 34ms / 0 失败** |
+
+复跑：
+
+```powershell
+# 线程模式（源码），入口与 compose 见 docker/thread/
+docker compose -f docker\thread\docker-compose.yml -p typephp-thread up -d
+docker run --rm --network container:typephp-thread-src-thread-1 hub.rat.dev/skandyla/wrk:latest `
+  -t2 -c64 -d15s --latency http://127.0.0.1:9602/api/test/random
+```
+
+读法：
+
+- 线程模式在容器内网口径是 master 的 **2.5 倍**，走 Windows 端口映射口径是 **1.25 倍且零失败**；
+- `-t2 -c64` 比 `-t4 -c128` 还高（180k vs 137k），说明 4 线程已吃满 4 核、再加并发只是在排队；
+- 线程模式 p99 与 master 同档（4.7–5.3ms），远好于协程 4 副本的 60–75ms（`-t4 -c128` 下协程版更是 1.2s 级）。
+
+### 17.3 但它现在还不能直接替换，卡两条硬约束
+
+1. **AOT 单二进制进不了线程模式。** §15.4 的崩溃是跨线程踩 Zend 堆（主线程初始化 embed SAPI，线程 worker 另建 VM 后回调主线程注册的闭包），
+   `TYPEPHP_THREAD_BOOTSTRAP` 引导也救不回来。要用线程模式，runtime 镜像必须带**源码 + vendor**，
+   即放弃「一个 `.bin` 文件部署」的形态，镜像会变大。
+2. **线程/master 都没有 WS/SSE/TCP。** 删掉 coroutine 模式，`/ws`、`/events`、9502 TCP 就一起没了（当前两者明确回 501）。
+
+所以「直接改成线程模式、去掉协程 ×4」这一步需要先定：
+是接受源码镜像（放弃 AOT），还是保留 AOT master 作生产形态、线程模式只留作性能上限参考。
+在这两条定下来之前，`TYPEPHP_SERVER_MODE=thread` 在 AOT 镜像里**不要开**——会崩。
+
+### 17.4 一个已知小问题
+
+源码线程容器的 `/api/test/static` 仍 404：容器 `working_dir=/src`，而静态目录按 `/app/public` 解析。
+真要上源码模式，静态根要改成相对 `base_path()`，或把 cwd 固定为镜像内的 `/app`。
