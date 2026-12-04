@@ -19,6 +19,9 @@ use TypePhpSkeleton\Database\DB;
  * 16 行的表上实测也贵 40µs 左右（见 docs `Swoole多核与进程模型.md` §十八）。
  * 改成「先取主键上界，再 `id >= random` 取第一条」，走主键索引单次点查。
  * 上界是只读统计量，按 60 秒 TTL 缓存在进程内，不必每条请求都问一次 MySQL。
+ *
+ * **这个接口的语义是「每条请求都真打一次 MySQL」**：不做结果缓存、不做整表快照，
+ * 缓存会让它测不出连接池 / 往返 / 序列化的真实成本。
  */
 final class AdminRepository
 {
@@ -29,30 +32,13 @@ final class AdminRepository
 
     private float $maxIdExpiresAt = 0.0;
 
-    /** @var array<int, array<string, mixed>> 整表快照（仅当 TTL > 0 时启用） */
-    private array $rows = [];
-
-    private float $rowsExpiresAt = 0.0;
-
-    /** 整表快照 TTL（秒）：0 = 每条请求都回源，保持「真打 DB」的冒烟语义 */
-    private readonly float $cacheTtl;
-
     public function __construct(private readonly int $server)
     {
-        $this->cacheTtl = max(0.0, (float) (getenv('TYPEPHP_TEST_ADMIN_CACHE_TTL') ?: 0));
     }
 
     /** @return array<string, mixed> 随机一条 admin 记录；表为空时返回空数组 */
     public function random(): array
     {
-        if ($this->cacheTtl > 0.0) {
-            $rows = $this->rows();
-            if ($rows !== []) {
-                return $rows[array_rand($rows)];
-            }
-            return [];
-        }
-
         $maxId = $this->maxId();
         if ($maxId <= 0) {
             return [];
@@ -104,30 +90,5 @@ final class AdminRepository
         $this->maxIdExpiresAt = $now + self::MAX_ID_TTL;
 
         return $max;
-    }
-
-    /**
-     * 整表快照（`TYPEPHP_TEST_ADMIN_CACHE_TTL` > 0 时启用）。
-     *
-     * 为什么可以缓存：这张表是只读的字典类数据，量级只有十几行；
-     * 真实业务里权限表、配置表、分类表都是这个形状，一次快照换掉每条请求的一次往返。
-     */
-    private function rows(): array
-    {
-        $now = microtime(true);
-        if ($this->rows !== [] && $now < $this->rowsExpiresAt) {
-            return $this->rows;
-        }
-
-        $rows = DB::run(static function (\PDO $pdo): array {
-            $stmt = $pdo->query('SELECT id, username, display_name, role, created_at FROM typephp_test.admin ORDER BY id ASC');
-
-            return $stmt === false ? [] : $stmt->fetchAll(\PDO::FETCH_ASSOC);
-        }, $this->server);
-
-        $this->rows = $rows;
-        $this->rowsExpiresAt = $now + $this->cacheTtl;
-
-        return $rows;
     }
 }
