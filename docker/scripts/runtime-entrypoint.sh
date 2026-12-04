@@ -74,6 +74,16 @@ fi
 is_uint "$WORKERS" || WORKERS=1
 [ "$WORKERS" -lt 1 ] && WORKERS=1
 
+# master/thread 模式下多核由 Swoole 自己在进程内 fork/起线程，外面再叠 supervisor 会变成
+# 「N 副本 × M worker」共抢一个端口。这里强制单副本，worker 数交给 TYPEPHP_MASTER_WORKER_NUM。
+SERVER_MODE="${TYPEPHP_SERVER_MODE:-coroutine}"
+if [ "$SERVER_MODE" != "coroutine" ]; then
+    if [ "$WORKERS" != "1" ]; then
+        echo "[entrypoint] mode=$SERVER_MODE -> forcing workers=1 (Swoole owns the workers)"
+    fi
+    WORKERS=1
+fi
+
 is_uint "$RESTART_MAX" || RESTART_MAX=3
 is_uint "$RESTART_WINDOW" || RESTART_WINDOW=60
 [ "$RESTART_WINDOW" -lt 1 ] && RESTART_WINDOW=60

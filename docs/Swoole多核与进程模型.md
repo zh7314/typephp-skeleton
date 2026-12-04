@@ -527,3 +527,61 @@ Swoole 官方在介绍 v6 多线程时自己给了结论：ZTS + 锁有额外开
 
 对本项目：维持 NTS 多进程 master/worker（§十三），线程模式代码留在
 `app/Server/ThreadHttpServer.php` 作为复测入口，默认不启用。
+
+---
+
+## 十六、master/worker 改造完成 + 一轮压测（2026-12-04）
+
+### 16.1 这一轮补了什么
+
+§十三 的原型只能跑通纯 HTTP，这轮把它补成「可以当生产形态用」：
+
+| 项 | 改动 |
+|---|---|
+| 定时任务 | 搬进 `onWorkerStart`：连接池收缩每 worker 一份，业务定时器（`App\Timer\DemoTimers`）只在 `worker_id === 0` 启动，避免 N 份重复执行 |
+| 优雅停机 | 由 shell 的 `drain.flag` 轮询改为 Swoole 原生：`max_wait_time = graceful_timeout`，SIGTERM 时等在途请求结束 |
+| 进程级兜底 | 补上 `LoggerFactory::flushAll()`、`Repository::setLogger()`、`DB::setQueryLogger()`，与协程版 `serve` 对齐 |
+| 长连接通道 | 明确不支持：`/ws`、`/events` 命中直接回 **501 + 原因**，不再静默 404；启动日志也会提示 |
+| 入口 | `runtime-entrypoint.sh`：`TYPEPHP_SERVER_MODE != coroutine` 时强制 `workers=1`，避免「N 副本 × M worker」抢端口 |
+| 派发策略 | 新增 `TYPEPHP_MASTER_DISPATCH_MODE`（1–4，默认交给 Swoole） |
+
+启动方式（WS/SSE 不可用时才用）：
+
+```bash
+TYPEPHP_SERVER_MODE=master TYPEPHP_MASTER_WORKER_NUM=4 docker compose up -d --force-recreate app
+```
+
+### 16.2 一轮压测（4 vCPU Docker VM，wrk 与容器同 netns）
+
+同一时段内交替跑，先 master 三组、再 coroutine 三组，取中位数：
+
+| 形态 | 命令 | QPS（三次） | 中位数 | p99 |
+|---|---|---|---|---|
+| master 4 worker | wrk -t2 -c64 | 71 355 / 67 317 / 61 988 | **67 317** | 2.62 / 5.24 / 4.48ms |
+| 协程 4 副本 | wrk -t2 -c64 | 62 646 / 61 113 / 55 300 | 61 113 | 51.8 / 72.4 / 60.0ms |
+| master 4 worker | wrk -t4 -c128 | 63 027 / 60 352 | 61 690 | 6.37 / 5.74ms |
+| 协程 4 副本 | wrk -t4 -c128 | 62 690 / 52 580 | 57 635 | **1.32s / 1.22s** |
+| master 4 worker | wrk -t1 -c32（客户端不饱和） | 57 054 / 53 156 | 55 105 | 3.84 / 4.29ms |
+| 协程 4 副本 | wrk -t1 -c32 | 52 661 / 54 898 | 53 780 | 5.78 / 4.44ms |
+
+结论：
+
+1. **吞吐**：客户端吃满时 master 高 8%~11%；客户端不饱和时两者打平（差 2.5%，在噪声内）。
+   说明单请求成本没变，master 赢在「4 个副本抢同一个 listen socket」的调度损耗。
+2. **尾延迟**：`-t4 -c128` 下协程版 p99 是 **1.2–1.3 秒**，master 是 **5–6 毫秒**，差 200 倍；
+   `-t2 -c64` 下也是 60ms vs 4ms。这是这一轮最值钱的数字。
+3. **`dispatch_mode=3`（抢占）不能开**：同样条件下 42–54k、p99 8–11ms，比默认的 2（fd 固定）差，
+   跨 worker 转交请求的代价盖过了均衡收益。要用只在「连接数长期严重不均衡」时再试。
+
+### 16.3 测量的噪声说明
+
+这轮压测后半段宿主机明显被抢：Docker VM 内 `loadavg` 从 2 涨到 5–10，
+同一份 master 配置从 67k 掉到 21–47k、p99 从 5ms 涨到 77ms。
+所以**只看同一时段内相邻两组**的相对值，跨时段绝对值不可比；
+要拿干净上限，压测端必须挪到 VM 外面（宿主机直跑或另一台机器）。
+
+### 16.4 下一个瓶颈在哪
+
+- 4 worker 合计只能吃到约 3.3 核（`-t2 -c64`），且出现过某个 worker 0 连接的情况（fd 取模偏斜）；
+- 再往上要么加核（Docker Desktop 的 vCPU 4 → 8），要么把 CPU 密集路径拆到 `task_worker_num`；
+- 长连接（WS/SSE）目前只能留在协程版，若要单形态统一，需要按 §13.4 把 onOpen/onMessage 重写一遍。
