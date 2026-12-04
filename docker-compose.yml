@@ -62,6 +62,10 @@ services:
       # 10k QPS/副本时 20 万只够跑 20 秒，等于每 20 秒断一次连接，p99 会被拉爆；
       # 这里放大到 2000 万（≈33 分钟），兼顾"堆定期打回初始水位"与"别太频繁回收"。
       TYPEPHP_SKELETON_SERVER_MAX_REQUEST: ${TYPEPHP_SERVER_MAX_REQUEST:-20000000}
+      # 监听器形态：coroutine = Swoole 协程单进程（现状，可多副本）；master = Swoole 原生
+      # Http\Server 主从（1 个 master fork worker_num 个 worker，测试时把 TYPEPHP_SERVER_WORKERS 置 1）
+      TYPEPHP_SERVER_MODE: ${TYPEPHP_SERVER_MODE:-coroutine}
+      TYPEPHP_MASTER_WORKER_NUM: ${TYPEPHP_MASTER_WORKER_NUM:-4}
     # 业务要往磁盘写日志/上传时，把宿主目录挂进来（镜像里 /app 属主是 typephp:10001）
     # volumes:
     #   - ./runtime:/app/runtime

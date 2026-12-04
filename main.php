@@ -17,5 +17,12 @@ use TypePhpSkeleton\Kernel\Kernel;
 
 function main(int $argc, array $argv): void
 {
+    // 路线二原型开关：TYPEPHP_SERVER_MODE=master 时走 Swoole 主从监听器（App\Server\MasterHttpServer），
+    // 默认仍走 kernel 的协程版 serve。两者并存便于 A/B 压测，容器入口不变。
+    $mode = getenv('TYPEPHP_SERVER_MODE');
+    if (($argv[1] ?? '') === 'serve' && $mode === 'master') {
+        \App\Server\MasterHttpServer::run();
+        return;
+    }
     Kernel::main($argc, $argv);
 }

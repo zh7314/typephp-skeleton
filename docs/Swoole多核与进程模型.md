@@ -339,3 +339,57 @@ entrypoint(PID1) shell                      master 进程（C，accept + 信号�
 - 需要 Swoole 的 `dispatch_mode`、`task worker`、`Table` 共享内存这些原生能力。
 
 否则维持现状：多副本 + 自愈 + 排水，已经覆盖"吃多核 + 单个挂了不影响整体 + 滚动发布"这三件事。
+
+---
+
+## 十三、路线二原型实测（`TYPEPHP_SERVER_MODE=master`）
+
+按 §12.3 做了最小可用原型，**只换监听器，不动路由/中间件/容器**：
+
+- `app/Server/MasterHttpServer.php`：`new \Swoole\Http\Server()` + `worker_num`，`onRequest` 里走
+  `SwooleRequestAdapter` → `RouterHandler::make()` → `SwooleResponseWriter`，与协程版同一套适配层；
+- handler（含 DB/Redis 连接池）在 `onWorkerStart` 里建，**不在 fork 前建**，避免子进程共用父进程的 fd；
+- `max_request` 交给 `$server->set(['max_request' => N])`，由 Swoole 自己回收 worker；
+- `main.php` 只加一个开关：`TYPEPHP_SERVER_MODE=master` 且命令是 `serve` 才走新类，默认仍是协程版。
+
+原型**未覆盖** WS / SSE / TCP / 定时任务 / drain 标记 / worker-status.json，只用于纯 HTTP 性能对比。
+跑 master 模式时要把 `TYPEPHP_SERVER_WORKERS=1`（副本数交给 Swoole 的 worker_num，别再叠 supervisor）。
+
+### 13.1 AOT + fork 结论：可用
+
+tpc 编译通过，二进制起来后 master fork 4 个 worker 全部正常 accept，`/doctor` 报
+`sapi=embed`、`pdo_mysql=true`，`/api/test/admin` 能查库（说明 worker 内建的连接池工作正常），
+`docker compose stop` 后 `Exited (0)`，1 秒内退出。
+
+### 13.2 压测对比（同一个 4 vCPU Docker VM，wrk 与容器同 netns）
+
+| 形态 | 命令 | QPS | p50 | p75 | p90 | p99 |
+|---|---|---|---|---|---|---|
+| 协程 ×4 副本 | wrk -t2 -c64 | 66 200 | 0.82ms | 4.86ms | — | 63ms |
+| master ×4 worker | wrk -t2 -c64 | **74 702 / 75 436** | **0.75ms** | **1.13ms** | 1.71ms | **4.38ms / 3.44ms** |
+| 协程 ×4 副本 | wrk -t4 -c128 | 68 134 | 1.58ms | 60.7ms | — | 795ms |
+| master ×4 worker | wrk -t4 -c128 | 70 863 | 1.65ms | 2.09ms | 2.63ms | **4.80ms** |
+
+- 平均吞吐只涨 5%~13%，**尾部延迟降了一个数量级**（p99 795ms → 4.8ms）。原生 accept + 内核派发
+  没有 4 个进程抢同一个 listen socket 的抖动，wrk 自己也不再被副本调度打断；
+- 每 worker CPU ≈ 0.62 / 0.77 / 0.96 / 0.96 核，合计约 3.3 核（协程 ×4 副本时是 3.4 核），
+  单请求成本基本持平，收益全在分布上。
+
+### 13.3 原生回收 vs 自杀式回收
+
+`TYPEPHP_SERVER_MAX_REQUEST=2000`、2 worker、wrk -t2 -c32 -d8s：
+
+| 形态 | QPS | p99 | 现象 |
+|---|---|---|---|
+| 协程 ×4 副本（自实现 drain + exit(0)） | 8 130 | — | `write` 错误 119 万，连接被断 |
+| master ×2 worker（Swoole 原生 max_request） | **16 380** | **3.88ms** | worker 静默换 pid，无错误 |
+
+同样 2000 请求一回收，原生回收几乎不影响客户端 —— 这是 master/worker 相比现状最实际的收益。
+
+### 13.4 要真正切过去还缺什么
+
+1. WS（`onOpen/onMessage/onClose`）、SSE（`onRequest` 里 chunk 写）、TCP（`onReceive`）重接；
+2. 定时器与 prune 搬进 `onWorkerStart`，用 `worker_id === 0` 去重（现在 4 个 worker 会各跑一遍 demo 任务）；
+3. `worker-status.json` / `/doctor.workers` 换成读 Swoole 的 worker 统计；
+4. drain：SIGTERM 时 `$server->shutdown()` + 等在途，替代 entrypoint 的 flag 文件轮询；
+5. 入口固定 `TYPEPHP_SERVER_WORKERS=1`，`worker_num` 从 `TYPEPHP_MASTER_WORKER_NUM` 或 nproc 推导。
