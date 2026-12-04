@@ -32,7 +32,11 @@ $server->set([
 ]);
 
 $server->on('workerStart', function (Swoole\Http\Server $srv, int $workerId): void {
-    echo 'src-thread worker id=' . $workerId . ' tid=' . Swoole\Thread::getId() . ' pid=' . getmypid() . PHP_EOL;
+    // 线程模式下 cwd 是「每线程一份」的（ZTS 的 virtual cwd 不继承主线程），
+    // 不 chdir 的话相对路径 public/... 会在每个线程里解析失败 → /api/test/static 404。
+    @chdir(__DIR__ . '/../..');
+
+    echo 'src-thread worker id=' . $workerId . ' tid=' . Swoole\Thread::getId() . ' pid=' . getmypid() . ' cwd=' . getcwd() . PHP_EOL;
 });
 
 $server->on('request', function (Swoole\Http\Request $req, Swoole\Http\Response $res): void {

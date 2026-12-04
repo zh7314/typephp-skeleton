@@ -162,7 +162,10 @@ RUN set -eux; \
 #   COPY --from=builder /src/runtime/container /app/runtime/container
 
 # ---------------------------------------------------------------------------
-# 3/3 runtime：Swoole 官方镜像 + AOT 产物
+# 3/3 runtime：Swoole 官方镜像 + 源码 + 线程模式（SWOOLE_THREAD）
+#
+# AOT 产物不再进运行镜像：Swoole 6 线程模式下 AOT 二进制会跨线程踩 Zend 堆
+# （zend_mm_heap corrupted，见 docs §15.4），线程模式只能跑源码。
 # ---------------------------------------------------------------------------
 FROM ${SWOOLE_IMAGE} AS runtime
 
@@ -221,19 +224,25 @@ RUN printf '%s\n' \
 
 # conf.d（10-opcache.ini、99-typephp.ini、20-swoole.ini）随 /opt/php/lib 一起拷进来了
 
-COPY --from=builder /out/${APP_BINARY} /app/${APP_BINARY}
-# 静态资源目录运行时要读（/api/test/static 等直接走 /app/public）
+# 源码模式的运行面：app / config / vendor / public + 线程模式入口
+# builder 里的 vendor 是 composer install --no-dev --optimize-autoloader 的产物，直接复用
+COPY --from=builder /src/app /app/app
+COPY --from=builder /src/config /app/config
+COPY --from=builder /src/vendor /app/vendor
 COPY --from=builder /src/public /app/public
+COPY --from=builder /src/docker/thread /app/docker/thread
+COPY --from=builder /src/composer.json /app/composer.json
 COPY docker/scripts/runtime-entrypoint.sh /usr/local/bin/entrypoint
 
 # 建立非 root 运行用户；缺库在这里就失败，而不是等上线后 exec / library not found
 RUN set -eux; \
-    chmod +x /usr/local/bin/entrypoint "/app/${APP_BINARY}"; \
+    chmod +x /usr/local/bin/entrypoint; \
     groupadd -g "${APP_GID}" typephp; \
     useradd -u "${APP_UID}" -g typephp -s /bin/bash -M -d /app typephp; \
+    mkdir -p /app/runtime; \
     chown -R typephp:typephp /app; \
     ext_dir="$(php-config --extension-dir)"; \
-    libs="/app/${APP_BINARY} /opt/php/lib/libphp.so /opt/phpx/lib/libphpx.so"; \
+    libs="/opt/php/lib/libphp.so /opt/phpx/lib/libphpx.so"; \
     for so in "${ext_dir}"/*.so; do \
         if [ -e "${so}" ]; then libs="${libs} ${so}"; fi; \
     done; \

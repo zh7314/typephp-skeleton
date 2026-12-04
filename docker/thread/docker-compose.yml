@@ -4,7 +4,8 @@ services:
     # 源码模式 + Swoole 6 线程模式（SWOOLE_THREAD）的参考入口，用于性能对照与后续改造
     # 用法见 docs/Swoole多核与进程模型.md §十七
     entrypoint: ["php", "/src/docker/thread/server.php"]
-    working_dir: /src
+    # cwd 固定在镜像的 /app：静态目录按 PWD/public 解析，写 /src 会让 /api/test/static 404
+    working_dir: /app
     volumes:
       - ../../:/src
     environment:

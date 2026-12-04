@@ -754,3 +754,73 @@ docker compose up -d --force-recreate app
 docker run --rm --network container:typephp-skeleton-app-1 hub.rat.dev/skandyla/wrk:latest `
   -t2 -c64 -d20s --latency http://127.0.0.1:9501/api/test/admin
 ```
+
+## 十九、删掉「协程 ×4 副本」，唯一形态改为源码 + 线程模式（2026-12-05）
+
+### 19.1 删了什么
+
+| 删除项 | 位置 | 原因 |
+|---|---|---|
+| 多副本 supervisor（约 200 行：`WORKERS`/`MAX_WORKERS` 推导、崩溃补位、`drain.flag`、`worker-status.json`） | `docker/scripts/runtime-entrypoint.sh` | 线程模式在进程内吃满多核，外面再叠 N 副本就是 N×M 抢同一个端口 |
+| `TYPEPHP_SERVER_WORKERS` / `TYPEPHP_SERVER_WORKERS_MAX` / `TYPEPHP_SERVER_MODE` / `TYPEPHP_SKELETON_SERVER_MAX_REQUEST` 等副本相关注入 | `docker-compose.yml` | 单进程形态下没有意义 |
+| `App\Server\ThreadHttpServer`（AOT 二进制里的线程入口） | `app/Server/` | AOT + `SWOOLE_THREAD` 必崩（§15.4），留着是死代码 |
+| `main.php` 里的 `thread` 分支 | `main.php` | 同上；AOT 产物已不放进运行镜像 |
+
+`Kernel::main` 的协程 serve 仍在 vendor 里（`typephp-skeleton-core`），但本项目不再调用它。
+
+### 19.2 新的运行面
+
+Dockerfile 的 runtime 阶段不再拷贝 AOT 产物，改为带源码：
+
+```
+COPY --from=builder /src/app /app/app
+COPY --from=builder /src/config /app/config
+COPY --from=builder /src/vendor /app/vendor
+COPY --from=builder /src/public /app/public
+COPY --from=builder /src/docker/thread /app/docker/thread
+```
+
+entrypoint 只剩三行有效逻辑：设 `LD_LIBRARY_PATH` → 首参是可执行命令就 `exec -- "$@"` → 否则 `exec php /app/docker/thread/server.php`。
+镜像 ENTRYPOINT 不变，`docker compose up -d` 起来就是 4 线程、`THREAD_PORT=9501`。
+
+### 19.3 顺手踩到的两个真 bug
+
+换成源码运行后，容器第一次启动所有请求都是空响应，日志里是：
+
+```
+Fatal error: Uncaught Error: Class "App\Controller\IndexController" not found
+```
+
+根因不是线程模式，是 **PSR-4 大小写**：目录叫 `app/controller`、`app/middleware`，命名空间是 `App\Controller`、`App\Middleware`。
+AOT 靠 tpc 的类表，不看文件名；源码模式走 composer 的 PSR-4 映射，Linux 大小写敏感直接找不到类。
+已用 `git mv` 改成 `app/Controller`、`app/Middleware`（Windows 上要分两步：先改 `_tmp` 再改目标名，否则 Git 认为没变化）。
+
+第二个是线程模式特有的：**cwd 是每线程一份**（ZTS 的 virtual cwd 不继承主线程），
+`working_dir: /app` 对主线程生效，worker 线程里 `is_file('public/test/demo.html')` 仍为 false，
+于是 `/api/test/static` 404。修法是在 `workerStart` 里 `chdir(__DIR__ . '/../..')`，这也是 §17.4 那个「已知小问题」的真正原因。
+
+### 19.4 唯一形态的实测（4 线程，wrk 同 netns，`-t2 -c64 -d20s`）
+
+| 接口 | 第一轮 | 第二轮 | p50 | p99 |
+|---|---|---|---|---|
+| `/api/test/random` | **165 907** | 151 967 | 0.29–0.31ms | 4.3–5.1ms |
+| `/api/test/static` | **93 108** | 90 712 | 0.53–0.56ms | 4.6–4.9ms |
+| `/api/test/admin` | 7 831 | 8 013 | 7.6–7.7ms | 16.1–16.7ms |
+
+对照（同机、同参数）：
+
+| 形态 | random | static | admin |
+|---|---|---|---|
+| 协程 ×4 副本（AOT） | 63 309 | 48 153 | 11 490 |
+| AOT master ×4 worker | 71 605 | 50 296 | 11 853 |
+| **源码 + 线程 ×4（现在）** | **165 907** | **93 108** | 7 831 |
+
+### 19.5 要认的两个代价
+
+1. **`admin` 反而变慢了**（8.0k vs master 11.9k，p50 7.6ms vs 4.6ms）。
+   线程模式下每个线程各自持连接池，4 个池 × 24 上限，对 MySQL 的并发压力更集中；
+   而这条链路的成本本来就是一次往返（§18.2），线程化只优化了框架侧那 15µs，帮不上 MySQL。
+   要压 DB 接口，仍然要靠 master 形态或减少往返次数。
+2. **AOT 单二进制部署没了**，runtime 镜像带 `vendor`（镜像变大），
+   并且 WS/SSE/TCP 在这个形态里依旧没有实现（只有协程版有，而协程版已删）——
+   这部分能力在 `typephp-skeleton-new` 里由 master 模式的 `WebSocket\Server` 承担。

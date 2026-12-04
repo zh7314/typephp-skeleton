@@ -17,15 +17,12 @@ use TypePhpSkeleton\Kernel\Kernel;
 
 function main(int $argc, array $argv): void
 {
-    // 路线二原型开关：TYPEPHP_SERVER_MODE=master 时走 Swoole 主从监听器（App\Server\MasterHttpServer），
-    // 默认仍走 kernel 的协程版 serve。两者并存便于 A/B 压测，容器入口不变。
+    // 运行形态已改为「源码 + 线程模式」，入口在 docker/thread/server.php，不再经过这个二进制。
+    // 这里只保留 master 原型分支给 tpc 编译产物做 A/B，其余交给 kernel。
     $mode = getenv('TYPEPHP_SERVER_MODE');
     if (($argv[1] ?? '') === 'serve' && $mode === 'master') {
         \App\Server\MasterHttpServer::run();
-        return;
-    }
-    if (($argv[1] ?? '') === 'serve' && $mode === 'thread') {
-        \App\Server\ThreadHttpServer::run();
+
         return;
     }
     Kernel::main($argc, $argv);
