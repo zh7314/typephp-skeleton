@@ -500,3 +500,30 @@ Swoole 官方在介绍 v6 多线程时自己给了结论：ZTS + 锁有额外开
 - 已有线程安全的 AOT 验证（tpc 侧支持 TSRM，或改为 NTS 单线程 + 多进程）。
 
 否则维持 NTS 多进程 master/worker：p99 的收益已经拿到，线程模式只会带来崩溃半径变大与未知的 AOT 兼容风险。
+
+### 15.4 实测（2026-12-04）：线程模式本身可用，AOT 产物不行
+
+先把 swoole 扩展按 `--enable-swoole-thread` 重编（`docker/scripts/enable-extensions.sh` 已加该参数），
+确认 `SWOOLE_THREAD` 常量存在（值 3），然后做了一组对照实验：
+
+| 实验 | 结果 |
+|---|---|
+| 同镜像、纯 PHP 脚本 `new Http\Server(..., SWOOLE_THREAD)` + `worker_num=4` | **正常**：4 个 worker 线程，`pid=1`、tid 各不相同，请求返回正常 |
+| AOT 二进制 `TYPEPHP_SERVER_MODE=thread`（无 bootstrap） | 打印 listening 后立刻 `zend_mm_heap corrupted`，容器反复重启 |
+| AOT 二进制 + `TYPEPHP_THREAD_BOOTSTRAP=/app/bootstrap.php` | 同样 `zend_mm_heap corrupted`，退出码 139（SIGSEGV） |
+
+崩点在 worker 线程启动阶段：`onWorkerStart` 一次都没打印，说明不是业务代码的问题。
+
+原因：线程 worker 会在**同一进程**里为每个线程新建一个 Zend 执行上下文，再执行引导脚本、
+回调主线程注册的闭包；而 tpc 的 AOT 产物假设只有一个 Zend 堆（embed SAPI 在主线程初始化），
+闭包指向的是已编译的 C 代码与主堆上的对象，跨线程访问直接踩堆。
+
+**结论**：Swoole 6 线程模式不是「配一下就能开」的开关，在 AOT 架构下是硬冲突。
+要真的用上「每核一线程 + epoll」，只有两条路：
+
+1. 放弃 AOT 单二进制，回到「源码 + 常驻 PHP worker」（Hyperf / Webman / FrankenPHP worker 那类形态）；
+2. 换 FrankenPHP 那种「Go 进程 + 每线程嵌 PHP 解释器」的实现——它把线程边界放在 Go 侧，
+   PHP 每个 worker 仍是独立 ZTS 上下文。
+
+对本项目：维持 NTS 多进程 master/worker（§十三），线程模式代码留在
+`app/Server/ThreadHttpServer.php` 作为复测入口，默认不启用。

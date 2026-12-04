@@ -24,5 +24,9 @@ function main(int $argc, array $argv): void
         \App\Server\MasterHttpServer::run();
         return;
     }
+    if (($argv[1] ?? '') === 'serve' && $mode === 'thread') {
+        \App\Server\ThreadHttpServer::run();
+        return;
+    }
     Kernel::main($argc, $argv);
 }

@@ -131,7 +131,9 @@ describe_extension() {
             ;;
         swoole)
             ext_kind=pecl; ext_src=swoole; ext_version=6.3.0
-            ext_configure="--enable-openssl --enable-swoole-curl --enable-brotli --enable-zstd"
+            # --enable-swoole-thread：Swoole 6 的多线程模式（SWOOLE_THREAD），要求 PHP 是 ZTS。
+            # 不编进去的话 SWOOLE_THREAD 常量根本不存在，new Http\Server($h,$p, SWOOLE_THREAD) 直接报错。
+            ext_configure="--enable-openssl --enable-swoole-curl --enable-brotli --enable-zstd --enable-swoole-thread"
             ext_packages="libssl-dev libcurl4-openssl-dev libbrotli-dev libzstd-dev pkg-config"
             ;;
         yaml)
