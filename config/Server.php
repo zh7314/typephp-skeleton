@@ -13,29 +13,26 @@ final class Server
     public const LISTEN_PORT = 8080;
 
     /**
-     * 进程模型：
-     * - `master`（默认）：Swoole\Http\Server + worker_num，master 只 accept，业务在 N 个 worker 里并行；
-     * - `coroutine`：Co\run + Coroutine\Http\Server，一进程一事件循环，保留为回滚/A-B 压测形态。
+     * 进程模型：只有 master/worker 一种 —— Swoole\Http\Server + worker_num，
+     * master 只 accept，业务在 N 个 worker 里并行。
      *
      * 运行时用环境变量 `TYPEPHP_SERVER_MODE` 覆盖（容器里也用它），本常量只是默认值。
-     * `thread` 是 Swoole 6 线程模式实验入口，AOT 产物会崩（见 docs/Swoole多核与进程模型.md §十五），不要用。
+     * 协程多副本与 Swoole 6 线程模式两条路都已删除，见 docs/Swoole多核与进程模型.md §十九~§二十二。
      */
     public const MODE = 'master';
 
     /**
-     * worker 数（仅 master 模式）：`TYPEPHP_MASTER_WORKER_NUM` 显式值优先，`auto`/缺省时
-     * 取 `min(nproc, TYPEPHP_SERVER_WORKERS_MAX)`。协程模式下副本数仍由容器 entrypoint 决定
-     * （`TYPEPHP_SERVER_WORKERS`，默认 auto = min(nproc, 上限)）。
+     * worker 数：`TYPEPHP_MASTER_WORKER_NUM` 显式值优先，`auto`/缺省时
+     * 取 `min(nproc, TYPEPHP_SERVER_WORKERS_MAX)`。
      *
-     * 这里**故意不放** worker_count 常量：PHP 进程启动时 worker/副本数已经定了，进程内再放一个
+     * 这里**故意不放** worker_count 常量：PHP 进程启动时 worker 数已经定了，进程内再放一个
      * 配置只会变成「设了不生效」的死开关（2026-12-02 核对时删掉的原 `WORKER_COUNT` 就是这个问题）。
      */
 
     /**
      * 是否用 SO_REUSEPORT 监听。
      *
-     * master 模式下只有一个监听 socket（worker 由 Swoole fork），开着也无害；
-     * 协程模式的多副本必需，entrypoint 在 `TYPEPHP_SERVER_WORKERS>1` 时会自动打开。
+     * master 模式下只有一个监听 socket（worker 由 Swoole fork），默认关闭；开着也无害。
      */
     public const REUSE_PORT = false;
 
@@ -78,15 +75,14 @@ final class Server
     public const BUFFER_OUTPUT_SIZE = 8388608;
 
     /**
-     * 单副本处理多少个请求后主动优雅重启（0 = 关闭）。
+     * 单个 worker 处理多少个请求后主动优雅重启（0 = 关闭）。
      *
      * 常驻进程的 PHP 堆只会涨不会还：长跑之后碎片化、被 `gc` 漏掉的循环引用、
      * 第三方库的静态缓存都在累积。`max_request` 是唯一能真正把内存打回初始水位的手段，
-     * 思路与 php-fpm 的 `pm.max_requests`、Swoole 的 `max_request` 一致。
+     * 思路与 php-fpm 的 `pm.max_requests` 一致。
      *
      * 取值口径：正常流量下一天重启 1–2 次即可，默认 200000；压测时想观察重启路径可临时调小。
-     * 重启走的是**优雅停机**（等在途请求排空 → 关长连接 → shutdown），
-     * 由 entrypoint 识别 rc=0 后补位，不计入崩溃预算。
+     * 重启由 Swoole 在 worker 内优雅完成（等在途请求结束、长连接收尾），master 自动拉起新 worker。
      */
     public const MAX_REQUEST = 200000;
 
@@ -96,16 +92,15 @@ final class Server
     /**
      * master 模式的停机等待上限（Swoole `max_wait_time`，秒）。
      *
-     * 为什么和 GRACEFUL_TIMEOUT 分开：AOT 二进制拿不到信号回调，worker 里的常驻协程
-     * （定时器、Redis 中继订阅）没法在停机前主动收掉，Swoole 只能等满这个值再强制结束。
-     * 也就是说这个值直接等于「docker stop / compose recreate 的耗时」。
+     * 这个值直接等于「docker stop / compose recreate 的耗时」：有常驻协程（定时器、Redis 中继订阅）
+     * 的 worker 不会自己退出，Swoole 只能等满这个值再强制结束。
      * 默认 3s：普通 API 足够排空；有慢请求时再调大（代价是每次停机更久）。
      */
     public const MASTER_MAX_WAIT_TIME = 3;
 
     /**
-     * 排水标记文件（相对运行目录）。entrypoint 捕获 SIGTERM 后 touch 它，
-     * 服务端 50ms 轮询到即开始 drain（AOT 下信号回调不可用，只能走这条通道）。
+     * 排水标记文件（相对运行目录）。Swoole 的 graceful shutdown 自己等 `max_wait_time`；
+     * 这个文件是给需要提前收尾的常驻协程看的（50ms 轮询，出现即开始 drain）。
      */
     public const DRAIN_FLAG_FILE = 'runtime/drain.flag';
 

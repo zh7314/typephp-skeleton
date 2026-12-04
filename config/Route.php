@@ -12,7 +12,7 @@ use TypePhpSkeleton\Route\RouteCollector;
  * 路由表（webman `config/route.php` 的 TypePHP 对应物）。
  *
  * 骨架只保留一个健康检查 + 三个测试接口：
- * - `GET /doctor`           运行时环境（PHP / SAPI / 扩展 / 副本状态）；`?aot=1` 附带 AOT 探针结果
+ * - `GET /doctor`           运行时环境（PHP / SAPI / 扩展 / worker 状态）
  * - `GET /api/test/random`  纯计算链路
  * - `GET /api/test/admin`   数据链路（typephp_test.admin 随机一条）
  * - `GET /api/test/static`  静态文件链路（public/test/demo.html）

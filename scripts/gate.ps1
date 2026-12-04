@@ -3,14 +3,14 @@
 # 用法：
 #   pwsh -NoProfile -File scripts/gate.ps1                # 单库（mysql80）+ 全量
 #   pwsh -NoProfile -File scripts/gate.ps1 -DualDb        # 追加 mysql57 矩阵
-#   pwsh -NoProfile -File scripts/gate.ps1 -SkipAot -SkipSmoke   # 只跑前四道（改文档/测试时用）
+#   pwsh -NoProfile -File scripts/gate.ps1 -SkipSmoke     # 只跑静态与单测（改文档/测试时用）
 #
-# 为什么门禁要脚本化：这套命令散在文档里时，最容易漏的是「AOT 编译」和「镜像重建后
+# 为什么门禁要脚本化：这套命令散在文档里时，最容易漏的是「镜像重建后
 # 再看端点」——解释器下全绿、二进制里 500 的情况本项目已经踩过多次。脚本把顺序和判据固定下来。
 
 param(
     [switch]$DualDb,
-    [switch]$SkipAot,
+
     [switch]$SkipSmoke
 )
 
@@ -163,17 +163,8 @@ foreach ($target in $dbTargets) {
     }
 }
 
-if (-not $SkipAot) {
-    # 5) AOT 编译
-    Invoke-Gate 'AOT compile' {
-        $out = docker compose run --rm builder-glibc 2>&1 | Out-String
-        Assert-True ($LASTEXITCODE -eq 0 -and $out -match 'Build successful') 'AOT 编译失败'
-        Get-MatchLine $out 'Successfully compiled'
-    }
-}
-
 if (-not $SkipSmoke) {
-    # 6) 镜像重建 + 端点冒烟
+    # 5) 镜像重建 + 端点冒烟
     Invoke-Gate 'image + smoke' {
         docker compose build app 2>&1 | Out-Null
         Assert-True ($LASTEXITCODE -eq 0) '镜像构建失败'
@@ -184,24 +175,23 @@ if (-not $SkipSmoke) {
         for ($i = 0; $i -lt 30; $i++) {
             Start-Sleep 1
             try {
-                $code = (curl.exe -s -o NUL -w '%{http_code}' 'http://127.0.0.1:8080/doctor')
+                $code = (curl.exe -s -o NUL -w '%{http_code}' 'http://127.0.0.1:9501/doctor')
                 if ($code -eq '200') { $ready = $true; break }
             } catch { }
         }
         Assert-True $ready '/doctor 30s 内未就绪'
 
-        $doc = curl.exe -s 'http://127.0.0.1:8080/doctor?aot=1' | ConvertFrom-Json
-        Assert-True ($doc.data.aot.ok -eq $true -and $doc.data.aot.required_failed -eq 0) 'AOT 语言级门禁未通过'
+
 
         foreach ($path in @('/api/test/random', '/api/test/admin', '/api/test/static')) {
-            $code = (curl.exe -s -o NUL -w '%{http_code}' ("http://127.0.0.1:8080" + $path))
+            $code = (curl.exe -s -o NUL -w '%{http_code}' ("http://127.0.0.1:9501" + $path))
             Assert-True ($code -eq '200') ("端点 " + $path + " 返回 " + $code)
         }
 
-        $restarts = (docker inspect -f '{{.RestartCount}}' typephp-skeleton-app).Trim()
+        $restarts = (docker inspect -f '{{.RestartCount}}' typephp-skeleton-app-1).Trim()
         Assert-True ($restarts -eq '0') ("RestartCount=" + $restarts)
 
-        'aot ok, 3 endpoints 200, restarts 0'
+        'doctor + 3 endpoints 200, restarts 0'
     }
 }
 

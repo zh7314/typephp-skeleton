@@ -4,10 +4,10 @@
 #   默认（日常回归，不重新编译）：
 #     pwsh -NoProfile -File scripts/accept.ps1
 #
-#   改过源码（AOT 二进制要重编）：
+#   改过源码（源码在镜像里，重建即可）：
 #     pwsh -NoProfile -File scripts/accept.ps1 -Rebuild
 #
-#   模拟全新环境（清库重建 + 重新编译 + 初始 SQL 重跑）：
+#   模拟全新环境（清库重建 + 重建镜像 + 初始 SQL 重跑）：
 #     pwsh -NoProfile -File scripts/accept.ps1 -Fresh
 #
 #   只验已启动的实例（连远程 / 已手工起好的服务）：
@@ -20,7 +20,7 @@ param(
     [switch]$Fresh,
     [switch]$Rebuild,
     [switch]$SkipUp,
-    [string]$BaseUrl = 'http://127.0.0.1:8080'
+    [string]$BaseUrl = 'http://127.0.0.1:9501'
 )
 
 $ErrorActionPreference = 'Stop'
@@ -84,7 +84,7 @@ try {
 }
 
 # ---------------------------------------------------------------------------
-# 1. 编排：起依赖 + 应用（按需重新编译）
+# 1. 编排：起应用（按需重建镜像）
 # ---------------------------------------------------------------------------
 if (-not $SkipUp) {
     Write-Host "`n==> 1. 容器编排"
@@ -96,13 +96,13 @@ if (-not $SkipUp) {
     }
 
     if ($Rebuild) {
-        Write-Host '  重新编译 app 镜像（AOT 编译 + 打包，首次约 1-3 分钟）'
+        Write-Host '  重建 app 镜像（拷源码 + vendor，几秒）'
         Invoke-Compose @('build', 'app')
         Add-Result 'build app' $true '镜像已更新'
     } else {
-        $image = & docker images -q 'typephp-skeleton/app:0.1.0'
+        $image = & docker images -q 'typephp-skeleton:latest'
         $hasImage = -not [string]::IsNullOrWhiteSpace(($image -join ''))
-        Add-Result 'image' $hasImage $(if ($hasImage) { 'typephp-skeleton/app:0.1.0 已存在' } else { '缺镜像，请加 -Rebuild' })
+        Add-Result 'image' $hasImage $(if ($hasImage) { 'typephp-skeleton:latest 已存在' } else { '缺镜像，请加 -Rebuild' })
         if (-not $hasImage) {
             Write-Host "`n缺 app 镜像，无法继续。跑一次 pwsh scripts/accept.ps1 -Rebuild"
             exit 1
@@ -193,7 +193,7 @@ try {
 Write-Host "`n==> 5. WebSocket"
 try {
     $wsOut = & docker run --rm --network typephp-skeleton_default -v "${root}:/app" -w /app `
-        phpswoole/swoole:php8.4-alpine php scripts/ws-client.php --host=app --port=8080 --uid=accept 2>&1
+        phpswoole/swoole:php8.4-alpine php scripts/ws-client.php --host=app --port=9501 --uid=accept 2>&1
     $wsExit = $LASTEXITCODE
     $wsText = ($wsOut | Out-String)
     # ws-client.php 用退出码表达结果（0 = 全部检查通过），最后一行是 OK close

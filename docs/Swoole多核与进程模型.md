@@ -1000,3 +1000,58 @@ serve: listening on 0.0.0.0:9501 (Swoole master/worker, master pid: 7, worker_nu
 - **默认 master**：吞吐 131–147k、`admin` 最好（14k）、WS/SSE/TCP 全在，单进程 4 worker，运维最简单。
 - **thread**：`random`/`static` 再快 15–25%，但 `admin` 掉到 8k，且没有 WS/SSE/TCP；只在纯计算型接口上值得切。
 - 两者共用同一份源码镜像，`TYPEPHP_SERVER_MODE` 一个环境变量切换，不需要重新构建。
+
+## 二十二、删掉所有非 master/worker 的东西（2026-12-05）
+
+master/worker 成为唯一形态后，围绕另外两条路（协程多副本、Swoole 6 线程 + AOT）的代码全部删除。
+仓库里现在只剩一条运行链路：`docker/serve.php → Kernel::serve() → MasterHttpServer::run()`。
+
+### 22.1 删了什么
+
+| 类别 | 删除内容 |
+|---|---|
+| 线程模式 | `docker/thread/`（独立 compose + 线程入口）、`docker/serve.php` 里的 `TYPEPHP_SERVER_MODE=thread` 分支、compose 的 `THREAD_PORT` / `TYPEPHP_SERVER_MODE` |
+| 协程多副本 | `docker/entrypoint.sh`（约 260 行 supervisor：补位、崩溃预算、reuseport、drain 标记） |
+| AOT 编译链 | `Dockerfile` 的 toolchain / builder 两个阶段、`docker/scripts/{build-php,build-phpx,build-phpy,install-tpc,enable-extensions,extension-mode,toolchain-entrypoint}.sh`、`project.yml`、`main.php` |
+| AOT 运行面 | `docker/app-static/`、`docker/builder/`、`docker/builder-static/`、`docker/aot-spike/`、`docker/fixtures/`、`docker/swoole-demo/`、`docker/conf.d/10-opcache.ini` |
+| AOT 语言级门禁 | `support/AotCompat.php`、`tests/AotCompatTest.php`、`/doctor?aot=1`、`/api/test/aot`、自检第 10 项、CI 里的 `aot` job |
+| 相关脚本 | `gate.ps1` 的 `-SkipAot` 与 AOT 编译步骤；`accept.ps1` 的 AOT 措辞与旧镜像名 |
+
+### 22.2 镜像变成什么样
+
+`Dockerfile` 只剩一个 runtime 阶段：
+
+```dockerfile
+FROM phpswoole/swoole:6.3-php8.4@sha256:880cb...
+COPY app config support vendor public composer.json docker/serve.php ...
+```
+
+- PHP / Swoole / opcache / pdo_mysql / redis 全部由官方镜像提供，不再自编 PHP ZTS+embed；
+- vendor 随仓库提交，直接拷进镜像，不再构建期 `composer install`；
+- **构建时间 9.6 秒**（原 toolchain 首次约 1 小时，有缓存也要几分钟），镜像 893MB。
+
+### 22.3 精简后实测
+
+环境：4 vCPU Docker VM，wrk `-t2 -c64 -d20s`，两轮。
+
+| 接口 | 精简前（源码 master） | 精简后（官方镜像源码 master） |
+|---|---|---|
+| random | 131 647 / 147 128 | **163 693 / 150 760** |
+| static | 73 530 / 82 785 | **89 339 / 76 821** |
+| admin | 14 374 / 13 918 | 13 587 / 13 406 |
+
+random/static 略快（官方镜像的 PHP 8.4.28 + opcache 配置更贴近生产），admin 在误差内。
+四通道复验：`/doctor` 200、三接口 200、`/events` 200 `text/event-stream`、`/ws` 101 + welcome 帧。
+
+### 22.4 顺带修掉的两个遗留问题
+
+1. **`server.mode` / `server.master_max_wait_time` 未注册**：Kernel 的 `serverMode()` 和
+   `MasterHttpServer` 读这两个键，但 `vendor/typephp-skeleton-core/config/src/Registry.php`
+   里没有对应项，`generate.php --check` 直接 FAIL。两行补进 Registry（映射到 `Config\Server` 常量）。
+2. **自检步骤编号**：删掉 AOT 探针后 11~21 顺序前移，注释与输出保持对齐（23 项全绿）。
+
+### 22.5 现在的仓库边界
+
+- 想要「换 worker 数 / 端口 / max_request」：改 compose 环境变量，`up -d` 即生效；
+- 想要「加业务路由 / 控制器 / 定时器」：`Config\Route` + `App\Controller` + `App\Timer`，Wire 生成后提交；
+- 想要「回滚到别的进程模型」：仓库里已经没有那条路，只能从 `31cb44f`、`b334716` 之前的提交里取。

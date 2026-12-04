@@ -105,16 +105,8 @@ final class SelfCheck
             'status=' . $preflight->status
         );
 
-        // 10. AOT 兼容探针：必要项必须全绿。
-        // 这里跑在 Zend 上，只能防「探针写错」；真正的门禁是编进 .bin 后打 GET /doctor?aot=1。
-        $summary = \Support\AotCompat::summarize(\Support\AotCompat::run());
-        $check(
-            'AOT compat probe (required checks)',
-            $summary['ok'],
-            'required=' . $summary['required'] . ' required_failed=' . $summary['required_failed'] . ' total=' . $summary['total']
-        );
 
-        // 11. RESP2 编解码（纯函数，不连 Redis）
+        // 10. RESP2 编解码（纯函数，不连 Redis）
         // 只验三件最容易写错的事：① 编码长度按字节而非字符；② 解码能吃下「简单串 / 整数 / 批量串 / 数组」；
         // ③ 半条回复必须抛 IncompleteReply 而不是解析出脏值（增量读的基础契约）。
         $encoded = \TypePhpSkeleton\Redis\Resp::encode(['SET', 'k', 'v']);
@@ -137,7 +129,7 @@ final class SelfCheck
             'encoded=' . strlen($encoded) . 'B multibyte=' . strlen($multibyte) . 'B array=' . count($array)
         );
 
-        // 12. 缓存三存储共有的语义（array + file；redis 由包的 PHPUnit 覆盖）
+        // 11. 缓存三存储共有的语义（array + file；redis 由包的 PHPUnit 覆盖）
         // 只验最容易在存储之间走样的三点：数组往返、计数器基准、文件存储真落盘。
         $arrayCache = new \TypePhpSkeleton\Cache\ArrayStore('self:');
         $arrayCache->set('k', ['a' => 1, 'b' => '中文'], 60);
@@ -154,7 +146,7 @@ final class SelfCheck
             'array=' . $arrayIncr . ' file=' . var_export($fileRead, true)
         );
 
-        // 13. 会话基础语义（file handler，纯本地）：换 ID 后旧 ID 失效、数据保留
+        // 12. 会话基础语义（file handler，纯本地）：换 ID 后旧 ID 失效、数据保留
         $sessDir = sys_get_temp_dir() . DIRECTORY_SEPARATOR . 'typephp-selfcheck-sess-' . bin2hex(random_bytes(4));
         $sessHandler = new \TypePhpSkeleton\Session\FileSessionHandler($sessDir);
         $sess = new \TypePhpSkeleton\Session\Session($sessHandler, \TypePhpSkeleton\Session\Session::newId(), 60, true);
@@ -177,7 +169,7 @@ final class SelfCheck
         }
         @rmdir($sessDir);
 
-        // 14. 校验器（C4）：合法子集裁剪 + 非法报错文案
+        // 13. 校验器（C4）：合法子集裁剪 + 非法报错文案
         $rules = [
             'name' => 'required|string|between:2,10',
             'email' => 'required|email',
@@ -200,7 +192,7 @@ final class SelfCheck
             'validated=' . count($validated) . ' errors=' . count($invalidErrors)
         );
 
-        // 15. 事件（C5）：3 个监听器按序执行；@blocked.test 触发停止传播
+        // 14. 事件（C5）：3 个监听器按序执行；@blocked.test 触发停止传播
         \Support\Events::reset();
         $plain = new \App\Event\UserRegistered(42, 'user@example.com');
         \Support\Events::dispatch($plain);
@@ -215,7 +207,7 @@ final class SelfCheck
         );
         \Support\Events::reset();
 
-        // 16. 限流（C6）：进程内存储 3 次额度，第 4 次拒绝且 retry_after > 0
+        // 15. 限流（C6）：进程内存储 3 次额度，第 4 次拒绝且 retry_after > 0
         $limiter = new \TypePhpSkeleton\RateLimiter\RateLimiter(
             new \TypePhpSkeleton\RateLimiter\InProcessStore(),
             3,
@@ -235,7 +227,7 @@ final class SelfCheck
             'allowed=' . $allowed . ' 4th=' . var_export($denied->allowed, true) . ' retry=' . $denied->retryAfter
         );
 
-        // 17. 验证码（C7）：SVG 出图 + 算术题，答对即消费，重放被拒
+        // 16. 验证码（C7）：SVG 出图 + 算术题，答对即消费，重放被拒
         \Support\Captchas::reset();
         $captcha = \Support\Captchas::make();
         $svgChallenge = $captcha->generate('svg', true);
@@ -255,7 +247,7 @@ final class SelfCheck
         );
         \Support\Captchas::reset();
 
-        // 18. 定时任务（D4）：注入假时钟跑纯逻辑——after 一次性触发后摘除、tick 周期按 next+interval
+        // 17. 定时任务（D4）：注入假时钟跑纯逻辑——after 一次性触发后摘除、tick 周期按 next+interval
         // 推进、回调抛异常只计 errors 不打断调度。解释器下快速兜底，完整覆盖靠 TimerServiceTest。
         $now = 1000.0;
         $clock = static function () use (&$now): float {
@@ -287,7 +279,7 @@ final class SelfCheck
             'fired=' . implode(',', $fired) . ' runs=' . $stats['runs'] . ' errors=' . $stats['errors']
         );
 
-        // 19. 连接注册表（D1）：uid/group 两组索引与连接表同步维护、离线 sendToUid 返回 0、
+        // 18. 连接注册表（D1）：uid/group 两组索引与连接表同步维护、离线 sendToUid 返回 0、
         // remove 一次摘干净。走 support/FakeConnection 桩，不碰 Swoole。
         $registry = new \TypePhpSkeleton\Server\Connection\ConnectionRegistry();
         $connA = new FakeConnection('a');
@@ -306,7 +298,7 @@ final class SelfCheck
             'uid=' . $sentToUid . ' offline=' . $sentOffline . ' left=' . $registry->count()
         );
 
-        // 20. 通讯层存在性（D2/D3/D5/D5.1）+ 拆帧器纯逻辑：半包先留在缓冲区、补齐后切出完整帧。
+        // 19. 通讯层存在性（D2/D3/D5/D5.1）+ 拆帧器纯逻辑：半包先留在缓冲区、补齐后切出完整帧。
         // 监听器/中继类起不了（要 Swoole 事件循环），这里只保证类真的编得进来、拆帧契约不走样。
         $decoder = new \TypePhpSkeleton\Server\Tcp\FrameDecoder(
             \TypePhpSkeleton\Server\Tcp\FrameDecoder::PROTOCOL_LENGTH_PREFIX
@@ -328,7 +320,7 @@ final class SelfCheck
             'frames=' . count($frames) . ' pending=' . $decoder->pending()
         );
 
-        // 21. 副本状态文件（T2）：entrypoint 写、/doctor 读。缺失与损坏都必须退化成 null，
+        // 20. worker 状态文件：MasterHttpServer 写、/doctor 读。缺失与损坏都必须退化成 null，
         // 不能让「没起容器」或「写到一半的 json」把探活接口打成 500。
         $statusDir = sys_get_temp_dir() . DIRECTORY_SEPARATOR . 'typephp-selfcheck-workers-' . bin2hex(random_bytes(4));
         @mkdir($statusDir, 0777, true);

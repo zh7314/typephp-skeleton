@@ -31,6 +31,7 @@ final class Registry
             'app.error_reporting' => static fn (): int => \Config\App::ERROR_REPORTING,
 
             // config/Server.php
+'server.mode' => static fn (): string => \Config\Server::MODE,
             'server.listen_host' => static fn (): string => \Config\Server::LISTEN_HOST,
             'server.listen_port' => static fn (): int => \Config\Server::LISTEN_PORT,
             'server.reuse_port' => static fn (): bool => \Config\Server::REUSE_PORT,
@@ -45,6 +46,7 @@ final class Registry
             'server.buffer_output_size' => static fn (): int => \Config\Server::BUFFER_OUTPUT_SIZE,
             'server.max_request' => static fn (): int => \Config\Server::MAX_REQUEST,
             'server.graceful_timeout' => static fn (): int => \Config\Server::GRACEFUL_TIMEOUT,
+'server.master_max_wait_time' => static fn (): int => \Config\Server::MASTER_MAX_WAIT_TIME,
             'server.drain_flag_file' => static fn (): string => \Config\Server::DRAIN_FLAG_FILE,
             'server.websocket_path' => static fn (): string => \Config\Server::WEBSOCKET_PATH,
             'server.websocket_heartbeat_seconds' => static fn (): float => \Config\Server::WEBSOCKET_HEARTBEAT_SECONDS,
