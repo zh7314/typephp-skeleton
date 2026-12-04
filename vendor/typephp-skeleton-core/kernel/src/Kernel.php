@@ -73,6 +73,14 @@ final class Kernel
             \TypePhpSkeleton\Database\QueryLogger::fromConfig(\TypePhpSkeleton\Log\LoggerFactory::make('sql'))
         );
 
+        // 进程模型：master/worker（Swoole 自己 fork worker）是默认形态；
+        // `TYPEPHP_SERVER_MODE=coroutine` 回到协程版 serve，作为回滚与 A/B 压测开关。
+        if (self::serverMode() !== 'coroutine') {
+            \App\Server\MasterHttpServer::run();
+
+            return;
+        }
+
         $wsPath = (string) \TypePhpSkeleton\Config\Repository::get('server.websocket_path', '/ws');
 
         // D4：定时任务宿主。**始终创建**——池维护（空闲收缩）挂在这里，属于框架自身的内存卫生，
@@ -148,6 +156,20 @@ final class Kernel
             (float) \TypePhpSkeleton\Config\Repository::get('server.websocket_heartbeat_seconds', 15.0),
             $wsRelay,
         );
+    }
+
+    /**
+     * 进程模型：`TYPEPHP_SERVER_MODE` 优先，其次 `server.mode`。
+     * 只有显式 `coroutine` 走协程版，其它值（含拼错）一律按 master —— 默认形态必须能兜住。
+     */
+    private static function serverMode(): string
+    {
+        $mode = getenv('TYPEPHP_SERVER_MODE');
+        if ($mode === false || $mode === '') {
+            $mode = (string) \TypePhpSkeleton\Config\Repository::get('server.mode', 'master');
+        }
+
+        return $mode === 'coroutine' ? 'coroutine' : 'master';
     }
 
     private static function doctor(): void

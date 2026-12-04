@@ -50,10 +50,18 @@ services:
       APP_ENV: ${APP_ENV:-production}
       APP_DEBUG: ${APP_DEBUG:-0}
       TZ: ${TZ:-UTC}
-      # 线程模式监听端口（镜像 ENTRYPOINT 里默认 9501，这里跟着宿主机映射走）
+      # 容器内监听端口（master 模式读 server.listen_port，默认 8080，这里对齐到 9501）
+      TYPEPHP_SKELETON_SERVER_LISTEN_PORT: "9501"
+      # 线程模式监听端口（thread 模式用）
       THREAD_PORT: "9501"
-      # 线程数 = 吃满的核数；每个线程一个事件循环 + epoll
-      TYPEPHP_MASTER_WORKER_NUM: ${TYPEPHP_MASTER_WORKER_NUM:-4}
+      # 进程形态：master（默认，Swoole master/worker）/ thread（每核一线程 + epoll）
+      TYPEPHP_SERVER_MODE: ${TYPEPHP_SERVER_MODE:-master}
+      # master：worker 数（auto = min(nproc, cap)）；thread：线程数
+      TYPEPHP_MASTER_WORKER_NUM: ${TYPEPHP_MASTER_WORKER_NUM:-auto}
+      TYPEPHP_SERVER_WORKERS_MAX: ${TYPEPHP_SERVER_WORKERS_MAX:-4}
+      # 单 worker 满多少请求后优雅回收。10k QPS 下 20 万只够跑 20 秒，p99 会被拉爆，
+      # 放大到 2000 万（≈30+ 分钟），兼顾"堆定期回到初始水位"和"别太频繁回收"。
+      TYPEPHP_SKELETON_SERVER_MAX_REQUEST: ${TYPEPHP_SERVER_MAX_REQUEST:-20000000}
     # 业务要往磁盘写日志/上传时，把宿主目录挂进来（镜像里 /app 属主是 typephp:10001）
     # volumes:
     #   - ./runtime:/app/runtime

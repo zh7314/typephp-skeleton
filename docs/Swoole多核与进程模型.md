@@ -913,3 +913,90 @@ docker exec typephp-skeleton-app-1 php -i | Select-String "Thread Safety"
 docker exec typephp-skeleton-app-1 php --ri swoole | Select-String "thread|coroutine|Version"
 docker logs typephp-skeleton-app-1 2>&1 | Select-String "worker id|listening"
 ```
+
+## 二十一、参考 typephp-skeleton-new 移植 master/worker（2026-12-05）
+
+### 21.1 结论先行
+
+把 `typephp-skeleton-new` 的 master/worker 实现整体搬过来后，本项目现在有**两个可切换形态**：
+
+| 形态 | 开关 | random | static | admin |
+|---|---|---|---|---|
+| **master（默认）** | `TYPEPHP_SERVER_MODE=master` | **131 647 / 147 128** | **73 530 / 82 785** | **14 374 / 13 918** |
+| thread | `TYPEPHP_SERVER_MODE=thread` | 165 907 / 151 967 | 93 108 / 90 712 | 7 831 / 8 013 |
+| （历史）AOT master | — | 71 605 | 50 296 | 11 853 |
+
+意外收获：**源码模式的 master 比原来的 AOT master 快近一倍**（random 131–147k vs 71.6k），
+`admin` 也从 11.9k 提到 14.0k。初步判断是 AOT embed 层的跨边界调用 + 没有 opcache 共享，
+没有深入归因；但这意味着「为了性能保留 AOT」的理由已经不成立。
+
+### 21.2 移植清单
+
+| 文件 | 来源 | 说明 |
+|---|---|---|
+| `app/Server/MasterHttpServer.php` | new（400 行，替换旧 195 行版） | worker_num auto、dispatch_mode、WS/SSE/TCP 装配、每 worker 定时器、`max_wait_time` |
+| `app/Server/MasterWebSocketListener.php` | new | `Swoole\WebSocket\Server` 的 onOpen/onMessage/onClose + 心跳 |
+| `app/Server/MasterWebSocketConnection.php` | new | 用 `Server::push($fd)` 写帧 |
+| `app/Server/MasterTcpListener.php` | new | `addListener` 独立 TCP 端口 |
+| `vendor/typephp-skeleton-core/kernel/src/Kernel.php` | new | `serverMode()` 分派：非 coroutine 走 `MasterHttpServer::run()` |
+| `vendor/typephp-skeleton-core/server/src/Timer/TimerService.php`、`TimerTask.php` | new | master 模式的每 worker 定时器 |
+| `support/WorkerStatus.php` | new | `/doctor` 的 workers 字段来源，新增 `write()` |
+| `config/Server.php` | new | 新增 `MODE='master'`、`MASTER_MAX_WAIT_TIME=3` |
+
+第一方组件全量对比结果：`vendor/typephp-skeleton-core` 共 0 处剩余差异，迁移后与 new 同源。
+
+### 21.3 运行面
+
+新增 `docker/serve.php` 作为源码模式统一入口：
+
+```php
+$mode = getenv('TYPEPHP_SERVER_MODE') ?: 'master';
+if ($mode === 'thread') { require __DIR__ . '/thread/server.php'; return; }
+\TypePhpSkeleton\Kernel\Kernel::main(2, ['serve-entry', 'serve']);
+```
+
+- Dockerfile 的 runtime 阶段补拷 `support/`（`WorkerStatus` 在这里，漏了会 `Class not found`）
+- compose 恢复三项：`TYPEPHP_SKELETON_SERVER_LISTEN_PORT=9501`（否则监听 8080）、
+  `TYPEPHP_SKELETON_SERVER_MAX_REQUEST=20000000`（20 万在 60k QPS 下三秒就回收一次，p99 直接爆）、
+  `TYPEPHP_SERVER_MODE=master`
+
+### 21.4 移植时踩的四个坑
+
+1. **镜像缺 `support/`**：`MasterHttpServer::writeStatus()` 调 `Support\WorkerStatus`，Dockerfile 只拷了 app/config/vendor/public/docker → `Class "Support\WorkerStatus" not found`。
+2. **`WorkerStatus::write()` 不存在**：旧版只有读写别的字段，方法签名不同 → `Call to undefined method`。
+3. **监听端口变 8080**：`Config\Server::LISTEN_PORT` 默认 8080，AOT 时代靠 compose 注入的 `TYPEPHP_SKELETON_SERVER_LISTEN_PORT` 对齐到 9501，移植时把这行删了 → 容器内 9501 直接 connection refused。
+4. **`max_request` 回到 20 万**：同上，注入项被删后走默认值，压测时每 worker 三秒回收一次，p99 会被连接重置拉爆。
+
+### 21.5 功能验证
+
+```bash
+curl -s -o /dev/null -w "%{http_code}" http://127.0.0.1:9501/api/test/random     # 200
+curl -s -o /dev/null -w "%{http_code}" http://127.0.0.1:9501/api/test/static     # 200
+curl -s -o /dev/null -w "%{http_code}" http://127.0.0.1:9501/api/test/admin      # 200
+curl -s -m 3 -o /dev/null -w "%{http_code} %{content_type}" http://127.0.0.1:9501/events
+# 200 text/event-stream; charset=utf-8
+```
+
+WS 需要在协程里用 Swoole 客户端握手：
+
+```php
+Swoole\Coroutine\run(function () {
+    $c = new Swoole\Coroutine\Http\Client('127.0.0.1', 9501);
+    var_dump($c->upgrade('/ws'));      // true，状态码 101
+    $c->push('hello');
+    echo $c->recv(2)->data;            // {"type":"welcome","id":"393","pid":11,...}
+});
+```
+
+启动日志确认四条通道都在：
+
+```
+serve: listening on 0.0.0.0:9501 (Swoole master/worker, master pid: 7, worker_num: 4,
+  max_request: 20000000, max_coroutine: 200000, max_wait_time: 3s, reuse_port: off, ws: /ws, sse: /events)
+```
+
+### 21.6 怎么选
+
+- **默认 master**：吞吐 131–147k、`admin` 最好（14k）、WS/SSE/TCP 全在，单进程 4 worker，运维最简单。
+- **thread**：`random`/`static` 再快 15–25%，但 `admin` 掉到 8k，且没有 WS/SSE/TCP；只在纯计算型接口上值得切。
+- 两者共用同一份源码镜像，`TYPEPHP_SERVER_MODE` 一个环境变量切换，不需要重新构建。

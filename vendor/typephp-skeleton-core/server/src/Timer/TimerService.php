@@ -17,9 +17,8 @@ namespace TypePhpSkeleton\Server\Timer;
  */
 final class TimerService
 {
-    /** @var array<string, array{interval: float, next: float, repeat: bool, callback: \Closure}> */
+    /** @var array<string, TimerTask> */
     private array $tasks = [];
-
     private bool $running = false;
 
     private int $runs = 0;
@@ -91,24 +90,25 @@ final class TimerService
 
         foreach (array_keys($this->tasks) as $name) {
             $task = $this->tasks[$name] ?? null;
-            if ($task === null || $task['next'] > $now) {
+            if ($task === null || $task->next > $now) {
                 continue;
             }
-            if ($task['repeat']) {
-                // 用 next+interval 累加，避免按 now 计算导致的漂移
-                $task['next'] += $task['interval'];
-                if ($task['next'] <= $now) {
+            if ($task->repeat) {
+                // 用 next+interval 累加，避免按 now 计算导致的漂移；
+                // 显式写成 $a = $a + $b：AOT 对数组内元素的 `+=` 会算错（见 TimerTask 注释）
+                $next = $task->next + $task->interval;
+                if ($next <= $now) {
                     // 任务被阻塞太久：直接跳到下一个未来时刻，不补跑积压周期
-                    $task['next'] = $now + $task['interval'];
+                    $next = $now + $task->interval;
                 }
-                $this->tasks[$name] = $task;
+                $task->next = $next;
             } else {
                 unset($this->tasks[$name]);
             }
 
             $fired++;
             $this->runs++;
-            $callback = $task['callback'];
+            $callback = $task->callback;
             try {
                 $callback();
             } catch (\Throwable $e) {
@@ -178,11 +178,11 @@ final class TimerService
         if ($intervalSeconds <= 0) {
             throw new \InvalidArgumentException('间隔必须大于 0：' . $name);
         }
-        $this->tasks[$name] = [
-            'interval' => $intervalSeconds,
-            'next' => ($this->clock)() + $intervalSeconds,
-            'repeat' => $repeat,
-            'callback' => $callback,
-        ];
+        $this->tasks[$name] = new TimerTask(
+            $intervalSeconds,
+            ($this->clock)() + $intervalSeconds,
+            $repeat,
+            $callback,
+        );
     }
 }

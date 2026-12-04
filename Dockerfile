@@ -228,9 +228,10 @@ RUN printf '%s\n' \
 # builder 里的 vendor 是 composer install --no-dev --optimize-autoloader 的产物，直接复用
 COPY --from=builder /src/app /app/app
 COPY --from=builder /src/config /app/config
+COPY --from=builder /src/support /app/support
 COPY --from=builder /src/vendor /app/vendor
 COPY --from=builder /src/public /app/public
-COPY --from=builder /src/docker/thread /app/docker/thread
+COPY --from=builder /src/docker /app/docker
 COPY --from=builder /src/composer.json /app/composer.json
 COPY docker/scripts/runtime-entrypoint.sh /usr/local/bin/entrypoint
 

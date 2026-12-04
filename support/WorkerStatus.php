@@ -30,7 +30,7 @@ final class WorkerStatus
     }
 
     /**
-     * @return array{workers: int, alive: int, restarts: int, recycles: int, last_exit_slot: int, last_exit_rc: int, updated_at: int}|null
+     * @return array{workers: int, alive: int, restarts: int, recycles: int, last_exit_slot: int, last_exit_rc: int, updated_at: int, mode: string}|null
      */
     public static function read(?string $path = null): ?array
     {
@@ -54,6 +54,49 @@ final class WorkerStatus
             'last_exit_slot' => (int) ($data['last_exit_slot'] ?? 0),
             'last_exit_rc' => (int) ($data['last_exit_rc'] ?? 0),
             'updated_at' => (int) ($data['updated_at'] ?? 0),
+            // 进程模型：replica=entrypoint supervisor（协程多副本），master=Swoole 原生 worker
+            'mode' => (string) ($data['mode'] ?? 'replica'),
         ];
+    }
+
+    /**
+     * master/worker 模式由 worker 0 周期性落盘（该模式没有 entrypoint supervisor 写这个文件）。
+     *
+     * 写失败一律返回 false：状态可见性不能反过来影响服务本身。
+     * 原子替换（.tmp + rename）与 entrypoint 的写法保持一致，读端不会读到半个 JSON。
+     */
+    public static function write(
+        int $workers,
+        int $alive,
+        int $restarts = 0,
+        int $recycles = 0,
+        string $mode = 'master',
+    ): bool {
+        $path = self::path();
+        $dir = dirname($path);
+        if ($dir !== '' && $dir !== '.' && !is_dir($dir) && !@mkdir($dir, 0777, true) && !is_dir($dir)) {
+            return false;
+        }
+
+        $payload = json_encode([
+            'workers' => $workers,
+            'alive' => $alive,
+            'restarts' => $restarts,
+            'recycles' => $recycles,
+            'last_exit_slot' => 0,
+            'last_exit_rc' => 0,
+            'updated_at' => time(),
+            'mode' => $mode,
+        ], JSON_UNESCAPED_UNICODE);
+        if ($payload === false) {
+            return false;
+        }
+
+        $tmp = $path . '.tmp';
+        if (@file_put_contents($tmp, $payload) === false) {
+            return false;
+        }
+
+        return @rename($tmp, $path);
     }
 }

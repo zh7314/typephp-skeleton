@@ -13,17 +13,29 @@ final class Server
     public const LISTEN_PORT = 8080;
 
     /**
-     * 副本数由容器 entrypoint 决定（shell 层 `TYPEPHP_SERVER_WORKERS`，默认 auto = min(nproc, 上限)，
-     * 上限是 `TYPEPHP_SERVER_WORKERS_MAX`，默认 4）。
+     * 进程模型：
+     * - `master`（默认）：Swoole\Http\Server + worker_num，master 只 accept，业务在 N 个 worker 里并行；
+     * - `coroutine`：Co\run + Coroutine\Http\Server，一进程一事件循环，保留为回滚/A-B 压测形态。
      *
-     * 这里**故意不放** worker_count 常量：PHP 进程启动时副本数已经定了，进程内再放一个配置只会
-     * 变成「设了不生效」的死开关（2026-12-02 核对时删掉的原 `WORKER_COUNT` 就是这个问题）。
+     * 运行时用环境变量 `TYPEPHP_SERVER_MODE` 覆盖（容器里也用它），本常量只是默认值。
+     * `thread` 是 Swoole 6 线程模式实验入口，AOT 产物会崩（见 docs/Swoole多核与进程模型.md §十五），不要用。
+     */
+    public const MODE = 'master';
+
+    /**
+     * worker 数（仅 master 模式）：`TYPEPHP_MASTER_WORKER_NUM` 显式值优先，`auto`/缺省时
+     * 取 `min(nproc, TYPEPHP_SERVER_WORKERS_MAX)`。协程模式下副本数仍由容器 entrypoint 决定
+     * （`TYPEPHP_SERVER_WORKERS`，默认 auto = min(nproc, 上限)）。
+     *
+     * 这里**故意不放** worker_count 常量：PHP 进程启动时 worker/副本数已经定了，进程内再放一个
+     * 配置只会变成「设了不生效」的死开关（2026-12-02 核对时删掉的原 `WORKER_COUNT` 就是这个问题）。
      */
 
     /**
-     * 是否用 SO_REUSEPORT 监听（多副本必需）。
+     * 是否用 SO_REUSEPORT 监听。
      *
-     * 单副本时开着也无害；entrypoint 在 `TYPEPHP_SERVER_WORKERS>1` 时会自动打开。
+     * master 模式下只有一个监听 socket（worker 由 Swoole fork），开着也无害；
+     * 协程模式的多副本必需，entrypoint 在 `TYPEPHP_SERVER_WORKERS>1` 时会自动打开。
      */
     public const REUSE_PORT = false;
 
@@ -80,6 +92,16 @@ final class Server
 
     /** 优雅停机：收到 SIGTERM 后等待在途请求排空的上限（秒），超时强制退出 */
     public const GRACEFUL_TIMEOUT = 10;
+
+    /**
+     * master 模式的停机等待上限（Swoole `max_wait_time`，秒）。
+     *
+     * 为什么和 GRACEFUL_TIMEOUT 分开：AOT 二进制拿不到信号回调，worker 里的常驻协程
+     * （定时器、Redis 中继订阅）没法在停机前主动收掉，Swoole 只能等满这个值再强制结束。
+     * 也就是说这个值直接等于「docker stop / compose recreate 的耗时」。
+     * 默认 3s：普通 API 足够排空；有慢请求时再调大（代价是每次停机更久）。
+     */
+    public const MASTER_MAX_WAIT_TIME = 3;
 
     /**
      * 排水标记文件（相对运行目录）。entrypoint 捕获 SIGTERM 后 touch 它，
