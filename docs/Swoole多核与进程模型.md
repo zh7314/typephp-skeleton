@@ -4,8 +4,9 @@
 > 本文回答「Swoole 能不能跑满多核、怎么跑、代价是什么」，是后续扩容改动的决策依据。
 > 实测数据见 [`测试与压测手册.md`](./测试与压测手册.md) §4.5 与 `.doubao/perf/REPORT.md`。
 >
-> **现状（2026-12-02）**：已按「多副本 + `SO_REUSEPORT`」落地并实测，见 §十；
-> §三 的 `Swoole\Http\Server` + `worker_num` 仍是后续更彻底的方案，尚未动。
+> **现状（2026-12-04）**：已按「多副本 + `SO_REUSEPORT`」落地并实测（§十）；
+> `Swoole\Http\Server` + `worker_num` 也已在 §十三 完成原型并实测（`TYPEPHP_SERVER_MODE=master`）；
+> 第十四节做跨语言对照，第十五节回答「能不能改成每核一线程」。
 
 ## 一、结论先行
 
@@ -393,3 +394,109 @@ tpc 编译通过，二进制起来后 master fork 4 个 worker 全部正常 acce
 3. `worker-status.json` / `/doctor.workers` 换成读 Swoole 的 worker 统计；
 4. drain：SIGTERM 时 `$server->shutdown()` + 等在途，替代 entrypoint 的 flag 文件轮询；
 5. 入口固定 `TYPEPHP_SERVER_WORKERS=1`，`worker_num` 从 `TYPEPHP_MASTER_WORKER_NUM` 或 nproc 推导。
+
+---
+
+## 十四、跨语言对照：谁最快、为什么都是同一个模型
+
+> 目的：确认「master/worker」不是 PHP 的无奈之举，而是所有高性能服务端收敛到的同一形态；
+> 也用来判断下一刀该往哪切（进程 → 线程？还是补功能？）。
+
+### 14.1 各语言里跑得最快的组合
+
+| 语言 | 最快一档 | 背后的进程/并发模型 |
+|---|---|---|
+| C / C++ | h2o、nginx | 事件循环，每核一线程，epoll |
+| Rust | actix-web、axum | tokio 多线程 runtime，work-stealing，几乎无跨线程共享 |
+| Go | 标准库 `net/http` + Gin/Echo（或 Fiber/fasthttp） | 单进程，GOMAXPROCS 个 P 调度 goroutine，不 fork |
+| Java / Kotlin | Vert.x、Netty、Jooby；JDK21 虚拟线程 | 每核一个 event loop（Vert.x）/ 线程 per core + 虚拟线程 |
+| C# | ASP.NET Core Kestrel | 每核一个 IO 线程 + 线程池，几乎无共享 |
+| Node.js | Fastify | 单线程事件循环 + cluster/PM2 按核起进程 |
+| PHP | Swoole、FrankenPHP worker、Workerman/Webman、RoadRunner | prefork master/worker 或 Go 侧线程池，常驻内存 |
+| Python | Uvicorn + uvloop + FastAPI（`--workers=nproc`） | 每核一个进程，各自一个 asyncio 事件循环 |
+
+TechEmpower 的榜单印证了这一点：前排放的是 h2o（C）、vertx（JVM）、aspnetcore（.NET）、
+chi-prefork（Go 的 prefork 版），全是「每核一个循环、没有跨核共享」的形态。
+
+### 14.2 进程模型按推荐度排序
+
+| 模型 | 代表 | 优点 | 代价 |
+|---|---|---|---|
+| **每核一个进程/线程 + 内核分发**（master/worker、SO_REUSEPORT、GOMAXPROCS） | Swoole、Workerman、Gunicorn/Uvicorn、Go runtime、Vert.x | 无跨核锁竞争；单个单元可静默重启；毛刺最小 | 内存翻倍（每单元一套池）；共享状态要走 Redis |
+| **单进程 + 多线程 work-stealing** | Go、tokio、Kestrel | 负载自动均衡，核多时最省心 | 要线程安全；GC/锁抖动会放大 p99 |
+| **thread-per-request + 大线程池** | 传统 Servlet、Spring MVC | 编程模型简单 | 上下文切换与内存开销大 |
+| 单进程单循环 | 裸 Uvicorn、Node 单实例、裸 Workerman | 最简单 | 只吃 1 核 |
+
+### 14.3 两组能说明问题的数字
+
+同一份应用、同一台机器、只换运行时（PHP 8.5、Yii3 API、32 线程）：
+
+| 运行时 | req/s | 说明 |
+|---|---|---|
+| Workerman | 64 510 | 多进程 + 每进程事件循环 |
+| Swoole | 61 279 | 同上，协程调度更多 |
+| ePHPm worker | 58 101 | 线程 per core |
+| FrankenPHP worker | 34 667 | PHP 嵌 Go，进程边界在 Go 侧 |
+| RoadRunner | 19 430 | Go 进程池 + PHP worker，IPC 最重 |
+
+同样是「常驻 worker」，最好与最差差 3 倍，差异全在进程模型与进程间通信开销上，
+不是框架代码写得快慢。
+
+另一组（Laravel Octane，16 核、100 并发）排名会反转：Swoole 38.5k > FrankenPHP 32.7k > RoadRunner 28.1k，
+单请求延迟又是 FrankenPHP 最低。**结论不是「谁第一」，而是：选哪个 server 差 20%~50%，
+而「要不要常驻 worker、进程模型对不对」差 3~10 倍。**
+
+Python 侧同一个故事：同一份 FastAPI 代码，从 1 个 uvicorn worker 改成
+`--workers=$(nproc)` + 每 worker 独立连接池，维度压测从垫底变第一，扩了 6 倍，框架一行没改。
+
+> 数据来源：luth.io 的 PHP worker mode 对照（2026-10）、Pi Stack 的 Octane 实测汇总（2026-06）、
+> npgsqlrest 的 FastAPI 维度压测（2026-07）、TechEmpower Round 16 榜单。
+
+### 14.4 对本项目的三条结论
+
+1. 我们的 `Http\Server` + `worker_num` 就是表里第一档的形态，已经站在正确的位置上；
+   §十三 的实测（p99 795ms → 4.8ms）不是调参调出来的，是模型对了。
+2. 下一步不该再在「进程 vs 线程」上折腾，收益在内存与 IPC 而非吞吐（见 §十五）；
+3. 要继续涨，只能往「单请求成本」和「卸载 CPU 密集任务」上做：task worker、共享内存 Table 换 Redis 热点读、
+   少一层中间件/序列化，而不是换调度模型。
+
+---
+
+## 十五、能不能改成「每核一线程 + epoll」（`SWOOLE_THREAD`）
+
+**能，但对无状态 HTTP 服务不划算。** 三层理由：
+
+### 15.1 现状已是性能等价物
+
+nginx / h2o / Vert.x 的「每核一线程 + epoll」，与 Swoole master/worker 的「每核一进程 + epoll」，
+内核侧完全一样：每个单元各自的 epoll 实例与事件循环，连接由内核或 master 分发，单元间不共享可变状态。
+差别只在隔离边界：
+
+| | 每核一进程（现状） | 每核一线程 |
+|---|---|---|
+| event loop / epoll | 各自一份 | 各自一份（等价） |
+| 内存 | 每进程一份 PHP 堆 + opcache | 共享堆，省 N-1 份 |
+| 崩溃影响 | 只挂一个副本 | 整进程退出 |
+| 跨单元通信 | Redis / Table / IPC | 共享内存 Map / Queue，快 |
+| 调试 | 按 pid 逐个 attach | 单进程多线程，gdb 友好 |
+
+Swoole 官方在介绍 v6 多线程时自己给了结论：ZTS + 锁有额外开销，性能可能比 NTS 多进程差 10% 左右，
+**无状态服务仍建议用 NTS 多进程**。
+
+### 15.2 PHP 里要真做只有 Swoole 6 的线程模式
+
+- 前提：PHP 必须是 ZTS，且 Swoole 编译时加 `--enable-swoole-thread`（Swoole 6.0 起支持）；
+- 写法：`new Swoole\Http\Server($host, $port, SWOOLE_THREAD)`，`worker_num` 语义不变，
+  Event Worker / Task Worker 全部变线程，跑在同一个进程空间；
+- 我们这边：基础镜像 `phpswoole/swoole:6.3-php8.4` 与自编 `/opt/php` 都是 ZTS，
+  **待确认的是 `.so` 有没有编进线程支持**（`php --ri swoole` 可查），
+  以及 AOT（tpc 生成代码 + embed SAPI）在 TSRM 多线程下是否安全——后者是比「AOT + fork」更高的风险，
+  embed SAPI 的全局状态默认假设单线程。
+
+### 15.3 什么情况下才值得动
+
+- 长连接/游戏服这类需要共享内存堆栈、且希望单进程调试的场景；
+- 内存成为硬约束（4 副本 × PHP 堆装不下），且已确认省下的内存能换成部署密度；
+- 已有线程安全的 AOT 验证（tpc 侧支持 TSRM，或改为 NTS 单线程 + 多进程）。
+
+否则维持 NTS 多进程 master/worker：p99 的收益已经拿到，线程模式只会带来崩溃半径变大与未知的 AOT 兼容风险。
