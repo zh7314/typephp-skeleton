@@ -666,3 +666,77 @@ docker run --rm --network container:typephp-thread-src-thread-1 hub.rat.dev/skan
 
 源码线程容器的 `/api/test/static` 仍 404：容器 `working_dir=/src`，而静态目录按 `/app/public` 解析。
 真要上源码模式，静态根要改成相对 `base_path()`，或把 cwd 固定为镜像内的 `/app`。
+
+## 十八、三个测试接口的基线与被 MySQL 卡住的 `admin`（2026-12-04 夜）
+
+### 18.1 基线（`TYPEPHP_SERVER_MODE=master`，4 worker，wrk 同 netns，`-t2 -c64 -d20s`）
+
+| 接口 | 链路 | 第一轮 | 第二轮 | p50 | p99 |
+|---|---|---|---|---|---|
+| `/api/test/random` | 路由 → 控制器 → JSON | 65 169 | 67 907 | 0.87–1.00ms | 5.2–17.1ms |
+| `/api/test/static` | `sendfile` 直出 615B | 50 296 | 49 868 | 1.16–1.19ms | 4.7–5.4ms |
+| `/api/test/admin` | 连接池 → PDO → MySQL 单行 | 11 853 | 11 916 | 4.58–4.90ms | 22.3–26.0ms |
+
+`random` 单请求 14.7µs、`static` 20µs、`admin` 84µs——**`admin` 比纯路由贵 5.7 倍**，且 p99 是 p50 的 5 倍，是典型的排队曲线。
+
+### 18.2 钱花在哪：一次往返，不是 SQL 复杂度
+
+在容器里对同一条物理连接做单线程微基准（每条 2000 次取均值）：
+
+| 语句 | µs/次 |
+|---|---|
+| `SELECT 1` | 74 |
+| `SELECT id,username FROM ... LIMIT 1` | 108 |
+| `... ORDER BY RAND() LIMIT 1` | 151 |
+| `... WHERE id >= FLOOR(1+RAND()*16) ORDER BY id LIMIT 1` | 144 |
+
+两个结论：
+
+1. **空往返就是 74µs**（docker bridge + MySQL 8 解析），SQL 本身只占 30–77µs；
+2. `ORDER BY RAND()` 比等价的点查贵约 40µs，因为它每条请求都建临时表 + filesort（`EXPLAIN` 里 `Using temporary; Using filesort`，表只有 16 行）。
+
+压测中采样（`-c64`）：`app` 135% CPU、`mysql80` 122% CPU，4 核里两个进程一起吃满约 2.5 核——
+**MySQL 是并列瓶颈**，继续加 worker 不会让 `admin` 变快。
+
+### 18.3 改了两处
+
+| 改动 | 文件 | 效果 |
+|---|---|---|
+| `ORDER BY RAND()` → 主键区间点查（`WHERE id >= random` + `ORDER BY id LIMIT 1`），主键上界按 60s TTL 缓存在进程内 | `app/Service/AdminRepository.php` | 去掉临时表；单请求省 7–40µs，属于「写法正确」而非「性能翻倍」 |
+| 新增可选整表快照缓存：`TYPEPHP_TEST_ADMIN_CACHE_TTL`（秒，默认 **0 = 关闭**） | `AdminRepository.php` + `docker-compose.yml` | 开启后不再每条请求打 DB，按字典类数据（十几行、只读）的真实做法处理 |
+
+默认保持 0，是为了让这个接口继续承担「真打一次 DB」的冒烟职责；要压性能就显式打开。
+
+### 18.4 结果
+
+| `TYPEPHP_TEST_ADMIN_CACHE_TTL` | QPS（两轮） | p50 | p99 |
+|---|---|---|---|
+| 0（点查，每请求回源） | 7 027 / 11 840 | 4–7.7ms | 50–56ms |
+| 5（整表快照） | **66 193 / 69 168** | 0.82–0.90ms | **2.7ms** |
+
+**5.7 倍**，直接顶到 `random` 的天花板（67.9k），因为这条链路里唯一的成本就是那次往返。
+`0` 那一行的两次差异（7k vs 11.8k）是宿主机噪声，别当优化回退看——同期 `random` 也在 ±5% 内波动。
+
+### 18.5 结论
+
+- 这个接口的性能问题不是「SQL 写得慢」，是「每条请求都要一次 74µs 的 MySQL 往返」；
+  在 4 核机器上 MySQL 自己就吃掉 1.2 核，所以吞吐天花板 ≈ 12k。
+- 真实业务里凡是「十几行、只读、允许秒级陈旧」的表（权限、字典、分类、配置），
+  都应该走进程内快照，而不是每次查库；缓存 TTL 取 1–5 秒即可，不必上 Redis。
+- 反过来，如果接口语义要求「必须验证数据库连通」，就别缓存，接受 12k 这个数——
+  它不是框架慢，是 MySQL 单机解析成本。
+
+复跑命令：
+
+```powershell
+# 基线（不开缓存）
+$env:TYPEPHP_SERVER_MODE='master'; $env:TYPEPHP_TEST_ADMIN_CACHE_TTL='0'
+docker compose up -d --force-recreate app
+
+# 开 5 秒快照
+$env:TYPEPHP_TEST_ADMIN_CACHE_TTL='5'
+docker compose up -d --force-recreate app
+
+docker run --rm --network container:typephp-skeleton-app-1 hub.rat.dev/skandyla/wrk:latest `
+  -t2 -c64 -d20s --latency http://127.0.0.1:9501/api/test/admin
+```

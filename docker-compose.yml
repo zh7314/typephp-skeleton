@@ -66,6 +66,8 @@ services:
       # Http\Server 主从（1 个 master fork worker_num 个 worker，测试时把 TYPEPHP_SERVER_WORKERS 置 1）
       TYPEPHP_SERVER_MODE: ${TYPEPHP_SERVER_MODE:-coroutine}
       TYPEPHP_MASTER_WORKER_NUM: ${TYPEPHP_MASTER_WORKER_NUM:-4}
+      # 测试接口 /api/test/admin 的整表快照缓存秒数：0 = 每条请求都回源 MySQL（默认，保持冒烟语义）
+      TYPEPHP_TEST_ADMIN_CACHE_TTL: ${TYPEPHP_TEST_ADMIN_CACHE_TTL:-0}
     # 业务要往磁盘写日志/上传时，把宿主目录挂进来（镜像里 /app 属主是 typephp:10001）
     # volumes:
     #   - ./runtime:/app/runtime
