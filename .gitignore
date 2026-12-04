@@ -30,3 +30,5 @@ Thumbs.db
 .phpunit.cache
 
 tests/report.html
+
+dist/

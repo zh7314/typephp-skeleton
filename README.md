@@ -43,7 +43,8 @@ vendor/typephp-skeleton-core/  第一方包（http / kernel / route / database /
                                captcha / log / config / cors / server / contracts）
 docker/              镜像脚本、mysql 初始化、nginx 示例、压测脚本
 scripts/             gate.ps1（提交门禁）、accept.ps1（验收）、check-deps.ps1、ws/tcp 客户端
-tools/ide-helper/    配置键检查、模型 ↔ 表结构检查
+main.php / project.yml  tpc 的 bin 模式入口与 AOT 编译配置（只服务 aot profile）
+ tools/ide-helper/    配置键检查、模型 ↔ 表结构检查
 ```
 
 ## 快速开始
@@ -67,6 +68,23 @@ worker 数、监听端口、`max_request` 都是环境变量，改完 `docker co
 | `TYPEPHP_SERVER_WORKERS_MAX` | 4 | auto 的上限 |
 | `TYPEPHP_SKELETON_SERVER_LISTEN_PORT` | 8080（compose 里 9501） | 容器内监听端口 |
 | `TYPEPHP_SKELETON_SERVER_MAX_REQUEST` | 200000（compose 里 20000000） | 单 worker 请求上限，满了优雅回收 |
+
+## 编译成二进制（可选）
+
+默认形态跑源码；需要单个可执行文件时走 `aot` profile，同一条链路也能编出来：
+
+```powershell
+docker compose --profile aot run --rm dist     # → ./dist/typephp-app（约 5.8MB）
+docker compose --profile aot up -d app-aot     # 跑二进制，宿主 9503 → 容器 9501
+```
+
+- 编译链是 `toolchain`（自编 PHP ZTS+embed + tpc）→ `builder`（tpc 编译）→ `runtime-aot`；
+  首次构建要编 PHP，约 1 小时，之后命中缓存约 1 分钟。
+- 二进制只能跑 master/worker，不能进 Swoole 6 线程模式（会 `zend_mm_heap corrupted`）。
+- 同一台机器上跑两种形态请错开端口，压测时只留一个。
+
+实测（4 vCPU，wrk `-t2 -c64 -d20s`）：源码 random 150–164k，AOT 64k；static 77–89k vs 42–47k；
+admin 13.4k vs 11.2k。**AOT 比源码慢**，收益在「单文件分发」而不是吞吐。
 
 ## 门禁与验收
 

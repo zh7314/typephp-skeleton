@@ -1,0 +1,70 @@
+# TypePhpSkeleton AOT 编译配置（tpc project.yml）
+# 编译：tpc project.yml（builder 引擎容器入口自动执行）
+# 参考：../typephp/docs/zh-cn/{COMPILER_CLI,COMPILATION_MODES,EMBEDDED_FILES}.md
+#
+# ⚠️ output 键：docker-typephp-builder 引擎的 entrypoint 依赖它定位编译产物
+#    （dist/ 便携包由引擎自动打包：二进制 + lib/ + ext/ + php.ini + 启动器）
+
+name: typephp-skeleton
+mode: bin              # bin=原生可执行；兜底方案可用 -m ext 编成 PHP 扩展挂 FPM
+version: 0.1.0
+php-version: "8.4"
+output: bin/typephp-skeleton
+
+info:
+  Author: TypePhpSkeleton Team
+  Description: TypePhpSkeleton framework (TypePHP + Swoole, AOT native binary)
+
+optimize: 2
+job: 8
+build-dir: build
+cxx-std: c++17
+
+# 全部第一方源码目录：app（业务）/ config（配置类）/ vendor/typephp-skeleton-core（组件库）/ support（引导）
+# config 与 support 是"类 + 静态方法"设计，无顶层可执行语句，可直接编译
+sources:
+  - vendor/typephp-skeleton-core
+  - support
+  - config
+  - app
+  - main.php
+
+# 需要的 PHP 扩展（bin/embed 链接宿主 libphp 时校验；php-builder 私有运行时转 configure 参数）
+ext-deps:
+  - pdo_mysql
+  - curl
+  - mbstring
+  - zlib
+  - pcntl   # 优雅停机：SIGTERM 由 pcntl 捕获（Swoole\Process::signal 在 AOT 下不触发）
+
+# 后续引入 composer 第三方依赖时启用（vendor 以 OPcache 字节码打包进二进制）
+# embedded-files:
+#   - vendor
+
+ignore:
+  - build
+  - dist
+  - tests
+  - web
+  # ⚠️ 组件包内的 PHPUnit 测试不是运行时源码：tpc 的 ignore 只做「路径前缀」匹配、
+  #    不支持 glob，因此必须逐包列出。新增组件包时，务必把它的 tests 目录加到这里，
+  #    否则会报 "inherits from a non-existent class PHPUnit\Framework\TestCase"。
+  - vendor/typephp-skeleton-core/contracts/tests
+  - vendor/typephp-skeleton-core/http/tests
+  - vendor/typephp-skeleton-core/server/tests
+  - vendor/typephp-skeleton-core/route/tests
+  - vendor/typephp-skeleton-core/kernel/tests
+  - vendor/typephp-skeleton-core/log/tests
+  - vendor/typephp-skeleton-core/config/tests
+  - vendor/typephp-skeleton-core/cors/tests
+  - vendor/typephp-skeleton-core/database/tests
+  - vendor/typephp-skeleton-core/orm/tests
+  - vendor/typephp-skeleton-core/schema/tests
+  - vendor/typephp-skeleton-core/redis/tests
+  - vendor/typephp-skeleton-core/cache/tests
+  - vendor/typephp-skeleton-core/session/tests
+  - vendor/typephp-skeleton-core/validation/tests
+  - vendor/typephp-skeleton-core/event/tests
+  - vendor/typephp-skeleton-core/rate-limiter/tests
+  - vendor/typephp-skeleton-core/captcha/tests
+  - vendor/typephp-skeleton-core/console/tests

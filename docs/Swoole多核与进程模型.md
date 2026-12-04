@@ -1055,3 +1055,58 @@ random/static 略快（官方镜像的 PHP 8.4.28 + opcache 配置更贴近生�
 - 想要「换 worker 数 / 端口 / max_request」：改 compose 环境变量，`up -d` 即生效；
 - 想要「加业务路由 / 控制器 / 定时器」：`Config\Route` + `App\Controller` + `App\Timer`，Wire 生成后提交；
 - 想要「回滚到别的进程模型」：仓库里已经没有那条路，只能从 `31cb44f`、`b334716` 之前的提交里取。
+
+## 二十三、把 AOT 二进制链以「可选」形式接回来（2026-12-05）
+
+上一节把 AOT 全删了，但实际仍需要「能编出单个可执行文件」。这一节把它作为**独立可选链**接回来，
+默认运行形态不变（源码 + master/worker）。
+
+### 23.1 现在的四个 Docker target
+
+| target | 用途 | 构建成本 |
+|---|---|---|
+| `toolchain` | PHP ZTS+embed、PHPX、phpy、tpc | 首次约 1 小时，之后命中缓存 |
+| `builder` | composer install + tpc 编译，产物 `/out/typephp-app` | 命中 toolchain 缓存后约 44s |
+| `runtime`（默认） | 源码 + Swoole 官方镜像，master/worker | **约 10s** |
+| `runtime-aot` | 私有 PHP + AOT 二进制 | 命中 toolchain 缓存后约 55s |
+
+compose 里对应四个服务：`app`（默认）、`dist`（只产二进制）、`app-aot`（跑二进制）、`toolchain`。
+
+### 23.2 用法
+
+```powershell
+# 1) 编出二进制 → ./dist/typephp-app（5.8MB）
+docker compose --profile aot run --rm dist
+
+# 2) 跑二进制（宿主机 9503 → 容器 9501）
+docker compose --profile aot up -d app-aot
+
+# 3) 只想要编译器镜像，交互跑 tpc
+docker compose --profile toolchain run --rm toolchain tpc --version
+```
+
+`main.php` 重新出现，是 tpc 的 bin 模式入口（必须有全局 `main(int $argc, array $argv)`），
+内部只有一行 `Kernel::main($argc, $argv)`；`project.yml` 的 sources 覆盖
+`vendor/typephp-skeleton-core`、`support`、`config`、`app`、`main.php`。
+
+### 23.3 二进制形态实测
+
+容器 `typephp-skeleton-app-aot-1`（9503 → 9501），`php` 报 `8.4.27 / sapi=embed`，
+四通道复验：`/doctor` 200、三接口 200、`/events` 200 `text/event-stream`、`/ws` 101 + welcome 帧。
+
+压测（wrk `-t2 -c64 -d20s`，两轮，压的时候另一个容器停掉）：
+
+| 接口 | 源码 master | AOT master |
+|---|---|---|
+| random | 163 693 / 150 760 | 64 651 / 64 071 |
+| static | 89 339 / 76 821 | 42 443 / 47 098 |
+| admin | 13 587 / 13 406 | 11 225 / 11 124 |
+
+**AOT 的 random 只有源码的 40% 左右**，与 §十七、§二十 的结论一致：embed SAPI 的跨边界调用
++ 没有 opcache 共享，抵消了「编译成机器码」的收益；`admin` 因为瓶颈在 MySQL，差距最小。
+
+### 23.4 什么时候用哪个
+
+- **默认用 `app`（源码）**：吞吐最高、构建 10 秒、热改代码只重建镜像，不做 AOT。
+- **要交付单文件时用 `dist`**：产物 5.8MB，运行镜像自带 PHP，不依赖宿主环境；适合分发/离线部署。
+- AOT 二进制**不能**进 Swoole 6 线程模式（`zend_mm_heap corrupted`，见 §二十），只能 master/worker。

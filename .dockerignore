@@ -11,3 +11,6 @@
 # tpc 中间产物与运行期目录
 build/
 runtime/
+
+# AOT 产物目录（编完才需要进镜像，进镜像时由 builder 阶段自己产出）
+dist/
