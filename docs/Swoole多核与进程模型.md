@@ -1110,3 +1110,48 @@ docker compose --profile toolchain run --rm toolchain tpc --version
 - **默认用 `app`（源码）**：吞吐最高、构建 10 秒、热改代码只重建镜像，不做 AOT。
 - **要交付单文件时用 `dist`**：产物 5.8MB，运行镜像自带 PHP，不依赖宿主环境；适合分发/离线部署。
 - AOT 二进制**不能**进 Swoole 6 线程模式（`zend_mm_heap corrupted`，见 §二十），只能 master/worker。
+
+## 二十四、AOT 运行镜像瘦身：1.13GB → 210MB（2026-12-05）
+
+### 24.1 原来的钱花在哪
+
+| 组成 | 大小 | 是否必要 |
+|---|---|---|
+| `phpswoole/swoole:6.3-php8.4` 基础层 | 844MB | 否——里面那套 `/usr/local` PHP 8.4 AOT 完全不用 |
+| `/opt/php/bin/php` | 58MB | 否——entrypoint 只设 `LD_LIBRARY_PATH`，二进制自己链 `libphp.so` |
+| `/opt/php/lib` | 128MB | 部分——`libphp.so` 55M、`swoole.so` 61M（未剥符号）、`opcache.so` 5.8M（embed 下无用） |
+| 二进制 + `libphpx.so` | 7MB | 是 |
+
+### 24.2 改法
+
+1. **换基础镜像**：`runtime-aot` 从 `SWOOLE_IMAGE` 改成 `debian:trixie-slim`（74MB），由 `ARG AOT_BASE_IMAGE` 控制。
+   必须和 `SWOOLE_IMAGE` 同发行版（当前都是 Debian 13 trixie），否则 glibc/openssl/curl 的符号版本对不上。
+2. **依赖包按实测推导**，不靠猜：在旧容器里对 `typephp-app`、`libphp.so`、`libphpx.so`、所有扩展 `.so` 跑
+   `ldd` → `readlink -f` → `dpkg -S`，得到 trixie 的 t64 包名清单（`libcurl4t64`、`libssl3t64`、
+   `libreadline8t64`、`libpsl5t64`、`libssh2-1t64`、`libgnutls30t64`、`libnettle8t64` 等 39 个）。
+   final 阶段仍保留 `ldd | grep "not found"` 断言，缺包直接构建失败，不会带病出镜像。
+3. **新增 `phpslim` 中间阶段**：单独一层做裁剪，因为 `strip` 需要 binutils，放在 final 里装完再删会在层里留垃圾。
+   这一层删 `build/`、头文件、`opcache.so` 与 `10-opcache.ini`、phpy 的 ini，并对所有 `.so` 执行
+   `strip --strip-unneeded`，然后写入精简版 `php.ini`。
+4. final 阶段只 `COPY --from=phpslim /opt/php/lib` 和 `/opt/phpx/lib`，不再拷 `/opt/php/bin`。
+
+### 24.3 结果
+
+| 指标 | 改前 | 改后 |
+|---|---|---|
+| 镜像大小 | 1.13GB | **210MB**（−81%） |
+| `/opt/php/lib` | 128MB | 24MB |
+| `/opt/php/bin` | 58MB | 不存在 |
+| 扩展目录 | opcache + redis + swoole | redis + swoole |
+| 构建时间（命中原缓存） | 1.9s | 37s（apt 下载依赖） |
+| 容器内存（8 worker 空载） | 19~28MB | 28.6MB |
+
+回归：`/doctor` 200（`8.4.27 / sapi=embed / workers:8 alive:8`）、三测试接口 200、`/events` 收到 `: connected`、
+`scripts/ws-client.php` 全通（upgrade / welcome / ping-pong / whoami / echo / close）。
+8 vCPU 下 AOT `random` = **109 027 req/s**（`wrk -t2 -c64 -d10s`，99% 3.39ms），比 4 vCPU 时代的 64.6k 提升 69%。
+
+### 24.4 还没动的
+
+- `typephp-skeleton-dist:latest` 仍是 1.97GB（builder 阶段产物镜像）。它只在编译时用，可以换成
+  `docker buildx build --target builder --output type=local,dest=dist` 直接导出二进制，不落镜像，省 2GB 磁盘。
+- 源码形态 `typephp-skeleton:latest` 仍是 893MB，基础镜像占 844MB，除换 Alpine 外没有别的空间（收益低、musl 风险高）。
