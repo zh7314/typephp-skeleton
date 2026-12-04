@@ -519,6 +519,7 @@ Swoole 官方在介绍 v6 多线程时自己给了结论：ZTS + 锁有额外开
 闭包指向的是已编译的 C 代码与主堆上的对象，跨线程访问直接踩堆。
 
 **结论**：Swoole 6 线程模式不是「配一下就能开」的开关，在 AOT 架构下是硬冲突。
+根因（ZendMM 每线程堆 vs AOT 单 VM）与两组反证见 **§二十**。
 要真的用上「每核一线程 + epoll」，只有两条路：
 
 1. 放弃 AOT 单二进制，回到「源码 + 常驻 PHP worker」（Hyperf / Webman / FrankenPHP worker 那类形态）；
@@ -824,3 +825,91 @@ AOT 靠 tpc 的类表，不看文件名；源码模式走 composer 的 PSR-4 映
 2. **AOT 单二进制部署没了**，runtime 镜像带 `vendor`（镜像变大），
    并且 WS/SSE/TCP 在这个形态里依旧没有实现（只有协程版有，而协程版已删）——
    这部分能力在 `typephp-skeleton-new` 里由 master 模式的 `WebSocket\Server` 承担。
+
+## 二十、为什么 AOT 二进制进不了线程模式（根因）
+
+### 20.1 一句话
+
+不是配置没开对，是 **Zend 内存管理器的堆归属**：线程模式要求「每线程一份堆」，
+而 AOT 产物是按「单 VM、单堆、常驻」编译出来的，跨线程用到主线程分配的结构必然踩堆。
+
+### 20.2 线程模式下 PHP 的真实结构
+
+容器里核对过（`docker exec <app> php -i` / `php --ri swoole`）：
+
+```
+Thread Safety => enabled          # ZTS 构建，线程模式的前提
+Version => 6.3.0
+thread => enabled
+coroutine => enabled with boost asm context
+pthread_barrier => enabled
+```
+
+ZTS 下 ZendMM 的分配器状态是 `ZEND_TLS`（线程局部）：**每个线程有自己的 heap chunk 链表**，
+`emalloc` / `efree` / GC 只认当前线程那份堆。Swoole 起 worker 线程时，每个线程要各自
+`ts_resource` 初始化一份 Zend VM，然后才开始跑事件循环（epoll）。
+
+### 20.3 AOT 产物做了什么
+
+tpc 编译出的二进制把 libphp 静态链进去，启动时在主线程做一次 embed 式初始化：
+
+- 类表、函数表、op_array 全部注册在这一份 VM 里；
+- `on('request')` 的闭包（`zend_closure`）也创建在主线程；
+- 之后所有请求复用这份常驻 VM —— 这正是 AOT 快的来源（零编译、零类加载）。
+
+### 20.4 冲突点
+
+线程 worker 回调这个在主线程注册的闭包时：
+
+1. 闭包持有的是主线程 VM 里的 `zend_function` / op_array 指针；
+2. 执行时参数、局部变量、返回值分配进**当前线程的堆**；
+3. 但函数体、静态变量、常量、类常量仍挂在**主线程的堆**上，引用计数和 GC 跨堆操作；
+4. 释放 / 扩容一路走到 `zend_mm_heap corrupted`，然后 SIGSEGV 139。
+
+崩溃点在 `onWorkerStart` 之前就发生——线程刚起来、第一次碰共享的 zend 结构就炸，
+所以日志里只有 `listening`，一条 `worker id=` 都打不出来。
+
+加 `TYPEPHP_THREAD_BOOTSTRAP`（线程内重新 require 引导脚本）也无效：
+二进制里的 op_array 和类表已经固化在主线程那份 VM 上，源码级引导改不了这个。
+
+### 20.5 两组反证
+
+| 组合 | 结果 | 说明 |
+|---|---|---|
+| AOT 二进制 + `SWOOLE_THREAD` | `zend_mm_heap corrupted` / 139 | 跨线程复用主线程 VM |
+| AOT 二进制 + `SWOOLE_THREAD` + bootstrap | 同样崩 | 引导脚本只动源码层，动不了已固化的类表 |
+| AOT 二进制 + fork（master/worker） | 正常，71.6k | fork 出的是独立进程，各自一份完整堆 |
+| **源码 + `SWOOLE_THREAD`** | **正常，165.9k / p99 4.3ms** | 每个线程自己 require + 编译，各建一份 VM |
+
+后两条正好把「线程堆」这个变量单独隔离出来：同一份业务代码，只要不跨线程复用 VM 就没事。
+
+### 20.6 要让 AOT 支持线程模式，得改什么
+
+不是 Dockerfile 参数，是 tpc 运行时的改造：
+
+1. 每个线程独立 `php_embed_init`（现在只在主线程初始化一次）；
+2. 类表 / 函数表 / op_array 每线程一份，不能是全局静态表；
+3. 跨线程不传任何 `zend_string` / `zend_object`，闭包由各线程自行创建；
+4. Swoole 侧要支持「embed SAPI 每线程实例化」，目前它默认假设线程自己引导 PHP。
+
+工作量在编译器运行时那一层，属于「给 AOT 产物加 thread-local VM 引导」的工程，
+不是开个 `--enable-xxx` 能解决的。
+
+### 20.7 现在的分工（结论）
+
+| 场景 | 形态 | 依据 |
+|---|---|---|
+| HTTP 服务（本项目） | 源码 + `SWOOLE_THREAD`，每核一线程 + epoll | random 165.9k / static 93.1k，p99 4–5ms（§19.4） |
+| 单二进制、多核 | AOT + master/worker（fork） | 71.6k，且 `admin` 11.9k 优于线程模式的 8.0k（§19.5） |
+| CLI / 一次性任务 | AOT 二进制 | `doctor` 这类单次执行，不涉及线程 |
+
+一句话：**「每核一线程 + epoll」和「AOT 单二进制」在当前 tpc 版本里不能同时满足**，
+要前者就得源码部署，要后者就只能 fork 多进程。
+
+核对命令：
+
+```powershell
+docker exec typephp-skeleton-app-1 php -i | Select-String "Thread Safety"
+docker exec typephp-skeleton-app-1 php --ri swoole | Select-String "thread|coroutine|Version"
+docker logs typephp-skeleton-app-1 2>&1 | Select-String "worker id|listening"
+```
