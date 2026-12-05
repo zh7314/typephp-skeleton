@@ -132,4 +132,5 @@ pwsh -NoProfile -File scripts\accept.ps1         # 容器编排 → 三接口 �
 `/doctor` 的 `workers` 字段给出 worker 数、各 worker 的 pid 与处理量。
 
 多核形态的选择、四形态压测对照与两次形态回滚的根因分析见
-`docs/Swoole多核与进程模型.md`；应用前面挂 nginx 时的配置见 `docs/nginx反向代理部署.md`。
+`docs/Swoole多核与进程模型.md`；结论先行版（四种进程模型对比、AOT 归因、改造经验与踩坑清单）见
+`docs/进程模型选型与改造复盘.md`；应用前面挂 nginx 时的配置见 `docs/nginx反向代理部署.md`。
