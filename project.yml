@@ -45,7 +45,6 @@ ignore:
   - build
   - dist
   - tests
-  - web
   # ⚠️ 组件包内的 PHPUnit 测试不是运行时源码：tpc 的 ignore 只做「路径前缀」匹配、
   #    不支持 glob，因此必须逐包列出。新增组件包时，务必把它的 tests 目录加到这里，
   #    否则会报 "inherits from a non-existent class PHPUnit\Framework\TestCase"。

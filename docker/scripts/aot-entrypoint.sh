@@ -31,7 +31,7 @@
 #   TYPEPHP_DRAIN_FLAG=./runtime/drain.flag 排水标记（AOT 下信号回调不可用，只能走文件）
 set -euo pipefail
 
-export LD_LIBRARY_PATH="/opt/php/lib:/opt/phpx/lib${LD_LIBRARY_PATH:+:${LD_LIBRARY_PATH}}"
+export LD_LIBRARY_PATH="/usr/local/lib:/opt/phpx/lib${LD_LIBRARY_PATH:+:${LD_LIBRARY_PATH}}"
 
 app_bin="/app/${APP_BINARY:-typephp-app}"
 

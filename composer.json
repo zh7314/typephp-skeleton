@@ -28,7 +28,8 @@
   },
   "require-dev": {
     "friendsofphp/php-cs-fixer": "^3.64",
-    "phpunit/phpunit": "^11.5"
+    "phpunit/phpunit": "^11.5",
+    "swoole/typephp": "^0.10"
   },
   "repositories": [
     {
@@ -79,4 +80,3 @@
   "minimum-stability": "dev",
   "prefer-stable": true
 }
-

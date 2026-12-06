@@ -1155,3 +1155,646 @@ docker compose --profile toolchain run --rm toolchain tpc --version
 - `typephp-skeleton-dist:latest` 仍是 1.97GB（builder 阶段产物镜像）。它只在编译时用，可以换成
   `docker buildx build --target builder --output type=local,dest=dist` 直接导出二进制，不落镜像，省 2GB 磁盘。
 - 源码形态 `typephp-skeleton:latest` 仍是 893MB，基础镜像占 844MB，除换 Alpine 外没有别的空间（收益低、musl 风险高）。
+
+## 二十五、toolchain 改用官方镜像自带的 libphp.so（2026-12-06）
+
+`Dockerfile` 第 1 ~ 148 行换成 swoole/docker-swoole `dockerfiles/6.3.0/php8.4/cli/Dockerfile` 原文
+（`php:8.4.28-cli` 起编，rootfilesystem 已 vendored 到 `docker/swoole-rootfs/`），AOT 工具链按官方文档重写。
+
+### 25.1 关键发现：不用自编 PHP
+
+`php:8.4.28-cli` 的 `configure` 选项里本来就带 `--enable-embed`，镜像里三件套齐全：
+
+```
+/usr/local/bin/php            /usr/local/bin/php-config       /usr/local/lib/libphp.so (20MB)
+```
+
+而 <https://www.swoole.com/aot/zh/docs/composer> 写明：`$PHP_HOME` 下这三样都在时，`tpc.php`
+**直接进入项目编译**，不下载 PHP 源码、也不构建 PHPX。所以：
+
+| 项 | 旧做法 | 现做法 |
+|---|---|---|
+| PHP | `build-php.sh` 自编 ZTS+embed 8.4.27（约 10 分钟） | 直接用镜像自带的 8.4.28 NTS |
+| tpc | 下载预编译自举二进制 `tpc` + `TPC_SHA256_*` | `composer global require swoole/typephp:0.10.1` |
+| phpx | `build-phpx.sh` 拉固定 commit 构建 | 用 composer 依赖里的 `swoole/phpx`，CMake 参数照文档 |
+| phpy | `build-phpy.sh`（只为 tpc 服务） | 不再需要 |
+| `PHP_HOME` | `/opt/php` | `/usr/local` |
+
+`libphpx.so` 仍现编，CMake 参数与并行数照文档「手工构建 PHPX」：`-DCMAKE_BUILD_TYPE=Release`、
+`-DBUILD_TESTS=OFF`、`-Dphp_dir=$PHP_HOME`、`--parallel min(CPU,8)`。旧文件里的 `-DBUILD_EXT=OFF`
+删掉了——phpx 的 `CMakeLists.txt` 没有这个 option，传了只是未使用变量。
+
+### 25.2 实测（本机 4 vCPU Docker VM）
+
+| target | 结果 |
+|---|---|
+| `toolchain` | 5m15s 全冷构建（含 Swoole 6.3 编译 + `libphpx.so` + hello 冒烟） |
+| `builder` | 42s，173 个 C++ 文件 / 26s 完成链接，产物 `/out/typephp-app` **6.0MB** |
+| `runtime-aot` | **212MB**，`/doctor` 200（`8.4.28 / sapi=embed / workers:4`）、`/api/test/random` 200 |
+| `runtime`（默认） | 906MB，`/doctor` 200（`8.4.28 / sapi=cli / workers:4`） |
+| `docker compose --profile aot run --rm dist` | `./dist/typephp-app` 5.8MB |
+
+`runtime-aot` 的 `ldd` 断言新增 4 个真实依赖：`libargon2-1`（libphp 的 password_argon2）、
+`libpq5`（Swoole pgsql）、`libodbc2`（swoole-odbc）、`libc-ares2`（swoole-cares）。
+旧清单没有它们是因为旧版 Swoole 编法不同，缺了会构建失败——这条断言保留。
+
+### 25.3 顺带的变化
+
+- `pcntl` 由 toolchain 阶段 `docker-php-ext-install` 补上（官方镜像默认没有，而 `project.yml`
+  的 `ext-deps` 要求它）；`libphpx.so` 的构建不依赖它，`project.yml` 的校验依赖它。
+- 只拷 `docker/conf.d/99-typephp.ini`，不再拷 `10-opcache.ini`：官方镜像已有
+  `docker-php-ext-opcache.ini`，重复 `zend_extension` 会报 already loaded。
+- `docker/scripts/aot-entrypoint.sh` 的 `LD_LIBRARY_PATH` 从 `/opt/php/lib` 改为 `/usr/local/lib`
+  （产物本身带 `-Wl,-rpath`，这行只是兜底）。
+- `docker/scripts/{build-php,build-phpx,build-phpy,install-tpc,enable-extensions,extension-mode}.sh`
+  已不再被 Dockerfile 引用，可以删。
+- `docker-compose.yml` 的 `MAKE_JOBS` / `TYPEPHP_EXTENSIONS` 构建参数现在无效（扩展改为用镜像自带的）。
+
+## 二十六、运行面收敛成「只有二进制」（2026-12-06）
+
+上一节的 runtime 还是「源码 + vendor + `php serve.php`」。按 <https://www.swoole.com/aot/zh/docs/compile>
+的 `tpc project.yml -O2` 统一后，源码形态整条删掉：
+
+| 改动 | 说明 |
+|---|---|
+| `ADD --checksum=sha256:…` | 三行都去掉校验（换 Swoole/PECL 版本时不用同步改摘要） |
+| `runtime` 阶段 | 不再 `COPY app/ config/ support/ vendor/ public/ composer.json docker/serve.php`，只剩二进制 + `public/` |
+| `runtime-aot` | 降级成 `FROM runtime AS runtime-aot` 的别名，供 compose 的 `app-aot` 沿用名字 |
+| `builder` | `tpc "${TPC_INPUT}" ${TPC_ARGS} -o /out/${APP_BINARY}`，即 `tpc project.yml -O2` |
+| compose `app` | 加 `command: ["serve"]`（二进制无参只打印 help）；去掉失效的 `MAKE_JOBS`/`TYPEPHP_EXTENSIONS` |
+| compose `toolchain` | 去掉两个失效的 build args |
+
+### 26.1 实测（全量重建后）
+
+| 项 | 结果 |
+|---|---|
+| `docker compose build`（4 个服务） | 1m42s（缓存命中 toolchain） |
+| `typephp-skeleton:latest`（默认 app） | **212MB**，`/app` 里只有 `typephp-app`、`public/`、`runtime/`；无 php CLI、无 vendor、无源码 |
+| `up -d app` → `:9501/doctor` | 200，`8.4.28 / sapi=embed / workers:8 alive:8` |
+| `app-aot` → `:9503/api/test/random` | 200 |
+| `dist` | `./dist/typephp-app` 5.8MB |
+
+### 26.2 composer require swoole/typephp 要不要装
+
+要装——`tpc.php` 就是这个包提供的。但装在哪儿有两条路，两条都实测过：
+
+| 方式 | 命令 | 结果 |
+|---|---|---|
+| 全局（当前用法） | `composer global require swoole/typephp:0.10.1` + `tpc project.yml -O2` | 通过；`/opt/tpc/vendor/bin/tpc.php` 即编译器 |
+| 项目级（文档推荐给团队项目） | `composer require --dev swoole/typephp:^0.10` + `vendor/bin/tpc.php project.yml -O2` | **也通过**（173 文件，产物 6.0MB），但要求 builder 不能用 `composer install --no-dev`，且宿主 `composer.lock` 必须先同步，否则镜像里 install 会因 lock 不一致失败 |
+
+当前 Dockerfile 取全局 + `TYPEPHP_VERSION` 钉版本：builder 保持 `--no-dev`，也不动项目的
+`composer.json`/`composer.lock`。要换成项目级，改三处：composer.json 加 `require-dev`、
+builder 的 `COMPOSER_FLAGS` 去掉 `--no-dev`、编译命令换 `vendor/bin/tpc.php`。
+
+> 该结论已被 §二十七 推翻：最终采用**项目级**安装，全局安装整段删除。
+
+### 26.3 现在没人引用的文件
+
+`docker/serve.php`、`docker/scripts/runtime-entrypoint.sh`、`docker/conf.d/10-opcache.ini`
+（以及 §25.3 列的 `build-php*.sh` 等）都不再被 Dockerfile 引用，可删；`main.php`、`project.yml`
+仍在用（tpc 的入口）。
+
+## 二十七、编译器改为项目级 dev 依赖（2026-12-06）
+
+§二十六 用的是 `composer global require swoole/typephp`，编译器在 `/opt/tpc`，与项目依赖脱钩，
+版本靠 `ARG TYPEPHP_VERSION` 手写。改成文档给的那条路：
+
+```bash
+composer require --dev swoole/typephp:^0.10     # 版本由 composer.lock 固定
+php vendor/bin/tpc.php project.yml -O2
+```
+
+### 27.1 改了哪些地方
+
+| 位置 | 改动 |
+|---|---|
+| `composer.json` | `require-dev` 增加 `swoole/typephp: ^0.10` |
+| `composer.lock` | 新增 6 个包（typephp、phpx、league/climate、seld/cli-prompt、marcj/topsort、ajaxray/ansikit + symfony/yaml、var-dumper），共 +628 行，**现有依赖没有任何重解析** |
+| Dockerfile A3 | 全局装 typephp 整段删除，改为「临时空项目里 require `swoole/phpx` 取 C++ 源码」 |
+| Dockerfile A4 | libphpx.so 源码改从 `/tmp/phpx-src/vendor/swoole/phpx` 取，版本写进 `/opt/phpx/.phpx-version`，用完删临时目录 |
+| Dockerfile builder | `COMPOSER_FLAGS` 去掉 `--no-dev`（否则没有 `vendor/bin/tpc.php`）；编译命令 `tpc` → `php vendor/bin/tpc.php`；hello 冒烟从 toolchain 挪到 builder（B2） |
+| Dockerfile builder B1 | 新增 phpx 版本比对：项目 vendor 的 `swoole/phpx` 与镜像里编 libphpx 用的版本必须一致，否则直接失败并提示改 `PHPX_VERSION` |
+| compose toolchain | `typephp-toolchain:0.10.1` → `typephp-toolchain:latest`（版本不再由镜像 tag 表示） |
+| `toolchain-entrypoint.sh` | 不再假设镜像里有 `tpc`：发现 `./vendor/bin/tpc.php` 就在 `/tmp/tpc-bin` 造个 shim 接进 PATH；没有则提示 `composer require --dev swoole/typephp` |
+
+`ARG TYPEPHP_VERSION` 已删除；保留 `ARG PHPX_VERSION=2.9.8`（只是 C++ 源码版本，无法从项目
+composer.json 里读——那是 builder 阶段、toolchain 之后的事）。这里的漂移由 B1 的比对拦住。
+
+### 27.2 为什么 builder 必须带 dev 依赖
+
+`vendor/bin/tpc.php` 属于 `require-dev`，`composer install --no-dev` 不会生成它，编译器直接消失。
+代价是 builder 层里多装 phpunit / php-cs-fixer（约几十 MB），但这层不进最终镜像，只影响构建时间。
+
+### 27.3 实测
+
+| 项 | 结果 |
+|---|---|
+| `composer require --dev swoole/typephp:^0.10`（PHP 8.4.28 容器内） | 装到 v0.10.1，`vendor/bin/tpc.php` 落地；`bin/tpc` 在包里不存在，composer 会给一条 skipped 警告，无害 |
+| 宿主 vendor + 老镜像手工跑 `php vendor/bin/tpc.php project.yml -O2` | 173 文件、30s、产物 5.8MB |
+| `docker compose --profile aot --profile toolchain build` 全量 | 1m59s；toolchain 里 phpx 编译 7s；`phpx: 项目 vendor=2.9.8 镜像 libphpx=2.9.8` |
+| `up -d app` → `:9501/doctor` | 200，`8.4.28 / sapi=embed / workers:8 alive:8` |
+| `app-aot` → `:9503/api/test/random` | 200 |
+| `docker compose --profile toolchain run --rm toolchain tpc --version` | `TypePHP Compiler (AOT) v0.10.0`（shim 指向项目 vendor 的 tpc.php） |
+| `--profile aot run --rm dist` | `./dist/typephp-app` 5.8MB |
+| 镜像体积 | `typephp-skeleton:latest` 212MB、`typephp-skeleton-aot:latest` 212MB、`typephp-toolchain:latest` 1.02GB |
+
+> 212MB 这套运行面已被 §二十八 换掉：现在运行镜像就是 `phpswoole/swoole:6.3-php8.4` 本身（856MB）。
+
+升级 typephp 时只改 `composer.json`（或 `composer update swoole/typephp`）：lock 更新后，
+若 swoole/phpx 也跟着换版本，B1 会失败并报出目标版本，把 Dockerfile 的 `PHPX_VERSION` 改成
+那个版本、重建 toolchain 即可，编译器与 libphpx 始终成对。
+
+## 二十八、基础镜像直接换成 phpswoole/swoole:6.3-php8.4（2026-12-06）
+
+前两节的做法是「拿 `php:8.4.28-cli` + 官方 docker-swoole 的 Dockerfile 原文，把 Swoole 和 PECL
+扩展在构建期重编一遍」。既然官方镜像已经编好了，没必要重来：现在**唯一**基础镜像就是
+`phpswoole/swoole:6.3-php8.4`，编译组件叠在它上面，编出来的二进制也在这个镜像里跑。
+
+### 28.1 为什么这个镜像够用（探测结果）
+
+| 需要的东西 | 镜像现状 |
+|---|---|
+| `/usr/local/lib/libphp.so` | **有**，20MB，configure 里带 `--enable-embed` |
+| `php-config` / `/usr/local/include/php` | 有（php:8.4 官方镜像本来就有，dockerswoole 没删） |
+| `/usr/src/php.tar.xz` | 有 → `docker-php-source extract` 可用，能补编扩展 |
+| composer | `/usr/bin/composer`（官方镜像自带） |
+| gcc / g++ / make / autoconf / phpize | 有 |
+| gmp/mpfr 头文件 libgmp-dev / libmpfr-dev | 没有（`libgmp.so.10`、`libmpfr.so.6` 运行库有，头文件需装） |
+| cmake | 没有（需装） |
+| pcntl | **没有**（官方不编） |
+| swoole / redis / igbinary / pdo_mysql / sockets / sodium / opcache | 全部已编好并启用 |
+| tini / supervisor / autoreload | 有 |
+| 发行版 | Debian 13 trixie，PHP 8.4.28（tag 跟版本浮动，digest 见 Dockerfile 顶部） |
+
+关键结论：**libphp.so 与 php-config、头文件同源**，所以 libphpx.so 直接拿镜像的 php-config 编
+就能保证 PHP ABI 一致（文档「优先使用已有本地库」），不需要再编 PHP。
+
+### 28.2 结构与体积
+
+| target | 底座 | 加了什么 | 体积 |
+|---|---|---|---|
+| `toolchain` | `phpswoole/swoole:6.3-php8.4` | cmake+gmp 头文件、pcntl、现编 `libphpx.so` | 1.0GB |
+| `builder` | toolchain | composer install + hello 冒烟 + `tpc.php project.yml -O2` | 1.58GB |
+| `runtime` | **同一个 `phpswoole/swoole:6.3-php8.4`** | 只搬 pcntl.so + ini、`/opt/phpx/lib`、`/app/typephp-app` + `public/` | **856MB** |
+| `runtime-aot` | runtime 别名 | — | 856MB |
+
+运行面比原来的 212MB 大 4 倍，换来的是：PHP CLI、完整扩展、tini/supervisor、curl/ssl/odbc/pgsql
+这些运行库全都在，排障可以直接 `docker exec ... php -v` / `composer`，不用另起一个调试容器；
+也不再需要维护那份靠 `ldd` 反推出来、缺一个就失败三十多个运行库的 apt 清单。
+
+### 28.3 运行镜像的改动细节
+
+- **pcntl**：toolchain 里 `docker-php-ext-install pcntl`，runtime 把整个
+  `/usr/local/lib/php/extensions` 目录从 toolchain 覆盖过来（内容与基础镜像一致，只多一个
+  `pcntl.so`），再加一行 `docker-php-ext-pcntl.ini`。目录名带 PHP API 版本号（`no-debug-non-zts-20240924`），
+  整目录 COPY 就不必写死它，换 PHP 版本也不用改。
+- **opcache**：`rm -f docker-php-ext-opcache.ini`。embed SAPI 下不分配共享内存（docs §二十二），
+  AOT 产物也用不到。镜像里 `pcntl=1 opcache=0`。
+- **php.ini**：基础镜像只有 `php.ini-production/-development`，没有生效的 `php.ini`。运行期仍写
+  `conf.d/99-runtime.ini`（memory_limit、错误进 stderr、zend.assertions=-1）。
+- **ENTRYPOINT**：基础镜像是 `tini -s -- /entrypoint.sh`（supervisor 那套）。这里覆盖成
+  `tini -s -- /usr/local/bin/entrypoint`（AOT 产物入口），tini 保留做僵尸回收。
+- **不再需要的文件**：`docker/swoole-rootfs/`（21 个官方 rootfs 文件，43K）已删——基础镜像直接提供；
+  Dockerfile 里那 148 行官方构建原文也整体删掉了。
+
+### 28.4 实测
+
+| 项 | 结果 |
+|---|---|
+| `docker compose --profile aot --profile toolchain build` 全量 | **1m49s**（pcntl 编 1s，phpx 编 7.9s，项目 173 文件 26s） |
+| `phpx: 项目 vendor=2.9.8 镜像 libphpx=2.9.8` | 通过 |
+| `up -d app` → `:9501/doctor` | 200，`8.4.28 / sapi=embed / workers:8 alive:8` |
+| `app-aot` → `:9503/api/test/random` | 200 |
+| 镜像内 `php -r` | `pcntl=1 opcache=0 memory_limit=512M`，`ldd` 无缺失 |
+| `--profile aot run --rm dist` | `./dist/typephp-app` 5.8MB |
+| `--profile toolchain run --rm toolchain tpc --version` | `TypePHP Compiler (AOT) v0.10.0`（项目 vendor 的 tpc.php） |
+
+构建时间从上一版的 1m59s 降到 1m49s 不是重点（那版已经缓存了 Swoole）；真正的差别是**冷构建**：
+原来要下 Swoole 6.3 源码 + 编 igbinary/redis/sockets/pdo_mysql（约 4 分钟），现在这些都在镜像里，
+只剩 cmake 装包 + pcntl + phpx + 项目编译。
+
+### 28.5 升级路径
+
+- 换 PHP / Swoole：改 Dockerfile 顶部 `SWOOLE_IMAGE`（可钉 digest，注释里有 `docker inspect` 取法）。
+  同一次构建里 libphp.so 与 libphpx.so 必然同源，不会有 ABI 分叉。
+- 换编译器：`composer update swoole/typephp`。若 phpx 跟着换版本，builder 的 B1 会报出目标版本，
+  改 `PHPX_VERSION` 重建 toolchain 即可。
+
+## 二十九、去掉 hello 冒烟，改成「编译完跑一次真产物」（2026-12-06）
+
+§二十七 在 builder 里加了 B2：先编一个 hello 并执行，用来提前拦住 PHPX/PHP 的 ABI 不合。
+换成 §二十八 的单一基础镜像后，这一步的原始动机没有了：
+
+- libphp.so、php-config、头文件、运行镜像全来自同一个 `phpswoole/swoole:6.3-php8.4`，
+  libphpx.so 也用镜像自己的 php-config 编，ABI 分叉在结构上不成立；
+- phpx 版本漂移仍有 B1 的显式比对兜底。
+
+所以 hello 删掉，改为在编译命令之后直接**无参跑一次真产物**：
+
+```sh
+out="$( "/out/${APP_BINARY}" 2>&1 )" || { echo "${out}" >&2; exit 1; }
+echo "${out}" | grep -q 'commands: serve'
+```
+
+它比 hello 更划算：不额外编译（省 2.6s），验的是交付物本身，并且覆盖的是 hello 唯一还有
+价值的那部分——「能链接」不等于「能启动」（rpath 错、dlopen 缺符号都要到运行才暴露）。
+无参运行输出 `TypePhpSkeleton v0.1.0 (TypePHP AOT)` + `commands: serve | doctor | help` 并 exit 0。
+
+实测：builder 从 29s 降到 23s（含项目 173 文件编译），`up -d app` 后 `/doctor` 仍返回 200。
+
+## 三十、镜像减半与构建提速（2026-12-06）
+
+§二十八 把运行面定成「基础镜像 + 二进制」后，镜像 844MB。基础镜像为了能编 Swoole/PECL 扩展，
+把整套编译工具留在了里面，AOT 产物运行时一点都用不到。这一节把它们删掉，顺带把编译链提速。
+
+### 30.1 为什么要拍平（关键点）
+
+在普通 `FROM` 里 `rm -rf` 只是「在新层里隐藏」，旧层的字节仍随镜像分发，`docker images` 不会变小。
+所以剪裁必须是两步：
+
+```dockerfile
+FROM ${SWOOLE_IMAGE} AS runtime-full     # 原样 + 编译产物（排障用，854MB）
+FROM runtime-full  AS runtime-pruned    # USER root + apt purge + rm -rf（约 388MB 树）
+FROM scratch       AS runtime           # COPY --from=runtime-pruned / /  ← 删掉的字节真正消失
+```
+
+`COPY --from` 只搬文件不搬元数据，所以 `ENV / USER / WORKDIR / EXPOSE / STOPSIGNAL / ENTRYPOINT`
+必须在最后这个 stage 重新声明；`/etc/passwd` 里有 typephp，`USER typephp` 才能解析。
+空目录会被 COPY 丢掉，`/tmp`、`/var/tmp`、`/run` 用 `.keep` 占位保住（`/proc`、`/dev` 由容器运行时挂）。
+
+### 30.2 删掉的东西（都在运行期无用）
+
+| 项 | 省 |
+|---|---|
+| gcc / g++ / cpp / binutils / dpkg-dev / autoconf / make / pkg-config | `/usr/libexec/gcc` 101MB + `/usr/lib/gcc` 26MB + binutils |
+| gcc 的 sanitizer 运行库 `libasan8 / libtsan2 / libubsan1 / libhwasan0 / liblsan0` | 约 28MB |
+| python3 / python3.13 / supervisor / inotify-tools（基础镜像用它们跑 `entrypoint.sh`，我们不用） | 约 30MB |
+| `/usr/src`（PHP 源码包）、`/usr/local/include`（PHP 头文件） | 22MB |
+| `phpize` / `php-config` | — |
+| `php-cgi` / `phpdbg` | 各 21MB |
+| composer（`/usr/bin/composer` 与 `/usr/local/bin/composer`） | 4MB |
+| `php.ini-production` / `php.ini-development`、`/usr/share/doc`、`/usr/share/man` | 4MB |
+
+**保留**：`php` CLI（21MB，排障要用）、`libphp.so`、全部扩展、`tini`、`/usr/share/perl` 与
+`libperl5.40`（49MB，`dpkg`/`apt` 依赖它，删了容器里就装不了任何东西）。要再省 49MB 可以连 perl
+一起删，代价是 `apt` 彻底不可用。
+
+### 30.3 编译链提速
+
+| 改动 | 效果 |
+|---|---|
+| T1 的 apt 挂 `cache mount`（`/var/lib/apt/lists`、`/var/cache/apt`），不再 `rm -rf lists` | 索引与 .deb 不进镜像层，重建不重新下载 |
+| B2 的 `tpc` 挂 `cache mount` 到 `/src/build` | 改一个文件重建：**25.6s → 7.0s**（170/173 命中 `[cache]`，只重编变动文件 + 链接） |
+| 编译加 `--no-progress` | 日志干净，少几千行 |
+| 产物 `strip --strip-unneeded` | 5.7MB → **5.0MB** |
+
+tpc 的 C++ 缓存本来就在 `<项目>/build`，挂上去即可跨构建复用；缓存不进镜像层（`.dockerignore`
+也早就排除了 `build/`）。
+
+### 30.4 实测
+
+| 项 | 结果 |
+|---|---|
+| `typephp-skeleton:latest`（默认，剪裁） | **399MB**（844 → 399，-53%） |
+| `typephp-skeleton-aot:latest` | 399MB |
+| `typephp-skeleton-full:latest`（debug profile，未剪裁） | 854MB |
+| `typephp-skeleton-dist:latest`（builder，只导出二进制） | 1.31GB |
+| 剪裁镜像内 | `php -v` 正常、39 个扩展、`gcc/composer/phpize/php-cgi/phpdbg` 全部不存在、`tini` 在 |
+| `:9501/doctor` | 200，`sapi=embed / workers:8 alive:8` |
+| `:9501/api/test/static` | 200（`/app/public` 在） |
+| `:9503/api/test/random`（app-aot） | 200 |
+| `:9505/doctor`（app-full，debug profile） | 200，容器里 `gcc`、`composer` 都在 |
+| 改 1 个文件重建 | 24s（含 COPY/导出），其中编译 7.0s |
+
+### 30.5 compose 侧
+
+- 新增 `app-full`（profile `debug`，宿主 9505）：跑未剪裁的 `runtime-full`，剪裁镜像里出问题时用它排查。
+- `app` / `app-aot` / `app-full` 的环境变量抽成 `x-app-env` 锚点，避免三处漂移。
+
+`dist` 那 1.31GB 是 builder 镜像落在本地镜像库（导出二进制用的中间产物），交付无关；
+嫌占空间可以 `docker image rm typephp-skeleton-dist:latest`，下次 `--profile aot run --rm dist` 再重建。
+
+## 三十一、dist 改为现场编译 `tpc project.yml -O2`（2026-12-06）
+
+§三十 之前的 `dist` 服务是「从 builder 镜像里 cp 产物」：
+
+```yaml
+entrypoint: ["/bin/sh", "-c"]
+command: ["mkdir -p /dist && cp /out/typephp-app /dist/typephp-app"]
+volumes: ["./dist:/dist"]
+```
+
+问题在于 `docker compose run` **不会自动重建镜像**（只有 `up --build` / `build` 才会）。
+镜像已经存在时，`run --rm dist` 直接把旧层里那个二进制复制出来，源码改了也看不出来。
+
+实测证据：把 `project.yml` 的 `version: 0.1.0` 改成 `0.1.9`，不重建镜像直接 `run --rm dist`：
+
+```
+dist/typephp-app  5.1M
+grep 0.1.9 → 0 次    grep 0.1.0 → 4 次      ← 导出的仍是旧版本
+```
+
+### 31.1 改法
+
+`dist` 改成在容器里现场执行文档那条命令，源码走挂载卷，镜像只是编译器底座：
+
+```yaml
+dist:
+  profiles: ["aot"]
+  image: ${TYPEPHP_TOOLCHAIN_IMAGE:-typephp-toolchain:latest}   # 与 toolchain 共用同一镜像
+  build: {context: ., target: toolchain}
+  working_dir: /src
+  volumes: ["${SRC:-.}:/src"]
+  command:
+    - tpc
+    - ${TPC_INPUT:-project.yml}
+    - ${TPC_ARGS:--O2}
+    - --no-progress
+    - -o
+    - dist/${APP_BINARY:-typephp-app}
+```
+
+- `tpc` 由 `toolchain-entrypoint.sh` 从挂载目录的 `vendor/bin/tpc.php` 接进 PATH（不做全局安装）；
+- 产物写到 `/src/dist/`，即宿主 `./dist/typephp-app`；
+- C++ 中间产物落在宿主 `./build`（`project.yml` 的 `build-dir`），第二次编译只重编改动文件；
+- 不再单独占一个 1.3GB 的 `typephp-skeleton-dist` 镜像 —— 与 `toolchain` 共用 `typephp-toolchain:latest`（946MB），旧的 `typephp-skeleton-dist:latest` 已删。
+
+### 31.2 实测
+
+| 项 | 结果 |
+|---|---|
+| 改 `version` 为 0.1.9 → `run --rm dist` | 产物含 `0.1.9`（1 处），不含旧版本 → 跟随源码 |
+| 还原 0.1.0 → 再跑 | 产物含 `0.1.0`（4 处），无 `0.1.9` |
+| 冷编（宿主 `./build` 为空） | 34.2s，173 文件 |
+| 热编（`./build` 已存在） | **9.4s** |
+| `app`（镜像内编译那条路） | 不受影响：`docker compose build app` 后 `/doctor` 200，`sapi=embed / workers:8 alive:8` |
+| `app-aot` | `:9503/api/test/random` 200 |
+
+镜像维度不变：`app` 里的二进制仍是 builder 阶段用同一条 `tpc project.yml -O2` 编好并 `strip` 过的；
+`dist` 只是把同一条命令搬到运行时跑，方便"改代码→立刻要一个二进制"。
+
+### 31.3 两条需要注意的地方
+
+1. `dist` 用宿主 `vendor/`：`vendor/bin/tpc.php` 必须在（`composer install` 过）。缺失时入口脚本
+   会直接报「找不到编译器 tpc：项目需要装一次 `composer require --dev swoole/typephp`」。
+   旧做法靠镜像构建期 `composer install`，新做法不再依赖镜像是否重建。
+2. `dist` 产物没有 `strip`（tpc 无该选项，入口脚本的 `tpc` 分支还负责把 root 文件 chown 回宿主，
+   换成 `sh -c` 就丢掉这一步）：6.0MB vs 镜像内 5.0MB，只是调试符号，功能一致。
+   要等大就 `strip --strip-unneeded dist/typephp-app`。
+
+## 三十二、怎么跑，以及三份 `typephp-app` 的关系（2026-12-06）
+
+### 32.1 命令
+
+| 目的 | 命令 |
+|---|---|
+| 起默认服务（宿主 9501） | `docker compose up -d --build` |
+| 只为要一个二进制（→ `./dist/typephp-app`） | `docker compose --profile aot run --rm dist` |
+| 再起一套（宿主 9503，跑镜像内那份） | `docker compose --profile aot up -d app-aot` |
+| 交互式编译 / 排障底座 | `docker compose --profile toolchain run --rm toolchain tpc --version` |
+| 未剪裁镜像排障（宿主 9505） | `docker compose --profile debug up -d app-full` |
+
+`docker compose up -d` 不带源码内容变更检测：镜像已存在就**不重建**，容器里跑的还是旧二进制。
+实测（把 `config/App.php` 的 `VERSION` 从 0.1.0 改成 0.1.9）：
+
+```
+docker compose up -d           → /doctor  "version":"0.1.0"   ← 旧
+docker compose up -d --build   → /doctor  "version":"0.1.9"   ← 新
+```
+
+所以改完 PHP 源码一定带 `--build`（或用 `docker compose build app && docker compose up -d`）。
+
+### 32.2 三份 `typephp-app`
+
+| 位置 | 谁产出 | 大小 | 什么时候被替换 |
+|---|---|---|---|
+| `/out/typephp-app`（builder 层） | 镜像构建时 `tpc project.yml -O2` | 5.0MB（已 strip） | 每次 `build` |
+| `/app/typephp-app`（运行镜像） | `COPY --from=builder` | 5.0MB | 重建镜像 + 容器重建（`up -d --build` / `--force-recreate`）；**容器不重建就一直跑旧的** |
+| `./dist/typephp-app`（宿主） | `dist` 服务现场编译 | 6.0MB（未 strip） | **每次 `run --rm dist` 都按当前源码重编并覆盖同一个文件** |
+
+三者互不联动：`dist` 导出的二进制不会自动进镜像，`app` 也不会去读 `./dist`。
+要让代码改动反映到 9501/9503，得重建镜像；只想要一个交付二进制，用 `dist`。
+
+`dist` 覆盖是原地替换（`g++ -o dist/typephp-app`），实测 0.1.9 → 0.1.0 的两次运行同一个路径、
+内容随之变化；编译失败时不会动旧文件（链接步骤没执行），所以**务必看退出码**。
+
+### 32.3 增量缓存的坑（实测）
+
+`dist` 依赖 `<项目>/build` 的增量缓存（改 1 个文件 9.4s vs 冷编 34s）。但实测存在漏检：
+把 `config/App.php` 的 `VERSION` 从 `'0.1.9'` 改回 `'0.1.0'`（长度相同、mtime 落在同一秒），
+再跑 `dist` 仍打印 `[incremental] link cache`，产物里还是旧的 `0.1.9`；`touch` 也没让它失效。
+加 `-f` 强制全量后恢复正常（`0.1.9` 消失）：
+
+```bash
+docker compose --profile aot run --rm dist \
+  tpc project.yml -O2 --no-progress -f -o dist/typephp-app
+```
+
+所以：常规迭代用默认命令享受缓存；**要交付/发版时**加 `-f`，或先 `rm -rf build/`，
+保证产物与源码严格一致。
+
+## 三十三、产物带秒级时间戳 + 镜像内 BUILD-INFO（2026-12-06）
+
+### 33.1 dist：`dist/typephp-app-<YYYYmmdd-HHMMSS>`
+
+`dist/typephp-app` 固定名换成带编译时刻的名字，看文件名就知道是不是刚编的：
+
+```
+dist/typephp-app-20261206-231537     5.0MB
+dist/typephp-app-20261206-231606     5.0MB
+dist/LATEST                          → 最新产物的文件名
+dist/BUILD-INFO.txt                  built_at / built_at_utc / args / force / size / sha256
+```
+
+关键实现点：**先编到固定名 `dist/typephp-app`，再 `mv`**。tpc 会把输出文件名写进生成的
+C++ 单元名（`build/.../php_typephp_app_<时间戳>_vendor_..._class_constants.cc`），
+直接 `-o dist/typephp-app-<ts>` 会让每个文件的增量缓存键都变：
+
+| `-o` 的写法 | 无改动重跑 |
+|---|---|
+| `-o dist/typephp-app-<ts>`（带时间戳） | **32s**（全量重编，缓存全失效） |
+| `-o dist/typephp-app` 后 `mv`（现做法） | **4.0s** |
+
+实现落在 `docker/scripts/compile.sh`（compose 的 `dist` 用 `sh /src/docker/scripts/compile.sh`
+调用，源码走挂载卷）。它同时保留入口脚本的 chown 逻辑、`strip`、sha256 统计。
+
+时间戳按 `TZ` 取（compose 里 `TZ: ${TZ:-Asia/Shanghai}`，默认本地时间 `+0800`），
+服务容器仍用 `TZ=UTC`，互不影响。
+
+### 33.2 镜像内 `/app/BUILD-INFO.txt`
+
+部署形态是镜像内的二进制，名字不能带时间戳（`ENTRYPOINT`/`command` 依赖它），
+改成在 `runtime-full` 构建时写一份构建信息：
+
+```
+file=typephp-app
+built_at=2026-12-06T15:17:48Z
+sha256=f44f6fb7dfce2b50f6ec4929b5e71d9405e646338858c7ea221d05c6cb9cb17b
+size_bytes=5275608
+php=8.4.28  swoole=6.3.0  phpx=2.9.8
+base_image=phpswoole/swoole:6.3-php8.4
+```
+
+`docker compose exec app cat /app/BUILD-INFO.txt` 即可判断容器里这份是不是刚构建的。
+为了让 `phpx=` 有值，`/opt/phpx/.phpx-version` 也一并 COPY 进运行镜像了。
+
+### 33.3 实测
+
+| 项 | 结果 |
+|---|---|
+| `dist` 第一次（清空 `dist/`） | 29.1s，`typephp-app-20261206-231537`，5.0MB |
+| `dist` 第二次（无改动） | **4.0s**，`typephp-app-20261206-231606`，sha256 与上一份相同（可复现） |
+| `TPC_FORCE=1` | 命令变为 `tpc project.yml -O2 --no-progress -f -o dist/typephp-app`，32s |
+| 产物冒烟（在 `typephp-skeleton` 镜像里跑） | `TypePhpSkeleton v0.1.0 (TypePHP AOT)` + `commands: serve` |
+| `docker compose exec app cat /app/BUILD-INFO.txt` | 六行信息齐全，`phpx=2.9.8` |
+
+README 已重写：编译三种方式、产物命名与校验、参数表、强制全量、耗时、故障排查。
+
+## 三十四、清掉 docker/ 下的死代码（2026-12-06）
+
+编译链一路收敛（§25 ~ §33），`docker/` 里堆了一批再没人引用的文件。这次按「是否被
+Dockerfile / docker-compose.yml / 存活脚本引用」逐个核对后清理。
+
+### 34.1 判定依据
+
+全仓库只有 4 个文件仍被引用：
+
+| 文件 | 引用方 |
+|---|---|
+| `docker/scripts/toolchain-entrypoint.sh` | `Dockerfile`（toolchain 的 ENTRYPOINT） |
+| `docker/scripts/aot-entrypoint.sh` | `Dockerfile`（runtime 的 ENTRYPOINT） |
+| `docker/scripts/compile.sh` | `docker-compose.yml` 的 `dist` 服务 |
+| `docker/conf.d/99-typephp.ini` | `Dockerfile`（运行期 ini） |
+
+### 34.2 删掉的 10 个
+
+| 文件 | 为什么死了 |
+|---|---|
+| `docker/scripts/build-php.sh` | 旧链自编 ZTS+embed PHP；现在直接用镜像自带的 `libphp.so`（§25） |
+| `docker/scripts/build-phpx.sh` | 旧链拉固定 commit 编 libphpx；现在 toolchain 里从 composer 源码现编 |
+| `docker/scripts/build-phpy.sh` | 只为 tpc 服务的 phpy，改用 composer 后不再需要 |
+| `docker/scripts/install-tpc.sh` | 装预编译 tpc 自举二进制；现在用项目 `vendor/bin/tpc.php`（§27） |
+| `docker/scripts/enable-extensions.sh` | 重编 swoole 扩展 / 线程模式；已无源码形态 |
+| `docker/scripts/extension-mode.sh` | 同上，扩展模式切换 |
+| `docker/scripts/runtime-entrypoint.sh` | 源码形态的 PID 1 入口，只 `exec php /app/docker/serve.php` |
+| `docker/serve.php` | 源码形态入口，只被上一个文件引用（连带死） |
+| `docker/conf.d/10-opcache.ini` | 基础镜像已带 `docker-php-ext-opcache.ini`，重复加载会报 already loaded（§25.3） |
+| `docker/runtime/{drain.flag,worker-status.json}` | 旧 supervisor 多副本运行期残留（untracked，0 字节 + 一条状态） |
+
+注意 `runtime-entrypoint.sh` → `serve.php` 是**成对死的**：前者是后者唯一的引用方，
+删前者后后者也失去引用，不能只看单个文件的入度。
+
+### 34.3 保留的 4 个「可选资源」
+
+compose 里已无 mysql / nginx 服务，但这几个文件是文档承诺随仓库提供的部署素材，
+不属于死代码，保留：
+
+| 文件 | 文档引用 |
+|---|---|
+| `docker/nginx/{nginx.conf,typephp.conf}` | `docs/nginx反向代理部署.md`（§8.3 挂载方式） |
+| `docker/mysql80-init/01_admin.sql` | `docs/Docker运行说明.md`、`docs/框架说明-完整版.md` |
+| `docker/bench/bench.php` | `docs/压测工具与结果.md`、`docs/测试与压测手册.md` |
+
+### 34.4 删除后实测
+
+| 项 | 结果 |
+|---|---|
+| `docker compose build app` | 9s（全缓存命中），`Built typephp-skeleton:latest` |
+| `up -d --force-recreate` → `:9501/doctor` | 200 |
+| `:9501/api/test/static` | 200（`/app/public` 在） |
+| `--profile aot run --rm dist` | `dist/typephp-app-20261206-232440`，5.0MB，sha256 与 §33 那份完全相同（可复现） |
+| `--profile toolchain run --rm toolchain tpc --version` | `TypePHP Compiler (AOT) v0.10.0` |
+
+`docker/` 从 18 个文件降到 8 个：4 个在用 + 4 个可选资源。删除前把原始文件（含
+未提交的本地改动）备份到了 `/tmp/docker-deadcode-backup/`，需要找回可从那里或 git 历史取。
+
+### 34.5 历史文档里的旧路径
+
+`docs/benchmark-report.md`、`docs/六框架压测白皮书.md`、`docs/TypephpSkeleton框架基础建设.md`
+里还写着 `php docker/serve.php` —— 那是当时压测/基建的**历史记录**，带日期和上下文，
+不作修订；描述当前形态的以本文件和 README 为准。
+
+## 三十五、运行期到底需要哪些文件，public / runtime 该不该挂（2026-12-06）
+
+AOT 产物跑起来以后，镜像里 `/app` 只有 `typephp-app`、`public/`、`runtime/`、`BUILD-INFO.txt`。
+这一节把「哪些是必须的、哪些该挂载」用实测定下来。
+
+### 35.1 必须项清单
+
+| 必须项 | 来源 | 缺失后果 |
+|---|---|---|
+| **cwd = `/app`** | `WORKDIR /app` | `config/Server.php` 的 `PUBLIC_PATH='public'`、`RUNTIME_PATH='runtime'` 都是相对路径 |
+| `/app/public` | 构建期 `COPY --from=builder /src/public` | 静态资源 404 |
+| `/app/runtime` | `mkdir -p` + `chown typephp` | 日志/cache/session 写不进 |
+| `/usr/local/lib/libphp.so` | 基础镜像 | 二进制起不来 |
+| `/opt/phpx/lib/libphpx.so` | toolchain 现编后 COPY | 同上 |
+| libgmp/mpfr/ssl/curl/sqlite3/onig/argon2/readline/xml2/z/std++/gcc_s/tinfo | 基础镜像 | 构建期 `ldd` 断言拦下 |
+
+**不需要**：源码、`vendor/`、`config/`、composer、phpize。`strings` 里没有 `/src` 绝对路径（0 处），
+说明 AOT 全部走相对路径 + 运行时 cwd，**编译机路径没有被固化进二进制**。
+
+### 35.2 cwd 是硬前提（实测）
+
+```bash
+docker run -w / ... typephp-skeleton:latest serve
+```
+
+| 指标 | `-w /app`（正常） | `-w /`（错） |
+|---|---|---|
+| 启动 | 正常 | 正常，worker 全部起来 |
+| `/doctor` | 200 | **200**（假象） |
+| `/api/test/static` | 200 | **404** |
+
+所以「服务起来了」不等于「路径对了」。上线自查要打静态资源接口，别只看 health。
+
+### 35.3 public：默认不挂（构建期副本）
+
+实测：宿主把 `public/test/demo.html` 末尾加 `<!-- PROBE-ABC123 -->` → 容器内 `grep` = 0，
+HTTP 响应 = 0。镜像里那份是构建时 COPY 的**副本**，与宿主无关。
+
+只读 bind 挂载后（`-v ./public:/app/public:ro`）：
+
+| 项 | 结果 |
+|---|---|
+| 改宿主立即生效 | 是（HTTP 响应含 `BIND-PROBE-XYZ`） |
+| 容器内可写 | 否（`touch: Read-only file system`） |
+| 容器内属主 | 映射为 `typephp`，权限 777（Windows Docker Desktop 的 9p/virtiofs 映射） |
+
+取舍：挂 = 改静态文件免重建（重建 + force-recreate 约 30~40s）；不挂 = 镜像自包含、可回滚。
+默认不挂（`public/` 目前只有 2 个文件、615 字节，重建成本极低），compose 里留了注释行，
+需要时取消注释即可。
+
+### 35.4 runtime：必须挂，且每个实例一份
+
+`runtime/` 下的东西全是**本实例**状态：`logs/`、`cache/`、`sessions/`、
+`drain.flag`（优雅停机标记）、`worker-status.json`（worker 存活快照）。
+
+| 挂法 | 可写 | 结论 |
+|---|---|---|
+| named volume（默认） | 是，属主自动 `typephp:10001` | ✅ 采用 |
+| bind 容器内路径（`-v /tmp/x:/app/runtime`） | **否**，`Permission denied`（属主 root） | ❌ |
+| bind Windows 宿主目录（`-v ./runtime:/app/runtime`） | 是，宿主能看到 `worker-status.json` | 可选（想直接看日志时） |
+
+**坑：三个服务不能共用一个卷。** `app` 和 `app-aot` 同时跑时，共用一个卷会让
+`worker-status.json`、`drain.flag` 互相覆盖（drain 一个会影响另一个）。compose 改为各挂一份：
+
+| 服务 | 卷 |
+|---|---|
+| `app` | `typephp-skeleton-runtime` |
+| `app-aot` | `typephp-skeleton-runtime-aot` |
+| `app-full` | `typephp-skeleton-runtime-full` |
+
+### 35.5 实测
+
+| 项 | 结果 |
+|---|---|
+| `up -d` → `/doctor` | 200，`/app/runtime` 的 `df` 指向独立卷（`/dev/vda1`），属主 `typephp` |
+| 卷内写 `.probe` → `down` → `up -d` | 标记仍在（`persist-test`），数据跨容器存活 |
+| `app` + `app-aot` 同时跑 | 9501 / 9503 均 200；两份 `worker-status.json` 各自独立（`updated_at` 不同） |
+| 卷清单 | `typephp-skeleton-runtime`、`typephp-skeleton-runtime-aot` 各自成卷 |
+
+### 35.6 宿主 `./runtime` 的历史残留
+
+项目根的 `runtime/`（含 `cache/`、`ui/`）是源码形态时期的产物，现在容器用的是命名卷，
+不再读写它；`.dockerignore` 也排除了 `runtime/`，不会进镜像。可留可删。

@@ -14,6 +14,9 @@ web/node_modules/
 web/dist/
 public/assets/
 
+# 上传文件：容器里落在 typephp-uploads 卷，宿主出现只可能是本地 bind 调试，一律不入库
+public/uploads/
+
 # 环境与日志
 # 本地覆盖文件不入库（样例见 .env.example）
 .env
@@ -28,6 +31,8 @@ Thumbs.db
 
 .doubao
 .phpunit.cache
+.php-cs-fixer.cache
+.screenshots/
 
 tests/report.html
 

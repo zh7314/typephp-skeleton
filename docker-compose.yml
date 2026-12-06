@@ -1,32 +1,49 @@
-# TypePHP 应用：默认源码运行（Swoole master/worker），另带一条可选的 AOT 二进制链。
+# TypePHP 应用：全部走 AOT 二进制，运行镜像里没有源码、没有 vendor。
 #
-# 服务：
-#   app        默认形态：直接跑 PHP 源码（php docker/serve.php），构建几秒
-#   dist       AOT 编译，只把二进制拉到 ./dist（profile aot）
-#   app-aot    跑 AOT 二进制（profile aot，宿主端口 9503）
-#   toolchain  编译器镜像，可交互跑 tpc（profile toolchain）
+# 服务（只留 app，其余已注释停用）：
+#   app        镜像内编译好的二进制，默认服务（宿主 9501）
+#   dist       在容器里现场编译 → dist/typephp-app-<YYYYmmdd-HHMMSS>（profile aot），
+#              产物名带秒级时间戳，另写 dist/LATEST 与 dist/BUILD-INFO.txt
+#   toolchain  编译底座（libphp.so + libphpx.so + 挂载源码的 tpc），交互式编译/排障用
 #
 # 常用命令：
-#   docker compose up -d app                     # 源码形态，默认 9501
-#   docker compose build app                     # 改代码后重建（镜像里是源码，几秒）
-#   docker compose --profile aot run --rm dist   # 编二进制 → ./dist/typephp-app
-#   docker compose --profile aot up -d app-aot   # 起二进制形态，9503
+#   docker compose up -d --build app             # 编 + 起二进制形态，9501
+#   docker compose --profile aot run --rm dist   # 按当前源码编 → dist/typephp-app-<时间戳>
 #   docker compose --profile toolchain run --rm toolchain tpc --version
 #
-# 版本（基础镜像 digest、PHP、TypePHP/tpc、校验和）只有一处，全部在 Dockerfile 顶部：
-# SWOOLE_IMAGE、PHP_VERSION、PHP_SHA256、TYPEPHP_VERSION、PHPX_REF、PHPY_REF、TPC_SHA256_*。
+# 版本只有两处：基础镜像（Dockerfile 顶部的 SWOOLE_IMAGE=phpswoole/swoole:6.3-php8.4）
+# 与项目 composer.lock（swoole/typephp 在 require-dev 里，版本随 lock 走）。libphpx 的源码
+# 版本是 Dockerfile 的 PHPX_VERSION，builder 会拿它和项目 vendor 里的 swoole/phpx 比对。
+# 运行镜像 399MB（剪裁版，Swoole/PHP/扩展/CLI/libphp.so 都在，只多一个二进制）。
+#
+# 已停用（整块注释，需要时取消注释即可，Dockerfile 里的对应 target 都还在）：
+#   app-full   未剪裁的运行镜像（854MB，profile debug，宿主 9505），排障退路；
+#              只用 `--target runtime-full` 手动构建也可以，不占额外交付镜像。
+#   app-aot    和 app 同一份 runtime 镜像的第二个实例（9503），灰度/双副本才需要，
+#              unique 层 399MB，日常纯属浪费。
 
 name: typephp-skeleton
 
 x-aot-build-args: &aot-build-args
-  MAKE_JOBS: ${MAKE_JOBS:-4}
-  # 编译进 libphp.so 的扩展（shared 模式 .so），逗号分隔
-  TYPEPHP_EXTENSIONS: ${TYPEPHP_EXTENSIONS:-swoole,redis}
   # 编译入口：project.yml（框架项目）或带 main() 的单文件
   TPC_INPUT: ${TPC_INPUT:-project.yml}
+  # 文档里的 `tpc project.yml -O2`
   TPC_ARGS: ${TPC_ARGS:--O2}
   # 产物文件名（落在镜像 /out 与 /app 下）
   APP_BINARY: ${APP_BINARY:-typephp-app}
+
+# 运行期环境（端口固定 9501，宿主侧靠 ports 区分）
+x-app-env: &app-env
+  APP_ENV: ${APP_ENV:-production}
+  APP_DEBUG: ${APP_DEBUG:-0}
+  TZ: ${TZ:-UTC}
+  # 容器内监听端口（server.listen_port 默认 8080，这里对齐到 9501）
+  TYPEPHP_SKELETON_SERVER_LISTEN_PORT: "9501"
+  # master：worker 数（auto = min(nproc, cap)）
+  TYPEPHP_MASTER_WORKER_NUM: ${TYPEPHP_MASTER_WORKER_NUM:-auto}
+  TYPEPHP_SERVER_WORKERS_MAX: ${TYPEPHP_SERVER_WORKERS_MAX:-8}
+  # 单 worker 满多少请求后优雅回收；0 = 关闭（默认），压测/稳态下不回收 worker。
+  TYPEPHP_SKELETON_SERVER_MAX_REQUEST: ${TYPEPHP_SERVER_MAX_REQUEST:-0}
 
 services:
   app:
@@ -35,70 +52,125 @@ services:
       context: .
       target: runtime
       args:
-        # 运行期 PHP memory_limit（写进 99-runtime.ini，改完需重新 build）
-        PHP_MEMORY_LIMIT: ${PHP_MEMORY_LIMIT:-512M}
-    init: true
-    restart: unless-stopped
-    ports:
-      - "${APP_PORT:-9501}:9501"
-    environment:
-      APP_ENV: ${APP_ENV:-production}
-      APP_DEBUG: ${APP_DEBUG:-0}
-      TZ: ${TZ:-UTC}
-      # 容器内监听端口（server.listen_port 默认 8080，这里对齐到 9501）
-      TYPEPHP_SKELETON_SERVER_LISTEN_PORT: "9501"
-      # master：worker 数（auto = min(nproc, cap)）
-      TYPEPHP_MASTER_WORKER_NUM: ${TYPEPHP_MASTER_WORKER_NUM:-auto}
-      TYPEPHP_SERVER_WORKERS_MAX: ${TYPEPHP_SERVER_WORKERS_MAX:-8}
-      # 单 worker 满多少请求后优雅回收；0 = 关闭（默认），压测/稳态下不回收 worker。
-      TYPEPHP_SKELETON_SERVER_MAX_REQUEST: ${TYPEPHP_SERVER_MAX_REQUEST:-0}
-
-  # 只产出二进制文件：docker compose --profile aot run --rm dist
-  dist:
-    profiles: ["aot"]
-    build:
-      context: .
-      target: builder
-      args: *aot-build-args
-    entrypoint: ["/bin/sh", "-c"]
-    command: ["mkdir -p /dist && cp /out/${APP_BINARY:-typephp-app} /dist/${APP_BINARY:-typephp-app} && ls -lh /dist"]
-    volumes:
-      - ./dist:/dist
-
-  # 直接跑 AOT 二进制（master/worker）
-  app-aot:
-    profiles: ["aot"]
-    image: ${TYPEPHP_APP_AOT_IMAGE:-typephp-skeleton-aot:latest}
-    build:
-      context: .
-      target: runtime-aot
-      args: *aot-build-args
+        <<: *aot-build-args
+        # 运行期 PHP memory_limit（写进私有运行时 php.ini，改完需重新 build）
+        PHP_MEMORY_LIMIT: ${PHP_MEMORY_LIMIT:-1G}
     init: true
     restart: unless-stopped
     # master 模式的停止耗时 ≈ MASTER_MAX_WAIT_TIME，给足 30s 免得 docker 先 SIGKILL（137）
     stop_grace_period: 30s
     command: ["serve"]
     ports:
-      - "${APP_AOT_PORT:-9503}:9501"
-    environment:
-      APP_ENV: ${APP_ENV:-production}
-      APP_DEBUG: ${APP_DEBUG:-0}
-      TZ: ${TZ:-UTC}
-      TYPEPHP_SKELETON_SERVER_LISTEN_PORT: "9501"
-      TYPEPHP_MASTER_WORKER_NUM: ${TYPEPHP_MASTER_WORKER_NUM:-auto}
-      TYPEPHP_SERVER_WORKERS_MAX: ${TYPEPHP_SERVER_WORKERS_MAX:-8}
-      TYPEPHP_SKELETON_SERVER_MAX_REQUEST: ${TYPEPHP_SERVER_MAX_REQUEST:-0}
+      - "${APP_PORT:-9501}:9501"
+    environment: *app-env
+    # 挂载：
+    #   runtime/  唯一可写目录（logs / cache / sessions / drain.flag / worker-status.json），容器重建
+    #             会连同日志一起丢，所以用 named volume 持久化。用卷而不是 bind：Docker 会用镜像内
+    #             /app/runtime 的属主（typephp:10001）初始化空卷，Linux 宿主 bind 会 Permission denied。
+    #   public/   直接 bind 宿主目录只读：改 HTML / 换静态资源立即生效，不用重建镜像。
+    #             代价：容器不再自包含（换机器要同步 public/），且 :ro 下**上传不可写**
+    #             （实测 /app/public/uploads 连目录都建不出来）。要上传就把 :ro 去掉：
+    #               ./public:/app/public       # 可写 bind，上传直接落宿主 public/uploads
+    #             注意：只读父挂载下无法再挂 uploads 子卷 —— runc 报
+    #             `mkdirat /app/public/uploads: read-only file system`（实测）。
+    volumes:
+      - typephp-runtime:/app/runtime
+      - ./public:/app/public:ro
 
-  toolchain:
-    profiles: ["toolchain"]
-    image: ${TYPEPHP_TOOLCHAIN_IMAGE:-typephp-toolchain:0.10.1}
+  # ---- 已停用：未剪裁的运行镜像（排障退路）-------------------------------
+  # 需要时取消注释：docker compose --profile debug up -d app-full → 宿主 9505
+  # 或者不起容器，只构建：docker build --target runtime-full -t typephp-skeleton-full:latest .
+  #
+  # app-full:
+  #   profiles: ["debug"]
+  #   image: ${TYPEPHP_APP_FULL_IMAGE:-typephp-skeleton-full:latest}
+  #   build:
+  #     context: .
+  #     target: runtime-full
+  #     args: *aot-build-args
+  #   init: true
+  #   stop_grace_period: 30s
+  #   command: ["serve"]
+  #   ports:
+  #     - "${APP_FULL_PORT:-9505}:9501"
+  #   environment: *app-env
+  #   volumes:
+  #     - typephp-runtime-full:/app/runtime
+
+  # 现场编译：docker compose --profile aot run --rm dist
+  #
+  # 这里**不复用 build 产物**：以前是 `cp /out/typephp-app /dist`，但 `docker compose run`
+  # 不会自动重建镜像 —— 源码改了、没 --build 时，导出的还是旧层里那个二进制（实测改版本号后
+  # 仍导出旧版本）。改成挂载源码、在容器里直接跑文档那条命令，由 docker/scripts/compile.sh 执行：
+  #     tpc project.yml -O2 -o dist/typephp-app-20261206-23-12-45
+  # 产物名带秒级时间戳（文件名即编译时刻），并写 dist/LATEST 与 dist/BUILD-INFO.txt（含 sha256）。
+  # tpc 来自挂载目录里的 vendor/bin/tpc.php（toolchain 入口脚本接进 PATH），
+  # C++ 中间产物缓存在宿主 ./build，第二次编译只重编改动的文件。
+  # 发版要保证“产物严格等于源码”：TPC_FORCE=1 docker compose --profile aot run --rm dist
+  dist:
+    profiles: ["aot"]
+    image: ${TYPEPHP_TOOLCHAIN_IMAGE:-typephp-toolchain:latest}
     build:
       context: .
       target: toolchain
-      args:
-        MAKE_JOBS: ${MAKE_JOBS:-4}
-        TYPEPHP_EXTENSIONS: ${TYPEPHP_EXTENSIONS:-swoole}
+    working_dir: /src
+    volumes:
+      - ${SRC:-.}:/src
+    environment:
+      TPC_INPUT: ${TPC_INPUT:-project.yml}
+      # 可以写多个选项（脚本按空格拆开）：TPC_ARGS="-O2 -g"
+      TPC_ARGS: ${TPC_ARGS:--O2}
+      APP_BINARY: ${APP_BINARY:-typephp-app}
+      OUT_DIR: ${OUT_DIR:-dist}
+      # 1 = 全量重编（-f），绕开增量缓存；发版/核对时用
+      TPC_FORCE: ${TPC_FORCE:-0}
+      # 产物名里的时间戳按这个时区取（不影响运行中的 app 服务）
+      TZ: ${TZ:-Asia/Shanghai}
+      HOST_UID: ${HOST_UID:-}
+      HOST_GID: ${HOST_GID:-}
+    command: ["sh", "/src/docker/scripts/compile.sh"]
+
+  # ---- 已停用：和 app 同镜像的第二个实例（灰度/双副本）-------------------
+  # 需要时取消注释：docker compose --profile aot up -d app-aot → 宿主 9503
+  #
+  # app-aot:
+  #   profiles: ["aot"]
+  #   image: ${TYPEPHP_APP_AOT_IMAGE:-typephp-skeleton-aot:latest}
+  #   build:
+  #     context: .
+  #     target: runtime-aot
+  #     args: *aot-build-args
+  #   init: true
+  #   restart: unless-stopped
+  #   # master 模式的停止耗时 ≈ MASTER_MAX_WAIT_TIME，给足 30s 免得 docker 先 SIGKILL（137）
+  #   stop_grace_period: 30s
+  #   command: ["serve"]
+  #   ports:
+  #     - "${APP_AOT_PORT:-9503}:9501"
+  #   environment: *app-env
+  #   volumes:
+  #     - typephp-runtime-aot:/app/runtime
+
+  toolchain:
+    profiles: ["toolchain"]
+    image: ${TYPEPHP_TOOLCHAIN_IMAGE:-typephp-toolchain:latest}
+    build:
+      context: .
+      target: toolchain
     working_dir: /src
     volumes:
       - ${SRC:-.}:/src
     command: ["tpc", "--version"]
+
+volumes:
+  # 运行期可写目录（logs / cache / sessions / drain.flag / worker-status.json）
+  typephp-runtime:
+    name: ${TYPEPHP_RUNTIME_VOLUME:-typephp-skeleton-runtime}
+  # 上传卷：当前 public 整目录 bind :ro，暂不启用；需要上传时在 app.volumes 里加回来
+  # typephp-uploads:
+  #   name: ${TYPEPHP_UPLOADS_VOLUME:-typephp-skeleton-uploads}
+  # app-aot / app-full 停用后这两个卷不再声明（否则 compose 每次 up 都会建空卷并提示 unused）
+  # typephp-runtime-aot:
+  #   name: ${TYPEPHP_RUNTIME_AOT_VOLUME:-typephp-skeleton-runtime-aot}
+  # typephp-runtime-full:
+  #   name: ${TYPEPHP_RUNTIME_FULL_VOLUME:-typephp-skeleton-runtime-full}

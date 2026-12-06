@@ -1,211 +1,264 @@
-# TypePHP 镜像，四个 target：
+# =============================================================================
+# TypePHP 镜像：以 phpswoole/swoole:6.3-php8.4 作为**唯一**基础镜像
 #
-#   toolchain   编译器镜像：PHP ZTS + Embed SAPI、PHPX、phpy、tpc（只在编 AOT 用）
-#   builder     中间阶段：composer install + tpc 编译，产物在 /out/typephp-app
-#   runtime     默认运行镜像：Swoole 官方镜像 + 源码，master/worker 直接跑 PHP
-#   runtime-aot 可选运行镜像：debian slim + 私有 PHP 运行库 + AOT 二进制（约 260MB）
+#   toolchain    同一镜像 + cmake/pcntl + 现编 libphpx.so（AOT 编译组件都在这一层）
+#   builder      同一镜像继续叠：composer install + vendor/bin/tpc.php 编译，产物 /out/typephp-app
+#   runtime      回到 phpswoole/swoole:6.3-php8.4 原样 + 编译产物，二进制就在这个镜像里跑
+#   runtime-aot  runtime 的别名（compose 的 app-aot 服务沿用这个名字）
 #
-# 为什么还要自编一份 PHP：tpc 是自举编译器，链接的是 embed SAPI 的 libphp.so，
-# 官方 Swoole 镜像只有 CLI，没有 libphp.so。所以 toolchain 单独编一份 ZTS+embed PHP 到 /opt/php。
+# 与上一版（php:8.4.28-cli + 官方 docker-swoole Dockerfile 原文自己搭）的差别：
 #
-# 日常用 runtime（源码，构建几秒）；要二进制时用 `--profile aot`，见 docker-compose.yml。
-ARG SWOOLE_IMAGE=phpswoole/swoole:6.3-php8.4@sha256:880cb3e53f0601d6f1e9d3433b6ee58dfb85fc1e01ed3a6a02ebd11e6e9a933a
-# runtime-aot 的基础镜像：必须和上面 SWOOLE_IMAGE 同一发行版（当前都是 Debian 13 trixie），
-# 否则 libphp.so 依赖的 glibc/openssl/curl 符号版本对不上，容器启动即崩。
-ARG AOT_BASE_IMAGE=debian:trixie-slim
+#   1) 基础镜像换成 phpswoole/swoole:6.3-php8.4 —— 官方编好的 Swoole 6.3、redis/igbinary/
+#      pdo_mysql/sockets/sodium、tini、supervisor、autoreload 都在里面，构建期不用再下
+#      Swoole 与 PECL 源码、不用重编扩展。
+#   2) PHP 与 libphp.so 同源：镜像自带 /usr/local/lib/libphp.so（官方 PHP 镜像本来就
+#      --enable-embed），php-config、/usr/local/include/php、/usr/src/php.tar.xz 也都在，
+#      所以 libphpx.so 直接用镜像里的 php-config 编，PHP ABI 天然一致（文档「优先使用已有本地库」）。
+#   3) 运行面就是同一个镜像：不再有 debian:trixie-slim + 手工裁的 PHP 运行库，
+#      也不再维护那一长串 ldd 推导出来的运行库清单。代价是镜像从 212MB 变成 ~850MB
+#      （换来 PHP CLI、完整扩展、tini/supervisor 都在，排障不用另起容器）。
+#   4) 编译器仍是项目级 dev 依赖：composer.json 的 require-dev 里 `swoole/typephp`，
+#      编译命令 `vendor/bin/tpc.php project.yml -O2`（https://www.swoole.com/aot/zh/docs/composer）。
+#
+# 升级：改 SWOOLE_IMAGE 的 tag（或钉 digest）。镜像换 PHP 版本时 libphp.so 跟着换，
+# 而 libphpx.so 用同一镜像的 php-config 现编，因此不存在 ABI 分叉；只有 swoole/phpx
+# 包版本变化时才需要动 PHPX_VERSION（builder 里有显式比对，不一致直接失败并报出目标版本）。
+#
+# 钉 digest（可选，换 tag 时顺手更新）：
+#   docker inspect phpswoole/swoole:6.3-php8.4 --format '{{index .RepoDigests 0}}'
+#   当前: phpswoole/swoole@sha256:880cb3e53f0601d6f1e9d3433b6ee58dfb85fc1e01ed3a6a02ebd11e6e9a933a
+# =============================================================================
 
-# ---------------------------------------------------------------------------
-# 1/4 toolchain：PHP ZTS + Embed SAPI、PHPX、phpy、tpc
-# ---------------------------------------------------------------------------
+ARG SWOOLE_IMAGE=phpswoole/swoole:6.3-php8.4
+
+# =============================================================================
+# toolchain：编译底座（compose 的 toolchain 服务，也是 builder 的底座）
+#
+# 只补三样基础镜像没有的东西：
+#   cmake + gmp/mpfr 头文件   编 libphpx.so 用（gcc/g++/make/pkg-config 镜像自带）
+#   pcntl                     project.yml 的 ext-deps 要它，镜像默认没有（优雅停机兜底）
+#   libphpx.so                用镜像自己的 php-config 现编，$PHP_HOME=/usr/local
+# =============================================================================
 FROM ${SWOOLE_IMAGE} AS toolchain
 
-ARG PHP_VERSION=8.4.27
-ARG PHP_SHA256=dcf93923b0e38e0d5252b25b796520b5a47761a08b3488b6d0b5d1115764d3f0
-ARG TYPEPHP_VERSION=v0.10.1
-# 与 tpc 同一次发布对应的 phpx / phpy 提交
-ARG PHPX_REF=90e6d22a9c3f4d5dbd2c75d62e90bf5adfe58c89
-ARG PHPY_REF=6629eec8b95e99843498c59bc1d9294315847f48
-# tpc v0.10.1 的 php8.4.27-zts 发布包校验和
-ARG TPC_SHA256_X64=52619f0cdcab6905b9dd2a3811555ad68a8ef45db158204e455bc4d9cbe5ac78
-ARG TPC_SHA256_ARM64=a0e4800deaba77e99ebf8dacb4d8661c8788aee30f4f3b251e10029326ae5691
-ARG MAKE_JOBS=2
-# 编译进 libphp.so 的扩展，逗号分隔（swoole,redis,gd,...）
-ARG TYPEPHP_EXTENSIONS=swoole
+# 只钉 phpx（C++ 源码）版本，要与项目 composer.lock 里 swoole/phpx 一致；builder 会显式比对。
+ARG PHPX_VERSION=2.9.8
 
-ENV DEBIAN_FRONTEND=noninteractive \
-    PHP_VERSION=${PHP_VERSION} \
-    PHP_SHA256=${PHP_SHA256} \
-    TYPEPHP_VERSION=${TYPEPHP_VERSION} \
-    MAKE_JOBS=${MAKE_JOBS} \
-    PHP_HOME=/opt/php \
+ENV COMPOSER_NO_INTERACTION=1 \
+    COMPOSER_ALLOW_SUPERUSER=1 \
+    PHP_HOME=/usr/local \
     PHPX_HOME=/opt/phpx \
-    PATH=/opt/php/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin \
-    LD_LIBRARY_PATH=/opt/php/lib:/opt/phpx/lib \
-    COMPOSER_NO_INTERACTION=1 \
-    COMPOSER_ALLOW_SUPERUSER=1
+    PHPX_SRC=/tmp/phpx-src
 
-RUN apt-get update \
-    && apt-get install -y --no-install-recommends \
-        autoconf bison ca-certificates cmake curl git \
-        libargon2-dev libcurl4-openssl-dev libffi-dev libgmp-dev libmpfr-dev \
-        libonig-dev libreadline-dev libsodium-dev libsqlite3-dev libssl-dev \
-        libxml2-dev libzip-dev ninja-build patchelf pkg-config re2c unzip \
-        xz-utils zlib1g-dev \
-    && rm -rf /var/lib/apt/lists/*
+# -----------------------------------------------------------------------------
+# T1. 编译依赖
+#
+# 文档「环境要求」列的 build-essential/cmake/pkg-config/libgmp-dev/libmpfr-dev。
+# 镜像已带 gcc/g++/make/autoconf/phpize，这里只补 cmake 与 gmp/mpfr 头文件。
+# cmake 必须 3.24+（trixie 自带 3.31）。
+#
+# apt 的包索引与 .deb 都挂 cache mount：不写进镜像层（省体积），重建时也不用重新下载。
+# 所以这里不再 rm -rf /var/lib/apt/lists（那是给「索引落在层里」时用的）。
+# -----------------------------------------------------------------------------
+RUN --mount=type=cache,target=/var/lib/apt/lists,sharing=locked \
+    --mount=type=cache,target=/var/cache/apt,sharing=locked \
+    set -eux; \
+    apt-get update; \
+    apt-get install -y --no-install-recommends \
+        cmake build-essential pkg-config libgmp-dev libmpfr-dev; \
+    cmake --version | head -1
 
-RUN printf '%s\n' "${PHP_HOME}/lib" "${PHPX_HOME}/lib" > /etc/ld.so.conf.d/typephp.conf
+# -----------------------------------------------------------------------------
+# T2. pcntl
+#
+# 镜像没有 pcntl（官方不编这个扩展），而 project.yml 的 ext-deps 要求它。
+# /usr/src/php.tar.xz 镜像保留着，docker-php-source extract 可用，编完再删。
+# -----------------------------------------------------------------------------
+RUN set -eux; \
+    docker-php-source extract; \
+    docker-php-ext-install -j"$(nproc)" pcntl; \
+    docker-php-source delete; \
+    php -r 'exit(function_exists("pcntl_signal") ? 0 : 1);'
 
-COPY docker/scripts/build-php.sh docker/scripts/build-phpx.sh docker/scripts/build-phpy.sh /tmp/scripts/
-RUN chmod +x /tmp/scripts/*.sh \
-    && /tmp/scripts/build-php.sh \
-    && /tmp/scripts/build-phpx.sh \
-    && PHPY_REF="${PHPY_REF}" /tmp/scripts/build-phpy.sh \
-    && rm -rf /tmp/scripts
+# -----------------------------------------------------------------------------
+# T3. swoole/phpx 源码
+#
+# 只为编 libphpx.so 取 C++ 源码，不装编译器：在临时空项目里 require 一次 swoole/phpx，
+# 把 vendor/swoole/phpx 拷出来用，临时目录随后删掉。
+# -----------------------------------------------------------------------------
+RUN set -eux; \
+    mkdir -p "${PHPX_SRC}"; \
+    composer require --working-dir="${PHPX_SRC}" \
+        --no-interaction --no-progress "swoole/phpx:~${PHPX_VERSION}"; \
+    test -f "${PHPX_SRC}/vendor/swoole/phpx/CMakeLists.txt"; \
+    composer show --working-dir="${PHPX_SRC}" swoole/phpx | head -4
 
-# 与 AOT 运行镜像共用同一套 conf.d；放在 PHP 编译之后，避免编 PHP 时加载不存在的 opcache.so
-COPY docker/conf.d/ /opt/php/lib/conf.d/
+# -----------------------------------------------------------------------------
+# T4. libphpx.so
+#
+# 参数照文档「手工构建 PHPX」：-Dphp_dir 指向 PHP_HOME，保证 PHPX 与 libphp.so 用同一套
+# 头文件（文档「PHP ABI 一致性」）。并行数取 min(CPU, 8)。
+# 版本写进 .phpx-version，供 builder 与项目 vendor 里的 swoole/phpx 比对。
+# -----------------------------------------------------------------------------
+RUN set -eux; \
+    cp -a "${PHPX_SRC}/vendor/swoole/phpx" "${PHPX_HOME}"; \
+    jobs="$(nproc)"; \
+    [ "${jobs}" -le 8 ] || jobs=8; \
+    cmake -S "${PHPX_HOME}" -B "${PHPX_HOME}/build" \
+        -DCMAKE_BUILD_TYPE=Release \
+        -DBUILD_TESTS=OFF \
+        -Dphp_dir="${PHP_HOME}"; \
+    cmake --build "${PHPX_HOME}/build" --parallel "${jobs}" --target phpx; \
+    test -f "${PHPX_HOME}/lib/libphpx.so"; \
+    test -d "${PHPX_HOME}/include"; \
+    test -d "${PHPX_HOME}/src"; \
+    ver="$(composer show --working-dir="${PHPX_SRC}" swoole/phpx | awk '/^versions/{print $NF}')"; \
+    printf '%s\n' "${ver#v}" > "${PHPX_HOME}/.phpx-version"; \
+    rm -rf "${PHPX_HOME}/build" "${PHPX_SRC}" /root/.composer; \
+    cat "${PHPX_HOME}/.phpx-version"
 
-COPY docker/scripts/install-tpc.sh docker/scripts/enable-extensions.sh docker/scripts/extension-mode.sh /tmp/scripts/
-RUN chmod +x /tmp/scripts/*.sh \
-    && install -m 0644 /tmp/scripts/extension-mode.sh /usr/local/bin/typephp-ext-mode.sh \
-    && install -m 0755 /tmp/scripts/enable-extensions.sh /usr/local/bin/typephp-ext \
-    && case "$(uname -m)" in \
-        x86_64) tpc_sha="${TPC_SHA256_X64}" ;; \
-        aarch64|arm64) tpc_sha="${TPC_SHA256_ARM64}" ;; \
-        *) echo "unsupported architecture: $(uname -m)" >&2; exit 1 ;; \
-    esac \
-    && TPC_SHA256="${tpc_sha}" /tmp/scripts/install-tpc.sh \
-    && tpc --version \
-    && rm -rf /tmp/scripts
-
-# 扩展放在最后：改 TYPEPHP_EXTENSIONS 只会重跑这一层
-RUN TYPEPHP_LINK=shared TYPEPHP_EXTENSIONS="${TYPEPHP_EXTENSIONS}" /usr/local/bin/typephp-ext \
-    && rm -rf /var/cache/typephp-ext \
-    && php -m | tr '[:upper:]' '[:lower:]' | sort -u
+# compose 的 toolchain 服务按 `tpc xxx` 调用（tpc 来自挂载项目的 vendor/bin/tpc.php）
+WORKDIR /src
 
 COPY docker/scripts/toolchain-entrypoint.sh /usr/local/bin/typephp-toolchain-entrypoint
 RUN chmod +x /usr/local/bin/typephp-toolchain-entrypoint
 
-WORKDIR /src
 ENTRYPOINT ["/usr/local/bin/typephp-toolchain-entrypoint"]
 CMD ["tpc", "--version"]
 
-# ---------------------------------------------------------------------------
-# 2/4 builder：composer install + tpc 编译
-# ---------------------------------------------------------------------------
+# =============================================================================
+# builder：composer install + vendor/bin/tpc.php 编译，产物 /out/${APP_BINARY}
+# =============================================================================
 FROM toolchain AS builder
 
 # 编译输入：project.yml（框架项目）或带 main() 的单个 php 文件
 ARG TPC_INPUT=project.yml
 ARG TPC_ARGS=-O2
 ARG APP_BINARY=typephp-app
-ARG COMPOSER_FLAGS=--no-dev --prefer-dist --no-progress --optimize-autoloader
+# 不能加 --no-dev：tpc.php 来自 require-dev 的 swoole/typephp，装了 --no-dev 就没有编译器
+ARG COMPOSER_FLAGS=--prefer-dist --no-progress --optimize-autoloader
 
 WORKDIR /src
 COPY . .
 
-RUN --mount=type=cache,target=/root/.composer/cache \
+RUN --mount=type=cache,target=/tmp/composer-cache \
     if [ -f composer.json ]; then \
-        composer install ${COMPOSER_FLAGS}; \
+        COMPOSER_CACHE_DIR=/tmp/composer-cache composer install ${COMPOSER_FLAGS}; \
     else \
         echo "no composer.json, skip composer install"; \
     fi
 
+# -----------------------------------------------------------------------------
+# B1. 编译器与 phpx 版本对齐检查
+#
+# 项目 vendor 里的 swoole/typephp（tpc.php）与 toolchain 编 libphpx.so 用的 phpx 是
+# 两个独立解析的包：typephp 升级常会连带抬 phpx 版本，而 libphpx.so 固定在镜像层里。
+# 不一致时头文件与 .so 不匹配，报错要到链接期才出现，所以这里显式拦下。
+# -----------------------------------------------------------------------------
 RUN set -eux; \
+    test -f vendor/bin/tpc.php || { \
+        echo "vendor/bin/tpc.php 不存在：项目需要在 require-dev 里装 swoole/typephp" >&2; \
+        echo "  composer require --dev swoole/typephp:^0.10" >&2; \
+        exit 1; \
+    }; \
+    want="$(composer show swoole/phpx 2>/dev/null | awk '/^versions/{print $NF}' | sed 's/^v//' || true)"; \
+    have="$(sed 's/^v//' "${PHPX_HOME}/.phpx-version" 2>/dev/null || true)"; \
+    echo "phpx: 项目 vendor=${want:-?} 镜像 libphpx=${have:-?}"; \
+    if [ -z "${want}" ] || [ -z "${have}" ] || [ "${want}" != "${have}" ]; then \
+        echo "phpx 版本不一致或不明确：把 Dockerfile 的 PHPX_VERSION 改成 ${want:-项目 vendor 里的版本} 后重建 toolchain" >&2; \
+        exit 1; \
+    fi; \
+    php vendor/bin/tpc.php --version
+
+# -----------------------------------------------------------------------------
+# B2. 编译并**跑一次真产物**
+#
+# 不再单编 hello 冒烟：上一版需要它，是因为 libphpx 现编、libphp.so 来自另一个 stage，
+# ABI 不合只在链接/启动时才炸。现在 php-config、libphp.so、头文件、运行镜像同源，
+# 这类风险已由 T4 的同源构建 + B1 的版本比对挡住。
+#
+# 「能链接」仍然不等于「能启动」（rpath 错、dlopen 缺符号都要到运行才暴露），所以编译完
+# 直接无参跑一次产物：它只打印 help 并 exit 0，等价于一次启动自检，且不必多编一个替身。
+# 产物自带 rpath（-Wl,-rpath,/usr/local/lib:/opt/phpx/lib），不用设 LD_LIBRARY_PATH。
+#
+# tpc 的 C++ 中间产物缓存在 <项目>/build，这里挂 cache mount：改一个文件重建时只重编变动的
+# 那几个 .cc，而不是 173 个（实测 23s → 3s 量级）。缓存不写进镜像层。
+# -----------------------------------------------------------------------------
+RUN --mount=type=cache,target=/src/build \
+    set -eux; \
     test -e "${TPC_INPUT}" || { \
         echo "编译入口不存在: ${TPC_INPUT}" >&2; \
         exit 1; \
     }; \
     mkdir -p /out; \
-    tpc "${TPC_INPUT}" -o "/out/${APP_BINARY}" ${TPC_ARGS}; \
+    php vendor/bin/tpc.php "${TPC_INPUT}" ${TPC_ARGS} --no-progress -o "/out/${APP_BINARY}"; \
     test -x "/out/${APP_BINARY}"; \
+    strip --strip-unneeded "/out/${APP_BINARY}"; \
+    out="$( "/out/${APP_BINARY}" 2>&1 )" || { \
+        echo "产物编译成功但启动失败：" >&2; \
+        echo "${out}" >&2; \
+        exit 1; \
+    }; \
+    echo "${out}" | head -3; \
+    echo "${out}" | grep -q 'commands: serve' || { \
+        echo "产物启动输出不符合预期（无参应打印 help）" >&2; \
+        exit 1; \
+    }; \
     ls -l "/out/${APP_BINARY}"
 
-# ---------------------------------------------------------------------------
-# 3/4 runtime（默认）：Swoole 官方镜像 + 源码，master/worker 直接跑 PHP
-# ---------------------------------------------------------------------------
-FROM ${SWOOLE_IMAGE} AS runtime
+# =============================================================================
+# runtime-full：phpswoole/swoole:6.3-php8.4 原样 + 编译产物（未剪裁，1.0GB 里有编译工具）
+#
+# 不复用 toolchain 当运行底座：它带着 cmake/头文件/源码，体积更大且没必要。
+# 这里重新 FROM 基础镜像，只搬「编出来的东西」：
+#   pcntl.so + ini        toolchain 里现编的扩展（基础镜像没有）
+#   /opt/phpx/lib         现编的 libphpx.so
+#   /app/typephp-app      tpc 产物
+# 其余（libphp.so、swoole/redis/igbinary/pdo_mysql、tini、PHP CLI）全部是基础镜像自带的。
+#
+# 这一层本身 844MB+，默认交付用的是下面剪裁过的 runtime。保留这个 target 是为了排障：
+# 里面 gcc、composer、supervisor、php-cgi 都还在。
+# =============================================================================
+FROM ${SWOOLE_IMAGE} AS runtime-full
 
+ARG APP_BINARY=typephp-app
 ARG APP_UID=10001
 ARG APP_GID=10001
-ARG PHP_MEMORY_LIMIT=512M
+ARG PHP_MEMORY_LIMIT=1G
+# 重新声明全局 ARG 才能在 stage 内取值（写进 BUILD-INFO.txt，便于确认镜像底）
+ARG SWOOLE_IMAGE=phpswoole/swoole:6.3-php8.4
 
 ENV DEBIAN_FRONTEND=noninteractive \
+    APP_BINARY=${APP_BINARY} \
     TZ=UTC \
     LANG=C.UTF-8 \
+    PHP_HOME=/usr/local \
+    PHPX_HOME=/opt/phpx \
+    LD_LIBRARY_PATH=/usr/local/lib:/opt/phpx/lib \
     TYPEPHP_SERVER_MODE=master
 
-# 运行期 ini：错误进 stderr（容器日志）、关 assert、opcache 常驻。
-# opcache 由官方镜像的 zend_extension 加载，这里只调参数，不重复 zend_extension。
-RUN printf '%s\n' \
-    "memory_limit=${PHP_MEMORY_LIMIT}" \
-    'precision=17' \
-    'error_reporting=E_ALL' \
-    'display_errors=0' \
-    'display_startup_errors=0' \
-    'log_errors=1' \
-    'error_log=/dev/stderr' \
-    'date.timezone=UTC' \
-    'zend.assertions=-1' \
-    'opcache.enable=1' \
-    'opcache.enable_cli=1' \
-    'opcache.validate_timestamps=0' \
-    > /usr/local/etc/php/conf.d/99-runtime.ini
-
-COPY docker/conf.d/99-typephp.ini /usr/local/etc/php/conf.d/99-typephp.ini
-
-# 运行面：源码 + vendor + 单一入口
-COPY app /app/app
-COPY config /app/config
-COPY support /app/support
-COPY vendor /app/vendor
-COPY public /app/public
-COPY composer.json /app/composer.json
-COPY docker/serve.php /app/docker/serve.php
-COPY docker/scripts/runtime-entrypoint.sh /usr/local/bin/entrypoint
-
-RUN set -eux; \
-    chmod +x /usr/local/bin/entrypoint; \
-    groupadd -g "${APP_GID}" typephp; \
-    useradd -u "${APP_UID}" -g typephp -s /bin/bash -M -d /app typephp; \
-    mkdir -p /app/runtime; \
-    chown -R typephp:typephp /app; \
-    php -r 'foreach (["swoole","pdo_mysql","redis"] as $e) { if (!extension_loaded($e)) { fwrite(STDERR, "missing ext: $e\n"); exit(1); } }' \
-    && php -r 'exit(defined("SWOOLE_VERSION") ? 0 : 1);'
-
-WORKDIR /app
-USER typephp
-
-EXPOSE 9501
-STOPSIGNAL SIGTERM
-ENTRYPOINT ["/usr/local/bin/entrypoint"]
-
-# ---------------------------------------------------------------------------
-# 3/4-1 phpslim：裁过的私有 PHP 运行库（只剩 libphp.so / libphpx.so / 用到的扩展）
-#
-# 单独一层做裁剪：剥离符号表需要 binutils，放在 final 阶段装完再删会在层里留垃圾。
-# 减去的东西：opcache.so（embed SAPI 下不分配共享内存，见 docs §二十二）、
-# 编译用的 build/ 与头文件、phpy 的 ini（只服务 tpc）。
-# ---------------------------------------------------------------------------
-FROM debian:trixie-slim AS phpslim
-
-ARG PHP_MEMORY_LIMIT=512M
-
-RUN set -eux; \
-    apt-get update; \
-    apt-get install -y --no-install-recommends binutils; \
-    rm -rf /var/lib/apt/lists/*
-
-COPY --from=toolchain /opt/php/lib /opt/php/lib
+# 扩展目录整份覆盖：内容与基础镜像一致，只多一个 pcntl.so
+# （目录名带 PHP API 版本号，不写死，换 PHP 版本也不用改）
+COPY --from=toolchain /usr/local/lib/php/extensions /usr/local/lib/php/extensions
+COPY --from=toolchain /usr/local/etc/php/conf.d/docker-php-ext-pcntl.ini /usr/local/etc/php/conf.d/docker-php-ext-pcntl.ini
 COPY --from=toolchain /opt/phpx/lib /opt/phpx/lib
+# 版本标记跟着进镜像，写进 BUILD-INFO.txt；排障时能直接确认 libphpx 与 vendor 是否同版本
+COPY --from=toolchain /opt/phpx/.phpx-version /opt/phpx/.phpx-version
 
+COPY --from=builder /out/${APP_BINARY} /app/${APP_BINARY}
+# 静态资源目录运行时要读（/api/test/static 直接走 /app/public）
+COPY --from=builder /src/public /app/public
+COPY docker/conf.d/99-typephp.ini /usr/local/etc/php/conf.d/99-typephp.ini
+COPY docker/scripts/aot-entrypoint.sh /usr/local/bin/entrypoint
+
+# -----------------------------------------------------------------------------
+# 运行期 ini
+#
+# 基础镜像不带 php.ini（只有 php.ini-production/-development），内存上限、错误去向这些
+# 必须自己写。opcache 的 ini 去掉：embed SAPI 下不分配共享内存，AOT 产物也用不到它
+# （见 docs §二十二）。
+# -----------------------------------------------------------------------------
 RUN set -eux; \
-    rm -rf /opt/php/lib/build /opt/php/lib/include; \
-    rm -f /opt/php/lib/extensions/*/opcache.so /opt/php/lib/conf.d/10-opcache.ini; \
-    rm -f /opt/php/lib/conf.d/90-phpy.ini /opt/php/lib/conf.d/20-phpy.ini; \
-    for so in /opt/php/lib/libphp.so /opt/phpx/lib/libphpx.so /opt/php/lib/extensions/*/*.so; do \
-        if [ -e "${so}" ]; then strip --strip-unneeded "${so}"; fi; \
-    done; \
     printf '%s\n' \
         "memory_limit=${PHP_MEMORY_LIMIT}" \
         'precision=17' \
@@ -216,66 +269,35 @@ RUN set -eux; \
         'error_log=/dev/stderr' \
         'date.timezone=UTC' \
         'zend.assertions=-1' \
-        > /opt/php/lib/php.ini
-
-# ---------------------------------------------------------------------------
-# 4/4 runtime-aot（可选）：debian slim + 私有 PHP 运行库 + AOT 二进制
-#
-# 不再基于 Swoole 官方镜像：那份 844MB 里自带一整套 PHP 8.4（/usr/local），AOT 完全用不到。
-# 只装 ldd 推导出来的运行库（Debian 13 trixie，t64 包名），缺一个下面的 ldd 检查会直接构建失败。
-# 注意：AOT 只能跑 master/worker，不能进 Swoole 6 线程模式（zend_mm_heap corrupted，见 docs §二十）。
-# ---------------------------------------------------------------------------
-FROM ${AOT_BASE_IMAGE} AS runtime-aot
-
-ARG APP_BINARY=typephp-app
-ARG APP_UID=10001
-ARG APP_GID=10001
-
-ENV DEBIAN_FRONTEND=noninteractive \
-    APP_BINARY=${APP_BINARY} \
-    TZ=UTC \
-    LANG=C.UTF-8 \
-    PHP_HOME=/opt/php \
-    PHPX_HOME=/opt/phpx \
-    PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin \
-    LD_LIBRARY_PATH=/opt/php/lib:/opt/phpx/lib \
-    TYPEPHP_SERVER_MODE=master
-
-RUN set -eux; \
-    apt-get update; \
-    apt-get install -y --no-install-recommends \
-        ca-certificates tzdata \
-        libstdc++6 libgcc-s1 zlib1g libssl3t64 libcurl4t64 \
-        libgmp10 libmpfr6 libreadline8t64 libtinfo6 \
-        libxml2 libsqlite3-0 libffi8 libonig5 libsodium23 libzip5 \
-        liblzma5 libzstd1 libbz2-1.0 libbrotli1 libidn2-0 libunistring5 \
-        libnghttp2-14 libnghttp3-9 libpsl5t64 librtmp1 libssh2-1t64 \
-        libldap2 libsasl2-2 libgnutls30t64 libp11-kit0 libtasn1-6 \
-        libgssapi-krb5-2 libkrb5-3 libk5crypto3 libkrb5support0 libcom-err2 \
-        libkeyutils1 libnettle8t64 libhogweed6t64; \
-    rm -rf /var/lib/apt/lists/*
-
-# 只有运行期库，没有 /opt/php/bin（php CLI 56MB，AOT 不需要）
-COPY --from=phpslim /opt/php/lib /opt/php/lib
-COPY --from=phpslim /opt/phpx/lib /opt/phpx/lib
-
-COPY --from=builder /out/${APP_BINARY} /app/${APP_BINARY}
-# 静态资源目录运行时要读（/api/test/static 直接走 /app/public）
-COPY --from=builder /src/public /app/public
-COPY docker/scripts/aot-entrypoint.sh /usr/local/bin/entrypoint
-
-RUN set -eux; \
+        > /usr/local/etc/php/conf.d/99-runtime.ini; \
+    rm -f /usr/local/etc/php/conf.d/docker-php-ext-opcache.ini; \
     chmod +x /usr/local/bin/entrypoint "/app/${APP_BINARY}"; \
     groupadd -g "${APP_GID}" typephp; \
     useradd -u "${APP_UID}" -g typephp -s /bin/bash -M -d /app typephp; \
-    mkdir -p /app/runtime; \
-    chown -R typephp:typephp /app; \
-    libs="/app/${APP_BINARY} /opt/php/lib/libphp.so /opt/phpx/lib/libphpx.so"; \
-    for so in /opt/php/lib/extensions/*/*.so; do \
-        if [ -e "${so}" ]; then libs="${libs} ${so}"; fi; \
-    done; \
+    mkdir -p /app/runtime /app/public/uploads; \
+    printf '%s\n' \
+        "file=${APP_BINARY}" \
+        "built_at=$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
+        "sha256=$(sha256sum "/app/${APP_BINARY}" | cut -d' ' -f1)" \
+        "size_bytes=$(wc -c < "/app/${APP_BINARY}" | tr -d ' ')" \
+        "php=$(php -r 'echo PHP_VERSION;')" \
+        "swoole=$(php -r 'echo SWOOLE_VERSION;')" \
+        "phpx=$(cat /opt/phpx/.phpx-version 2>/dev/null || echo unknown)" \
+        "base_image=${SWOOLE_IMAGE}" \
+        > /app/BUILD-INFO.txt; \
+    chown -R typephp:typephp /app
+
+# 扩展自检：基础镜像的扩展 + 我们补的 pcntl 必须都能加载
+RUN set -eux; \
+    php -r 'foreach (["swoole","pdo_mysql","redis","igbinary","pcntl"] as $e) { if (!extension_loaded($e)) { fwrite(STDERR, "missing ext: $e\n"); exit(1); } }'; \
+    php -r 'exit(defined("SWOOLE_VERSION") && function_exists("pcntl_signal") ? 0 : 1);'
+
+# 动态链接自检：二进制与两个 .so 的依赖必须都能解析。基础镜像已带全部运行库，
+# 这条主要拦「换了基础镜像 tag、依赖变了」的情况。
+RUN set -eux; \
+    libs="/app/${APP_BINARY} /usr/local/lib/libphp.so /opt/phpx/lib/libphpx.so"; \
     if ldd ${libs} | grep -i "not found"; then \
-        echo "上面这些共享库没有装进运行镜像" >&2; \
+        echo "上面这些共享库在基础镜像里不存在" >&2; \
         exit 1; \
     fi
 
@@ -284,4 +306,81 @@ USER typephp
 
 EXPOSE 9501
 STOPSIGNAL SIGTERM
-ENTRYPOINT ["/usr/local/bin/entrypoint"]
+# 基础镜像的 ENTRYPOINT 是 tini + /entrypoint.sh（supervisor 那套），这里换成 AOT 产物入口；
+# tini 保留：AOT 二进制是 PID 1 的子进程，僵尸回收交给它
+ENTRYPOINT ["/usr/bin/tini", "-s", "--", "/usr/local/bin/entrypoint"]
+
+# =============================================================================
+# runtime-pruned：把运行期用不到的东西从 runtime-full 里删掉
+#
+# 基础镜像为了能编 Swoole/PECL 扩展，把整套 binutils+gcc 留在里面（/usr/libexec/gcc 101MB、
+# /usr/lib/gcc 26MB、binutils 几十 MB），还带着 python3+supervisor（28MB）、php 源码（14MB）、
+# 头文件（8MB）、php-cgi/phpdbg（各 21MB）、gcc 的 sanitizer 库（28MB）。AOT 产物运行时全都用不到。
+#
+# 注意：在普通 FROM 里删除只是「在新层里隐藏」，旧层的字节还在，镜像不会变小。所以下面紧接着
+# 用 FROM scratch + COPY 把整棵树拍平（见 runtime），删掉的字节才真正消失：844MB → 约 470MB。
+# 代价：运行镜像里没有 gcc/composer/supervisor 了；要排查这类东西用 runtime-full。
+# =============================================================================
+FROM runtime-full AS runtime-pruned
+
+# runtime-full 末尾是 USER typephp，剪裁要 apt/dpkg，先切回 root（最终镜像的 USER 在 runtime 重新声明）
+USER root
+
+RUN set -eux; \
+    apt-get purge -y --no-install-recommends \
+        gcc g++ cpp cpp-14 g++-14 gcc-14 binutils binutils-common \
+        binutils-x86-64-linux-gnu dpkg-dev autoconf make pkg-config \
+        python3 python3-minimal python3.13 supervisor inotify-tools \
+        libasan8 libtsan2 libubsan1 libhwasan0 liblsan0; \
+    rm -rf /usr/libexec/gcc /usr/lib/gcc \
+           /usr/src \
+           /usr/local/include \
+           /usr/share/doc /usr/share/man \
+           /usr/local/bin/phpize /usr/local/bin/php-config \
+           /usr/local/bin/php-cgi /usr/local/bin/phpdbg \
+           /usr/local/bin/composer \
+           /usr/bin/composer \
+           /usr/local/etc/php/php.ini-production /usr/local/etc/php/php.ini-development \
+           /var/lib/apt/lists/* /var/cache/apt/archives/* /root/.cache; \
+    mkdir -p /tmp /var/tmp /run; \
+    chmod 1777 /tmp /var/tmp; \
+    touch /tmp/.keep /var/tmp/.keep /run/.keep; \
+    php -r 'exit(extension_loaded("swoole") && function_exists("pcntl_signal") ? 0 : 1);'
+
+# =============================================================================
+# runtime：剪裁后的运行镜像（拍平成单层，默认交付这个）
+#
+# FROM scratch + COPY / 会把上面删掉的文件真正去掉，代价是**镜像元数据不随文件走**：
+# ENV / USER / WORKDIR / EXPOSE / STOPSIGNAL / ENTRYPOINT 必须在这里重新声明一遍。
+# /etc/passwd 里有 typephp，所以 USER typephp 能解析。
+# =============================================================================
+FROM scratch AS runtime
+
+ARG APP_BINARY=typephp-app
+
+ENV APP_BINARY=${APP_BINARY} \
+    TZ=UTC \
+    LANG=C.UTF-8 \
+    PHP_HOME=/usr/local \
+    PHPX_HOME=/opt/phpx \
+    LD_LIBRARY_PATH=/usr/local/lib:/opt/phpx/lib \
+    TYPEPHP_SERVER_MODE=master
+
+COPY --from=runtime-pruned / /
+
+WORKDIR /app
+USER typephp
+
+EXPOSE 9501
+STOPSIGNAL SIGTERM
+ENTRYPOINT ["/usr/bin/tini", "-s", "--", "/usr/local/bin/entrypoint"]
+
+# 打平后做一次启动自检：确认去掉的东西确实用不到（二进制能跑、扩展能加载）
+RUN ["/app/typephp-app", "--help"]
+
+# =============================================================================
+# runtime-aot：runtime 的别名
+#
+# compose 的 app-aot 服务按名字引用这个 target；内容和 runtime 完全一致（同一层，不额外占空间）。
+# =============================================================================
+FROM runtime AS runtime-aot
