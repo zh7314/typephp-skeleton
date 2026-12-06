@@ -67,7 +67,7 @@ worker 数、监听端口、`max_request` 都是环境变量，改完 `docker co
 | `TYPEPHP_MASTER_WORKER_NUM` | auto | worker 数；auto = `min(nproc, TYPEPHP_SERVER_WORKERS_MAX)` |
 | `TYPEPHP_SERVER_WORKERS_MAX` | 4 | auto 的上限 |
 | `TYPEPHP_SKELETON_SERVER_LISTEN_PORT` | 8080（compose 里 9501） | 容器内监听端口 |
-| `TYPEPHP_SKELETON_SERVER_MAX_REQUEST` | 200000（compose 里 20000000） | 单 worker 请求上限，满了优雅回收 |
+| `TYPEPHP_SKELETON_SERVER_MAX_REQUEST` | 0（关闭） | 单 worker 请求上限，满了优雅回收；0 = 不回收 |
 
 ## 编译成二进制（可选）
 
@@ -122,7 +122,7 @@ pwsh -NoProfile -File scripts\accept.ps1         # 容器编排 → 三接口 �
 | --- | --- | --- |
 | `TYPEPHP_SKELETON_SERVER_PACKAGE_MAX_LENGTH` | 8MB | 单请求字节上限（Swoole 默认 2MB，超了连接层直接断） |
 | `TYPEPHP_SKELETON_SERVER_BUFFER_OUTPUT_SIZE` | 8MB | 单次响应写出缓冲上限 |
-| `TYPEPHP_SKELETON_SERVER_MAX_REQUEST` | 200000 | 单 worker 处理 N 个请求后优雅回收（0 = 关闭） |
+| `TYPEPHP_SKELETON_SERVER_MAX_REQUEST` | 0 | 单 worker 处理 N 个请求后优雅回收（0 = 关闭，默认关闭） |
 | `TYPEPHP_SKELETON_DATABASE_POOL_PROBE_SECONDS` | 30 | 空闲超过这么久才在借出前 `SELECT 1` 探活 |
 | `TYPEPHP_SKELETON_DATABASE_POOL_MAX_IDLE_SECONDS` | 120 | 空闲超过这么久就关掉，收缩到 `POOL_MIN` |
 | `TYPEPHP_SKELETON_REDIS_POOL_PROBE_SECONDS` / `..._POOL_MAX_IDLE_SECONDS` | 30 / 120 | Redis 池同上（探活用 `PING`） |

@@ -75,16 +75,17 @@ final class Server
     public const BUFFER_OUTPUT_SIZE = 8388608;
 
     /**
-     * 单个 worker 处理多少个请求后主动优雅重启（0 = 关闭）。
+     * 单个 worker 处理多少个请求后主动优雅重启（0 = 关闭，默认关闭）。
      *
      * 常驻进程的 PHP 堆只会涨不会还：长跑之后碎片化、被 `gc` 漏掉的循环引用、
      * 第三方库的静态缓存都在累积。`max_request` 是唯一能真正把内存打回初始水位的手段，
      * 思路与 php-fpm 的 `pm.max_requests` 一致。
      *
-     * 取值口径：正常流量下一天重启 1–2 次即可，默认 200000；压测时想观察重启路径可临时调小。
+     * 当前默认 0（关闭）：压测/稳态下不触发 worker 回收，避免回收瞬间拉高 p99；
+     * 生产若需要定期打回内存水位，用环境变量 `TYPEPHP_SKELETON_SERVER_MAX_REQUEST` 覆盖成具体数字。
      * 重启由 Swoole 在 worker 内优雅完成（等在途请求结束、长连接收尾），master 自动拉起新 worker。
      */
-    public const MAX_REQUEST = 200000;
+    public const MAX_REQUEST = 0;
 
     /** 优雅停机：收到 SIGTERM 后等待在途请求排空的上限（秒），超时强制退出 */
     public const GRACEFUL_TIMEOUT = 10;

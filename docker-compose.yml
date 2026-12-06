@@ -50,9 +50,8 @@ services:
       # master：worker 数（auto = min(nproc, cap)）
       TYPEPHP_MASTER_WORKER_NUM: ${TYPEPHP_MASTER_WORKER_NUM:-auto}
       TYPEPHP_SERVER_WORKERS_MAX: ${TYPEPHP_SERVER_WORKERS_MAX:-8}
-      # 单 worker 满多少请求后优雅回收。10k QPS 下 20 万只够跑 20 秒，p99 会被拉爆，
-      # 放大到 2000 万（≈30+ 分钟），兼顾"堆定期回到初始水位"和"别太频繁回收"。
-      TYPEPHP_SKELETON_SERVER_MAX_REQUEST: ${TYPEPHP_SERVER_MAX_REQUEST:-20000000}
+      # 单 worker 满多少请求后优雅回收；0 = 关闭（默认），压测/稳态下不回收 worker。
+      TYPEPHP_SKELETON_SERVER_MAX_REQUEST: ${TYPEPHP_SERVER_MAX_REQUEST:-0}
 
   # 只产出二进制文件：docker compose --profile aot run --rm dist
   dist:
@@ -88,7 +87,7 @@ services:
       TYPEPHP_SKELETON_SERVER_LISTEN_PORT: "9501"
       TYPEPHP_MASTER_WORKER_NUM: ${TYPEPHP_MASTER_WORKER_NUM:-auto}
       TYPEPHP_SERVER_WORKERS_MAX: ${TYPEPHP_SERVER_WORKERS_MAX:-8}
-      TYPEPHP_SKELETON_SERVER_MAX_REQUEST: ${TYPEPHP_SERVER_MAX_REQUEST:-20000000}
+      TYPEPHP_SKELETON_SERVER_MAX_REQUEST: ${TYPEPHP_SERVER_MAX_REQUEST:-0}
 
   toolchain:
     profiles: ["toolchain"]
