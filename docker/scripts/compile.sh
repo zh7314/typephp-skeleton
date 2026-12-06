@@ -11,7 +11,7 @@
 #
 # 同时写两个文件：
 #   dist/LATEST              最新产物的文件名
-#   dist/BUILD-INFO.txt      时间 / sha256 / 大小 / 编译参数
+#   dist/BUILD-INFO.txt      时间 / 耗时 / sha256 / 大小 / 编译参数
 #
 # 环境变量（compose 里都有默认值）：
 #   TPC_INPUT=project.yml    编译入口
@@ -22,6 +22,9 @@
 #   TZ=Asia/Shanghai         影响文件名与 BUILD-INFO 里的本地时间
 #   HOST_UID / HOST_GID      Linux 宿主上把新建文件交回宿主属主
 set -eu
+
+# 编译耗时统计（秒）：包住 tpc + strip，不含写 BUILD-INFO 的几毫秒
+start_ts="$(date +%s)"
 
 input="${TPC_INPUT:-project.yml}"
 args="${TPC_ARGS:--O2}"
@@ -65,6 +68,13 @@ fi
 # 改名成带时间戳的交付名；同一目录内 rename，不拷字节
 mv -f "${stable}" "${out}"
 
+elapsed="$(( $(date +%s) - start_ts ))"
+if [ "${elapsed}" -ge 60 ]; then
+    human_elapsed="$(printf '%dm%02ds' $((elapsed / 60)) $((elapsed % 60)))"
+else
+    human_elapsed="${elapsed}s"
+fi
+
 size="$(wc -c < "${out}" | tr -d ' ')"
 sha="$(sha256sum "${out}" | cut -d' ' -f1)"
 built_local="$(date +%Y-%m-%dT%H:%M:%S%z)"
@@ -78,6 +88,7 @@ printf '%s\n' "${out##*/}" > "${outdir}/LATEST"
     printf 'input=%s\n' "${input}"
     printf 'args=%s\n' "${args}"
     printf 'force=%s\n' "${force}"
+    printf 'duration_seconds=%s\n' "${elapsed}"
     printf 'size_bytes=%s\n' "${size}"
     printf 'sha256=%s\n' "${sha}"
 } > "${outdir}/BUILD-INFO.txt"
@@ -93,5 +104,6 @@ echo ""
 echo "产物   : ${out}"
 echo "大小   : ${human}（${size} 字节）"
 echo "编译于 : ${built_local}"
+echo "耗时   : ${human_elapsed}"
 echo "sha256 : ${sha}"
 echo "最新   : ${outdir}/LATEST → ${out##*/}"

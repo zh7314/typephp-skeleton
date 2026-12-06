@@ -1,13 +1,17 @@
 # TypePHP 应用：全部走 AOT 二进制，运行镜像里没有源码、没有 vendor。
 #
-# 服务（只留 app，其余已注释停用）：
+# 服务：
 #   app        镜像内编译好的二进制，默认服务（宿主 9501）
+#   mysql80    MySQL 8.0，服务名必须叫 mysql80（config/Database.php 写死这个 host），
+#              首次启动执行 docker/mysql80-init/01_admin.sql，/api/test/admin 靠它
+#   redis      Redis 7，服务名 redis（config/Redis.php 默认 host），SSE/WS 中继与缓存
 #   dist       在容器里现场编译 → dist/typephp-app-<YYYYmmdd-HHMMSS>（profile aot），
 #              产物名带秒级时间戳，另写 dist/LATEST 与 dist/BUILD-INFO.txt
 #   toolchain  编译底座（libphp.so + libphpx.so + 挂载源码的 tpc），交互式编译/排障用
 #
 # 常用命令：
-#   docker compose up -d --build app             # 编 + 起二进制形态，9501
+#   docker compose up -d --build app             # 编 + 起 app（连同 mysql80/redis，9501）
+#   docker compose up -d mysql80 redis           # 只起依赖，不重建 app
 #   docker compose --profile aot run --rm dist   # 按当前源码编 → dist/typephp-app-<时间戳>
 #   docker compose --profile toolchain run --rm toolchain tpc --version
 #
@@ -62,6 +66,13 @@ services:
     command: ["serve"]
     ports:
       - "${APP_PORT:-9501}:9501"
+    # 等 MySQL 初始化完成（healthcheck 通过）再起：首次 up 时 /api/test/admin 直接可用。
+    # mysql80 用默认 profile，所以不加 --profile 也会一起被拉起来。
+    depends_on:
+      mysql80:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
     environment: *app-env
     # 挂载：
     #   runtime/  唯一可写目录（logs / cache / sessions / drain.flag / worker-status.json），容器重建
@@ -76,6 +87,57 @@ services:
     volumes:
       - typephp-runtime:/app/runtime
       - ./public:/app/public:ro
+
+  # MySQL 8.0：config/Database.php 的 SERVERS[1] 写死了 host=mysql80 / root / root / db=typephp_test，
+  # 所以服务名必须叫 mysql80（容器内靠服务名解析，不是 127.0.0.1）。
+  #
+  # 首次启动时官方镜像会执行 /docker-entrypoint-initdb.d 下的 SQL（docker/mysql80-init/01_admin.sql：
+  # 建库 + 建 admin 表 + 12 行种子数据 + SET NAMES utf8mb4）。**只在数据目录为空时执行一次**，
+  # 改 SQL 后要重跑得先 `docker compose down` 再 `docker volume rm typephp-skeleton-mysql80`。
+  mysql80:
+    image: ${MYSQL80_IMAGE:-mysql:8.0}
+    restart: unless-stopped
+    command:
+      - --character-set-server=utf8mb4
+      - --collation-server=utf8mb4_general_ci
+    environment:
+      MYSQL_ROOT_PASSWORD: ${MYSQL_ROOT_PASSWORD:-root}
+      TZ: ${TZ:-Asia/Shanghai}
+    ports:
+      # 只给宿主调试用（Navicat 等）；app 走容器网络，不依赖这条映射
+      - "${MYSQL80_PORT:-3306}:3306"
+    volumes:
+      - typephp-mysql80:/var/lib/mysql
+      - ./docker/mysql80-init:/docker-entrypoint-initdb.d:ro
+    healthcheck:
+      # 用 mysqladmin ping 而不是 mysql 查询：初始化阶段 mysql 还连不上，但 ping 会返回活着
+      test: ["CMD-SHELL", "mysqladmin ping -h 127.0.0.1 -uroot -p\"$$MYSQL_ROOT_PASSWORD\" --silent"]
+      interval: 5s
+      timeout: 3s
+      retries: 40
+      start_period: 30s
+
+  # Redis 7：config/Redis.php 的 HOST 默认就是 `redis`（容器内靠服务名解析），
+  # 承担 SSE / WebSocket 的跨副本中继（sse:relay / ws:relay）与缓存、session。
+  # 没有它时应用会自动降级（日志里刷 `subscribe connect failed: redis:6379`），接口仍可用，
+  # 但中继失效、多副本广播只投本副本。
+  redis:
+    image: ${REDIS_IMAGE:-redis:7-alpine}
+    restart: unless-stopped
+    command: ["redis-server", "--appendonly", "yes"]
+    environment:
+      TZ: ${TZ:-Asia/Shanghai}
+    ports:
+      # 同样只给宿主调试用（redis-cli / RedisInsight）；app 走容器网络
+      - "${REDIS_PORT:-6379}:6379"
+    volumes:
+      - typephp-redis:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+      start_period: 5s
 
   # ---- 已停用：未剪裁的运行镜像（排障退路）-------------------------------
   # 需要时取消注释：docker compose --profile debug up -d app-full → 宿主 9505
@@ -166,6 +228,12 @@ volumes:
   # 运行期可写目录（logs / cache / sessions / drain.flag / worker-status.json）
   typephp-runtime:
     name: ${TYPEPHP_RUNTIME_VOLUME:-typephp-skeleton-runtime}
+  # MySQL 数据目录（首次启动才执行 docker/mysql80-init 里的 SQL）
+  typephp-mysql80:
+    name: ${MYSQL80_VOLUME:-typephp-skeleton-mysql80}
+  # Redis AOF 数据（appendonly yes）
+  typephp-redis:
+    name: ${REDIS_VOLUME:-typephp-skeleton-redis}
   # 上传卷：当前 public 整目录 bind :ro，暂不启用；需要上传时在 app.volumes 里加回来
   # typephp-uploads:
   #   name: ${TYPEPHP_UPLOADS_VOLUME:-typephp-skeleton-uploads}
