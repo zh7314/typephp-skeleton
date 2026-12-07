@@ -1,54 +1,87 @@
 # TypePHP Skeleton
 
-## dist 编译完成后容器退出是设计如此
+骨架 = **TypePHP（Swoole 官方 PHP AOT 编译器）+ Swoole**，调用习惯对齐 webman：`app/` 写业务、`config/` 写配置、路由表登记 handler，其余交给内核。与 webman 的差异只有一个源头——**代码先要能被 `tpc` 编译成原生二进制，再谈运行时行为**。
 
-`/doctor` 返回 200 说明服务是好的。两件事要分开看：**`dist` 编译完成后容器退出是设计如此；但 `app` 容器确实在编译前被删掉了，这不是 `dist` 造成的。**
+## 1. 框架设计
 
-## 1. `dist` 本来就不常驻
+### 1.1 三条硬约束（后面所有设计都是它们的推论）
 
-`dist` 的 command 是 `sh /src/docker/scripts/compile.sh`，它属于一次性任务，并非服务。`run --rm` 执行完会做两件事：输出 `die` 事件（退出）和 `destroy` 事件（删掉临时容器）。所以 `docker ps`、`docker compose ps` 里看不到 `typephp-skeleton-dist-run-*`，这正是预期行为。
+| 约束 | 直接后果 |
+|---|---|
+| bin 模式**全局作用域只允许声明**，可执行代码必须在函数/方法里 | 没有 `return [...]` 的配置文件，也没有顶层语句：`config/*.php` 全是 `final class` + 类常量/静态方法；入口只有 `main.php` 里一个 `main()` |
+| 恒开严格类型，native 类型直映 C++ | 全量 `declare(strict_types=1)`；属性/参数/返回值写死类型，不用联合类型形参、引用重绑这类动态写法 |
+| 运行期没有「加载代码」这件事 | 类在编译期静态链接，`support/Autoload.php` 只服务开发期 `php -S`；运行期靠**构建期生成的装配代码**，不靠 autoload 发现 |
 
-## 2. 但 `app` 是真的被 `down` 掉了（有事件证据）
-
-`docker events` 时间线（以 00:27:26 那次 `dist` 为基准换算）：
-
-```
-00:29:17  container kill     typephp-skeleton-app-1
-00:29:22  network disconnect typephp-skeleton_default
-00:29:22  container stop     typephp-skeleton-app-1
-00:29:23  container die      typephp-skeleton-app-1
-00:29:35  container destroy  typephp-skeleton-app-1
-00:29:36  network destroy    typephp-skeleton_default     ← down 的典型特征
-00:29:51  network create     typephp-skeleton_default     ← dist run 自动重建网络
-00:29:51  dist-run 容器 create → die → destroy
-```
-
-**一个关键判据是 `network destroy`**：`docker compose down` 默认会删除项目网络，而 `run`、`stop`、`rm` 都不会。所以 00:29:1x 前后执行过一次 `docker compose down`，`app` 容器连同网络一起被拆掉；00:29:51 之后，再次运行 `dist`，compose 才又自动创建网络，并用新容器运行编译。
-
-`dist` 的 run 容器名字是 `typephp-skeleton-dist-run-*`，它只创建和销毁自身，**不会操作 `app`**。
-
-## 3. 恢复方式
+### 1.2 分层与依赖方向
 
 ```
-docker compose up -d app  → Container typephp-skeleton-app-1 Started
-docker compose ps         → Up，0.0.0.0:9501->9501/tcp
-curl /doctor              → 200
-workers                   → {"workers":8,"alive":8,"mode":"master"}
+app/                            业务层：Controller / Service / Middleware / Server / Tcp / WebSocket /
+  │                             Timer / Event / Listener / Wire
+  │                             只允许向下依赖
+vendor/typephp-skeleton-core/   18 个第一方组件包：kernel / http / route / server / database / orm /
+  │                             schema / redis / cache / session / validation / event / rate-limiter /
+  │                             captcha / cors / log / config / contracts
+  │                             只允许向下依赖
+contracts（契约包）+ PHP 原生 + ext
 ```
 
-命名卷没有被破坏（`down` 没带 `-v`）：`docker volume ls --filter name=typephp-skeleton` 里的卷都还在（`runtime` / `mysql80` / `redis`，以及历史遗留的 `runtime-aot` / `runtime-full` / `uploads`）。
+依赖是单向的：组件包**不许**反向依赖 `app`、`Config\`、`Support\`；组件之间只认 `contracts` 里的接口，跨组件协作由 `app` 装配。`kernel` 是唯一例外——它是组合根，可以依赖全部组件。这条约束保证了每个包都能单独拆成 Composer 包发版（根 `composer.json` 现在用 path repository 引用，发布后换回正常依赖即可）。
 
-## 4. 命令对照
+### 1.3 一次请求怎么走
 
-| 命令 | 作用 | 容器是否常驻 |
-|---|---|---|
-| `docker compose up -d --build app` | 编镜像 + 起服务 | ✅ 常驻，9501 |
-| `docker compose --profile aot run --rm dist` | 只编出 `dist/typephp-app-<时间戳>` | ❌ 跑完即删 |
-| `docker compose down` | 停服务 + 删容器 + 删项目网络（卷保留） | 全清 |
+`Kernel\App::handle()` 是唯一入口，开发期（`php -S`）和二进制（`serve`）走同一条管道 —— 不存在「只在解释器下能跑」的分支：
 
-所以「编译完还要有服务」的正确顺序是：先 `docker compose up -d --build app`，再按需 `run --rm dist`；或者干脆只 `up -d`（镜像构建时已编好 `/app/typephp-app`）。**不要在编译前后顺手执行 `down`**，它会连服务一起拆掉。
+```
+① 静态文件        public/ 命中 → 直接 sendfile（php -S 下退化成 readfile）返回，不进路由
+② 路由前中间件    CORS 预检在这里短路（必须早于 405/404，否则 OPTIONS 会被路由判成 405）
+③ 路由匹配        未命中 → fallback / 404；路径命中但方法不符 → 405 + Allow
+④ 中间件洋葱      全局 → 控制器 → 路由 → 方法（同层按数组顺序，控制器在路由之前，与 webman 一致）
+⑤ 参数注入        {id:\d+} 按名匹配、按声明类型转换后注入控制器方法
+⑥ 返回值归一化    数组/对象 → {"code":0,"data":...}；任何抛出 → ExceptionHandler 统一错误体
+```
 
-## 5. 两条编译管线互不共用产物
+两个细节值得知道：**404 默认不走全局中间件**（除非注册了 fallback），所以「给 404 补 CORS 头」这类需求只能放在②；中间件链按「`类::方法` + 各层类名」缓存（上限 512 条），进程常驻时不会每请求重建。
+
+### 1.4 装配：构建期生成，运行期零反射
+
+没有容器，也没有运行期反射注入。`php tools/wire/generate.php` 读 `app/Wire/Providers.php`（一个静态方法 = 一种类型，参数即依赖）和 `config/Route.php`，从路由表里的控制器出发做依赖闭包，生成 `app/Generated/Wire.php`：
+
+```php
+$indexController = new \App\Controller\IndexController();
+$adminRepository = \App\Wire\Providers::adminRepository();
+$testController  = \App\Wire\Providers::testController($adminRepository);
+```
+
+生成物**提交进仓库**（同 google/wire 的 `wire_gen.go`），每个 worker 启动时构造一次、请求期只读。依赖缺失或成环在生成阶段就报错，而不是等某个请求 500；AOT 编译器也只认这份显式 `new`。改完路由/provider 记得重跑生成器，`--check` 是只校验不写盘的版本，适合放进门禁（当前 `ci.yml` 只校验了 ide-helper，没校验这一步）。
+
+### 1.5 进程模型：只有 master/worker
+
+- `Swoole\Http\Server` 起 1 个 master + N 个 worker：master 只 `accept`，业务在 worker 里并行；worker 数默认 `min(nproc, TYPEPHP_SERVER_WORKERS_MAX)`，`TYPEPHP_MASTER_WORKER_NUM` 可显式指定。
+- 同一端口（容器内 9501）按路径分流：`/` 走 HTTP、`/ws` 升级 WebSocket、`/events` 是 SSE；TCP 另开 9502。三条通道共用一个运行时，不是三个服务。
+- 优雅停机由 `pcntl` 捕获 SIGTERM（`Swoole\Process::signal` 在 AOT 下不触发），日志在 `register_shutdown_function` 里刷盘。
+- Redis 负责跨副本中继（`sse:relay` / `ws:relay`）以及缓存、session；中继连不上就自动降级成「只投本副本」，接口本身不受影响。
+
+### 1.6 配置与扩展点
+
+配置 = **类常量 + 环境变量覆盖**：`Config\Xxx::CONST` 是默认值，同名键可用 `TYPEPHP_SKELETON_` + 键路径（`.` 换成 `_`、全大写）覆盖（`app.debug` → `TYPEPHP_SKELETON_APP_DEBUG`），统一从 `Config\Repository::get('database.servers')` 读终值。读到未登记的键会打 warning，拼错能当场发现。
+
+| 要做的事 | 改哪里 |
+|---|---|
+| 新增接口 | `Config\Route::routes()` 里追加（业务项目写自己的 `Config\Route`，别改骨架这份） |
+| 新增中间件 | 实现 `Contracts\MiddlewareInterface`，注册进 `Config\Middleware` 的 preRouting / global / controllers / methods 四层之一 |
+| 控制器要新依赖 | `App\Wire\Providers` 加一个静态方法，再跑 `php tools/wire/generate.php` |
+| 新增通用能力 | 下沉成 `vendor/typephp-skeleton-core/<pkg>` 组件包；只有业务域专属逻辑才放 `app/Service` |
+
+### 1.7 刻意不做的事
+
+| 不做 | 原因 |
+|---|---|
+| 运行期容器 / 反射注入 | AOT 下反射拿不到运行期类信息，容器也无法在编译期解析；改用构建期 Wire 生成显式 `new` |
+| 配置文件 `return [...]`、配置缓存 | bin 模式全局作用域只允许声明，`return [...]` 编不过；配置即代码，直接随二进制编译进去 |
+| 多副本 + `SO_REUSEPORT` 抢核 | master 模式由 Swoole 自己 fork worker，已经吃满多核；多副本只会抢 accept（`Config\Server::REUSE_PORT` 默认 `false`） |
+| 依赖 `eval` / 动态 include 的第三方库 | `tpc` 编不过；退一步走 `embedded-files` 也不获 native 优化，主链路不允许依赖 |
+
+## 2. 两条编译管线互不共用产物
 
 | 命令 | 编译发生在哪 | 产物去向 |
 |---|---|---|
@@ -57,7 +90,7 @@ workers                   → {"workers":8,"alive":8,"mode":"master"}
 
 因此只跑 `up -d --build app` 时 `dist/` 一定是空的，这不是失败——那条命令根本不写 `dist/`。
 
-想让两个都满足，按顺序执行：
+# **想让两个都满足，按顺序执行**：
 
 ```bash
 docker compose --profile aot run --rm dist     # 1. 编译 → dist/typephp-app-<时间戳>
@@ -65,25 +98,11 @@ docker compose up -d --build app               # 2. 构建镜像 + 起容器
 curl -s http://localhost:9501/doctor           # 3. 验证
 ```
 
-两次编译共用宿主 `./build` 缓存（`/src/build` cache mount），第二次基本全是缓存命中，实测各 4~9s。
-
-## 6. 跑的是不是最新代码
-
-容器里跑的是**镜像构建时自己编的那份**，不是 `dist/` 里的文件（容器没有挂载 `dist/`，两者的 sha256 也不同：`-o` 路径会进产物，所以跨位置比对 sha256 没有意义）。
-
-| 写法 | 容器里跑的是 |
-|---|---|
-| `run --rm dist` + `up -d --build app` | ✅ 最新源码（镜像内自编的那份） |
-| `run --rm dist` + `up -d app` | ❌ 旧镜像里的二进制，源码改动没进去 |
-| 只 `up -d --build app` | ✅ 最新源码，但 `dist/` 依旧空 |
-
-`up -d` 看到镜像已存在就直接复用，源码改了也不会重编，**`--build` 不能省**（实测：源码改成 `0.1.2`，不带 `--build` 时容器仍是 `0.1.1`）。判断是否最新看 `/doctor` 里的 `version` 和 `dist/LATEST` 的文件名时间戳。
-
-## 7. 接口一览
+## 3. 接口一览
 
 骨架只暴露 4 个 HTTP 接口 + 3 条长连接/其他通道，全部在 `config/Route.php` 与 `config/Server.php` / `config/Sse.php` / `config/Tcp.php` 里登记。
 
-### 7.1 HTTP 接口（都是 `GET`）
+### 3.1 HTTP 接口（都是 `GET`）
 
 | 方法 | 路径 | 处理器 | 用途 | 实测 |
 |---|---|---|---|---|
@@ -104,7 +123,7 @@ GET /api/test/admin      → {"code":0,"data":{"admin":{"id":7,"username":"...",
 GET /api/test/static     → <!DOCTYPE html> ... （demo.html 原文）
 ```
 
-`/api/test/admin` 依赖 MySQL：`config/Database.php` 的 `SERVERS[1]` 写死 `host=mysql80` / `root` / `root` / `db=typephp_test`。compose 里已内置 `mysql80` 服务（见 §8），首次启动自动执行 `docker/mysql80-init/01_admin.sql`，实测返回：
+`/api/test/admin` 依赖 MySQL：`config/Database.php` 的 `SERVERS[1]` 写死 `host=mysql80` / `root` / `root` / `db=typephp_test`。compose 里已内置 `mysql80` 服务（见 §4），首次启动自动执行 `docker/mysql80-init/01_admin.sql`，实测返回：
 
 ```
 GET /api/test/admin
@@ -113,7 +132,7 @@ GET /api/test/admin
 
 返回里的中文（`display_name`）正常即说明 utf8mb4 全链路没断（SQL 文件头有 `SET NAMES utf8mb4`，缺了会变成双重编码的乱码）。
 
-### 7.2 同端口的其他通道（都在 9501）
+### 3.2 同端口的其他通道（都在 9501）
 
 | 方法/协议 | 路径 | 实现 | 实测 |
 |---|---|---|---|
@@ -122,7 +141,7 @@ GET /api/test/admin
 
 置空 `TYPEPHP_SKELETON_SSE_PATH` / `Server::WEBSOCKET_PATH` 可分别关掉。
 
-### 7.3 TCP 通道（独立端口）
+### 3.3 TCP 通道（独立端口）
 
 | 协议 | 端口 | 处理器 | 行为 |
 |---|---|---|---|
@@ -130,7 +149,7 @@ GET /api/test/admin
 
 容器内已监听（`/proc/net/tcp` 里 `0x251E` 有 LISTEN，同网络容器可连通），但 **compose 只映射了 9501**，宿主访问需自己加一行 `- "9502:9502"`。
 
-### 7.4 统一响应与错误
+### 3.4 统一响应与错误
 
 ```
 成功：{"code":0,"data":{...}}
@@ -145,13 +164,13 @@ GET /api/test/admin
 
 CORS 走**路由前**中间件（`CorsMiddleware`），所以 `OPTIONS` 预检不会被 405 拦掉；访问日志走全局中间件 `RequestLogMiddleware`，默认关闭（`log.http_access_log=false`）。
 
-### 7.5 扩展位置
+### 3.5 扩展位置
 
-- 新路由：`config/Route.php` 的 `routes()` 里追加，业务项目请写在自己的 `Config\Route`，不要改骨架这份。
-- 已有但**未注册**的方法：`TestController::param()`（`{id:\d+}` → `int $id` 的路由参数注入示例，仅供 `Support\SelfCheck` 内部使用）。
-- 中间件：`config/Middleware.php` 的 `preRouting()` / `global()` / `controllers()` / `methods()` 四层。
+三个改动入口（完整清单见 §1.6）：新路由加在 `config/Route.php` 的 `routes()`、中间件注册进 `config/Middleware.php` 的四层、控制器依赖写进 `App\Wire\Providers` 并重新生成 Wire。
 
-## 8. 依赖服务：MySQL 8.0 / Redis 7
+另有一个**已实现但未注册**的方法：`TestController::param()`，是 `{id:\d+}` → `int $id` 参数注入的示例，目前只被 `Support\SelfCheck` 直接调用。
+
+## 4. 依赖服务：MySQL 8.0 / Redis 7
 
 `app` 通过 `depends_on`（`condition: service_healthy`）等这两个服务健康后再起，`docker compose up -d` 会一起拉起，不用额外 `--profile`。
 
