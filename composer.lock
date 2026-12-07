@@ -4,7 +4,7 @@
         "Read more about it at https://getcomposer.org/doc/01-basic-usage.md#installing-dependencies",
         "This file is @generated automatically"
     ],
-    "content-hash": "627329b9baadf1552e42a0aa5e04da48",
+    "content-hash": "170608f16df715dcbd79a2176d363b6e",
     "packages": [
         {
             "name": "typephp-skeleton-core/cache",
@@ -558,8 +558,7 @@
                 "issues": "https://github.com/ajaxray/AnsiKit/issues",
                 "source": "https://github.com/ajaxray/AnsiKit/tree/v0.3.1"
             },
-            "time": "2025-09-22T13:57:26+00:00",
-            "published-time": "2025-09-22T13:58:26+00:00"
+            "time": "2025-09-22T13:57:26+00:00"
         },
         {
             "name": "clue/ndjson-react",
@@ -1086,8 +1085,7 @@
                 "issues": "https://github.com/thephpleague/climate/issues",
                 "source": "https://github.com/thephpleague/climate/tree/3.12.1"
             },
-            "time": "2026-11-22T18:58:23+00:00",
-            "published-time": "2026-11-22T18:59:16+00:00"
+            "time": "2026-11-22T18:58:23+00:00"
         },
         {
             "name": "marcj/topsort",
@@ -1149,8 +1147,7 @@
                     "type": "github"
                 }
             ],
-            "time": "2020-09-24T12:39:55+00:00",
-            "published-time": "2020-12-02T15:51:52+00:00"
+            "time": "2020-09-24T12:39:55+00:00"
         },
         {
             "name": "myclabs/deep-copy",
@@ -3072,8 +3069,7 @@
                 "issues": "https://github.com/Seldaek/cli-prompt/issues",
                 "source": "https://github.com/Seldaek/cli-prompt/tree/1.0.4"
             },
-            "time": "2020-12-15T21:32:01+00:00",
-            "published-time": "2020-12-15T21:34:21+00:00"
+            "time": "2020-12-15T21:32:01+00:00"
         },
         {
             "name": "staabm/side-effects-detector",
@@ -3279,20 +3275,14 @@
                 "issues": "https://github.com/swoole/phpx/issues",
                 "source": "https://github.com/swoole/phpx/tree/v2.9.8"
             },
-            "time": "2026-11-13T07:53:47+00:00",
-            "published-time": "2026-11-13T07:55:05+00:00"
+            "time": "2026-11-13T07:53:47+00:00"
         },
         {
             "name": "swoole/typephp",
             "version": "v0.10.1",
-            "source": {
-                "type": "git",
-                "url": "https://github.com/swoole/typephp.git",
-                "reference": "c5599c5c9e8597e7124dd79db94739cabe39c526"
-            },
             "dist": {
                 "type": "zip",
-                "url": "https://api.github.com/repos/swoole/typephp/zipball/c5599c5c9e8597e7124dd79db94739cabe39c526",
+                "url": "https://mirrors.cloud.tencent.com/repository/composer/swoole/typephp/v0.10.1/swoole-typephp-v0.10.1.zip",
                 "reference": "c5599c5c9e8597e7124dd79db94739cabe39c526",
                 "shasum": ""
             },
@@ -3323,7 +3313,6 @@
                     "TypePhp\\": "src"
                 }
             },
-            "notification-url": "https://packagist.org/downloads/",
             "license": [
                 "GPL-3.0-only"
             ],
@@ -3339,8 +3328,7 @@
                 "issues": "https://github.com/swoole/typephp/issues",
                 "source": "https://github.com/swoole/typephp/tree/v0.10.1"
             },
-            "time": "2026-11-13T07:55:34+00:00",
-            "published-time": "2026-11-13T08:12:14+00:00"
+            "time": "2026-11-13T07:55:34+00:00"
         },
         {
             "name": "symfony/console",
@@ -4495,8 +4483,7 @@
                     "type": "tidelift"
                 }
             ],
-            "time": "2026-11-12T10:33:36+00:00",
-            "published-time": "2026-11-28T12:12:43+00:00"
+            "time": "2026-11-12T10:33:36+00:00"
         },
         {
             "name": "symfony/yaml",
@@ -4573,8 +4560,7 @@
                     "type": "tidelift"
                 }
             ],
-            "time": "2026-11-27T13:28:56+00:00",
-            "published-time": "2026-11-28T12:11:52+00:00"
+            "time": "2026-11-27T13:28:56+00:00"
         },
         {
             "name": "theseer/tokenizer",
@@ -4626,5 +4612,5 @@
         "ext-json": "*"
     },
     "platform-dev": {},
-    "plugin-api-version": "2.11.0"
+    "plugin-api-version": "2.9.0"
 }
