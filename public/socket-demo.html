@@ -1,0 +1,302 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Socket 调试客户端</title>
+<style>
+  :root {
+    --bg: #0f1115;
+    --panel: #171a21;
+    --line: #262b36;
+    --text: #e6e9ef;
+    --muted: #8b93a7;
+    --accent: #4c8dff;
+    --ok: #37c98b;
+    --warn: #f2b84b;
+    --err: #ff6b6b;
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0;
+    background: var(--bg);
+    color: var(--text);
+    font: 14px/1.55 -apple-system, "Segoe UI", "Microsoft YaHei", sans-serif;
+  }
+  header {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    padding: 14px 20px;
+    border-bottom: 1px solid var(--line);
+    background: var(--panel);
+  }
+  header h1 { margin: 0; font-size: 16px; font-weight: 600; }
+  #status { color: var(--muted); font-size: 13px; }
+  main { max-width: 980px; margin: 0 auto; padding: 18px 20px 40px; }
+  .panel {
+    background: var(--panel);
+    border: 1px solid var(--line);
+    border-radius: 10px;
+    padding: 14px 16px;
+    margin-bottom: 14px;
+  }
+  .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(180px, 1fr)); gap: 10px; }
+  label { display: flex; flex-direction: column; gap: 5px; color: var(--muted); font-size: 12px; }
+  input {
+    width: 100%;
+    padding: 8px 10px;
+    border: 1px solid var(--line);
+    border-radius: 7px;
+    background: #0d0f13;
+    color: var(--text);
+    font: inherit;
+  }
+  input:focus { outline: none; border-color: var(--accent); }
+  .row { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 12px; }
+  button {
+    padding: 8px 14px;
+    border: 1px solid var(--line);
+    border-radius: 7px;
+    background: #1f2430;
+    color: var(--text);
+    font: inherit;
+    cursor: pointer;
+  }
+  button:hover:not(:disabled) { border-color: var(--accent); }
+  button.primary { background: var(--accent); border-color: var(--accent); color: #fff; }
+  button:disabled { opacity: .45; cursor: not-allowed; }
+  #log {
+    height: 360px;
+    overflow: auto;
+    padding: 10px 12px;
+    background: #0b0d11;
+    border: 1px solid var(--line);
+    border-radius: 8px;
+    font: 12px/1.5 ui-monospace, Consolas, "Courier New", monospace;
+  }
+  .line { display: flex; gap: 10px; padding: 2px 0; border-bottom: 1px solid rgba(255,255,255,.03); }
+  .dir { flex: none; width: 34px; font-weight: 700; }
+  .tx .dir { color: var(--accent); }
+  .rx .dir { color: var(--ok); }
+  .err .dir { color: var(--err); }
+  .sys .dir { color: var(--warn); }
+  .body { white-space: pre-wrap; word-break: break-all; }
+  .hint { color: var(--muted); font-size: 12px; margin-top: 6px; }
+</style>
+</head>
+<body>
+<header>
+  <h1>Socket 调试客户端</h1>
+  <span id="status">未连接</span>
+</header>
+
+<main>
+  <section class="panel">
+    <div class="grid">
+      <label>用户 ID
+        <input id="uid" value="u1" autocomplete="off">
+      </label>
+      <label>WS 地址
+        <input id="wsurl" autocomplete="off">
+      </label>
+      <label>发券令牌（可选，对应 socket.ticket_issue_token）
+        <input id="token" placeholder="配置了才需要填" autocomplete="off">
+      </label>
+    </div>
+    <div class="row">
+      <button id="connect" class="primary">取票并连接</button>
+      <button id="disconnect" disabled>断开</button>
+      <button id="clear">清空日志</button>
+    </div>
+    <div class="hint">页面由 app 提供，WS 默认连当前主机的 9503；跨机部署时直接改上面的地址。断开后 SDK 会自动重连（指数退避）。</div>
+  </section>
+
+  <section class="panel">
+    <div class="grid">
+      <label>目标用户
+        <input id="to" value="u2" autocomplete="off">
+      </label>
+      <label>会话 ID
+        <input id="conv" value="c-demo" autocomplete="off">
+      </label>
+      <label>文本
+        <input id="text" value="hello" autocomplete="off">
+      </label>
+      <label>消息 ID（历史游标/已读位点）
+        <input id="msgid" value="0" autocomplete="off">
+      </label>
+    </div>
+    <div class="row">
+      <button id="echo">echo</button>
+      <button id="pull">拉离线消息</button>
+      <button id="history">拉会话历史</button>
+      <button id="sendto">发给用户</button>
+      <button id="sendconv">发到会话</button>
+      <button id="sub">订阅会话</button>
+      <button id="unsub">退订会话</button>
+      <button id="read">标记已读</button>
+      <button id="receipts">查已读回执</button>
+    </div>
+  </section>
+
+  <section class="panel">
+    <div id="log"></div>
+  </section>
+</main>
+
+<script src="/socket-client.js"></script>
+<script>
+(() => {
+  const $ = (id) => document.getElementById(id);
+
+  function defaultWsUrl() {
+    const proto = location.protocol === 'https:' ? 'wss:' : 'ws:';
+    return proto + '//' + location.hostname + ':9503/socket';
+  }
+
+  function setStatus(text, color) {
+    $('status').textContent = text;
+    $('status').style.color = color || 'var(--muted)';
+  }
+
+  function append(kind, payload) {
+    const line = document.createElement('div');
+    line.className = 'line ' + kind;
+    const dir = document.createElement('span');
+    dir.className = 'dir';
+    dir.textContent = kind === 'tx' ? 'TX' : kind === 'rx' ? 'RX' : kind === 'err' ? 'ERR' : 'SYS';
+    const body = document.createElement('span');
+    body.className = 'body';
+    body.textContent = typeof payload === 'string' ? payload : JSON.stringify(payload);
+    line.append(dir, body);
+    $('log').append(line);
+    $('log').scrollTop = $('log').scrollHeight;
+  }
+
+  async function fetchTicket() {
+    const uid = $('uid').value.trim();
+    const headers = { 'Content-Type': 'application/json' };
+    const token = $('token').value.trim();
+    if (token) {
+      headers['X-Ticket-Token'] = token;
+    }
+    const res = await fetch('/api/socket/ticket', {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({ uid }),
+    });
+    const body = await res.json().catch(() => null);
+    if (!res.ok || !body || body.code !== 0 || !body.data || !body.data.ticket) {
+      throw new Error((body && (body.message || body.msg)) || ('ticket HTTP ' + res.status));
+    }
+    return body.data.ticket;
+  }
+
+  const client = new TypePhpSocketClient({
+    url: defaultWsUrl(),
+    getTicket: fetchTicket,
+    heartbeatSeconds: 15,
+    requestTimeout: 4000,
+    maxRetries: 2,
+    onLog: append,
+  });
+
+  function req(cmd, data) {
+    return client.request(cmd, data).then((frame) => {
+      if (frame.code !== 0) {
+        append('err', frame.cmd + ' code=' + frame.code + ' ' + (frame.msg || ''));
+      }
+      return frame;
+    }).catch((e) => {
+      append('err', e.message);
+      return null;
+    });
+  }
+
+  $('wsurl').value = defaultWsUrl();
+
+  client.on('connecting', () => setStatus('建连中，鉴权中…', 'var(--warn)'));
+  client.on('open', (frame) => {
+    setStatus('已鉴权: ' + ((frame.data && frame.data.uid) || ''), 'var(--ok)');
+    $('disconnect').disabled = false;
+    append('sys', '连接就绪（断线会自动重连并按会话续拉）');
+    req('msg.pull', { limit: 20 });
+  });
+  client.on('close', (info) => {
+    setStatus('已断开 code=' + info.code + '，自动重连中…', 'var(--warn)');
+    $('disconnect').disabled = true;
+  });
+  client.on('reconnecting', (info) => {
+    setStatus('重连中（第 ' + info.attempt + ' 次，' + info.delay + 'ms 后）…', 'var(--warn)');
+  });
+  client.on('drain', () => append('sys', '网关停机排水，SDK 将重连其它节点'));
+  client.on('error', (e) => append('err', e.message || String(e)));
+
+  $('connect').onclick = () => {
+    const uid = $('uid').value.trim();
+    if (!uid) {
+      append('err', '请填写用户 ID');
+      return;
+    }
+    client.options.url = $('wsurl').value.trim();
+    setStatus('取票中…', 'var(--warn)');
+    client.connect(uid).catch(() => {
+      setStatus('连接失败，稍后自动重连', 'var(--err)');
+    });
+  };
+
+  $('disconnect').onclick = () => {
+    client.disconnect();
+    setStatus('已手动断开', 'var(--muted)');
+  };
+
+  $('clear').onclick = () => {
+    $('log').innerHTML = '';
+  };
+
+  $('echo').onclick = () => req('echo', { hi: $('text').value });
+  $('pull').onclick = () => req('msg.pull', { limit: 20 });
+  $('history').onclick = () => {
+    const conv = $('conv').value.trim();
+    client.trackConversation(conv);
+    return req('msg.pull', {
+      conversation: conv,
+      after_id: Number($('msgid').value || 0),
+      limit: 20,
+    });
+  };
+  $('sendto').onclick = () => {
+    req('msg.send', { to: $('to').value.trim(), text: $('text').value }).then((frame) => {
+      const conv = frame && frame.data ? frame.data.conversation : '';
+      if (conv) {
+        client.trackConversation(conv);
+      }
+    });
+  };
+  $('sendconv').onclick = () => {
+    const conv = $('conv').value.trim();
+    client.trackConversation(conv);
+    return req('msg.send', { conversation: conv, text: $('text').value });
+  };
+  $('sub').onclick = () => {
+    const conv = $('conv').value.trim();
+    client.trackConversation(conv);
+    return req('conv.subscribe', { conversation: conv });
+  };
+  $('unsub').onclick = () => {
+    const conv = $('conv').value.trim();
+    client.untrackConversation(conv);
+    return req('conv.unsubscribe', { conversation: conv });
+  };
+  $('read').onclick = () => req('msg.read', {
+    conversation: $('conv').value.trim(),
+    last_message_id: Number($('msgid').value || 0),
+  });
+  $('receipts').onclick = () => req('msg.receipts', { conversation: $('conv').value.trim() });
+
+  append('sys', '准备就绪。先填用户 ID，点「取票并连接」。');
+})();
+</script>
+</body>
+</html>

@@ -36,6 +36,13 @@ final class Autoload
         'TypePhpSkeleton\\Event\\' => 'vendor/typephp-skeleton-core/event/src/',
         'TypePhpSkeleton\\RateLimiter\\' => 'vendor/typephp-skeleton-core/rate-limiter/src/',
         'TypePhpSkeleton\\Captcha\\' => 'vendor/typephp-skeleton-core/captcha/src/',
+        'TypePhpSkeleton\\Jwt\\' => 'vendor/typephp-skeleton-core/jwt/src/',
+        'TypePhpSkeleton\\Socket\\' => 'vendor/typephp-skeleton-core/socket/src/',
+        'TypePhpSkeleton\\InternalApi\\' => 'vendor/typephp-skeleton-core/internal-api/src/',
+        'TypePhpSkeleton\\Gateway\\' => 'vendor/typephp-skeleton-core/gateway/src/',
+        'TypePhpSkeleton\\Push\\' => 'vendor/typephp-skeleton-core/push/src/',
+        'TypePhpSkeleton\\Snowflake\\' => 'vendor/typephp-skeleton-core/snowflake/src/',
+        'TypePhpSkeleton\\Sensitive\\' => 'vendor/typephp-skeleton-core/sensitive/src/',
     ];
 
     public static function boot(): void

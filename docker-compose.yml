@@ -48,6 +48,18 @@ x-app-env: &app-env
   TYPEPHP_SERVER_WORKERS_MAX: ${TYPEPHP_SERVER_WORKERS_MAX:-8}
   # 单 worker 满多少请求后优雅回收；0 = 关闭（默认），压测/稳态下不回收 worker。
   TYPEPHP_SKELETON_SERVER_MAX_REQUEST: ${TYPEPHP_SERVER_MAX_REQUEST:-0}
+  # socket：app 签发一次性票据，gateway 用同一密钥校验；内部回调令牌两端一致
+  TYPEPHP_SKELETON_SOCKET_TICKET_SECRET: ${TYPEPHP_SOCKET_TICKET_SECRET:-change-me-ticket-secret}
+  TYPEPHP_SKELETON_SOCKET_INTERNAL_TOKEN: ${TYPEPHP_SOCKET_INTERNAL_TOKEN:-change-me-internal-token}
+
+# gateway 进程环境：业务回调 app 的容器地址
+x-gateway-env: &gateway-env
+  APP_ENV: ${APP_ENV:-production}
+  TZ: ${TZ:-UTC}
+  TYPEPHP_SKELETON_SOCKET_INTERNAL_URLS: '["http://app:9501"]'
+  TYPEPHP_SKELETON_SOCKET_INTERNAL_TOKEN: ${TYPEPHP_SOCKET_INTERNAL_TOKEN:-change-me-internal-token}
+  TYPEPHP_SKELETON_SOCKET_TICKET_SECRET: ${TYPEPHP_SOCKET_TICKET_SECRET:-change-me-ticket-secret}
+  TYPEPHP_SKELETON_SOCKET_WORKER_NUM: ${TYPEPHP_SOCKET_WORKER_NUM:-1}
 
 services:
   app:
@@ -87,6 +99,30 @@ services:
     volumes:
       - typephp-runtime:/app/runtime
       - ./public:/app/public:ro
+
+  # socket 长连接网关：与 app 同一镜像，不同子命令（gateway）。
+  # 业务命令通过内部 HTTP 回调 app:9501，推送经 Redis pub/sub 回到各自节点。
+  gateway:
+    image: ${TYPEPHP_APP_IMAGE:-typephp-skeleton:latest}
+    build:
+      context: .
+      target: runtime
+      args:
+        <<: *aot-build-args
+        PHP_MEMORY_LIMIT: ${PHP_MEMORY_LIMIT:-1G}
+    init: true
+    restart: unless-stopped
+    stop_grace_period: 30s
+    command: ["gateway"]
+    ports:
+      - "${GATEWAY_PORT:-9503}:9503"
+    environment:
+      <<: *gateway-env
+    depends_on:
+      redis:
+        condition: service_healthy
+      app:
+        condition: service_started
 
   # MySQL 8.0：config/Database.php 的 SERVERS[1] 写死了 host=mysql80 / root / root / db=typephp_test，
   # 所以服务名必须叫 mysql80（容器内靠服务名解析，不是 127.0.0.1）。

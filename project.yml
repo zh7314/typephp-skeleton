@@ -67,3 +67,10 @@ ignore:
   - vendor/typephp-skeleton-core/rate-limiter/tests
   - vendor/typephp-skeleton-core/captcha/tests
   - vendor/typephp-skeleton-core/console/tests
+  - vendor/typephp-skeleton-core/jwt/tests
+  - vendor/typephp-skeleton-core/socket/tests
+  - vendor/typephp-skeleton-core/internal-api/tests
+  - vendor/typephp-skeleton-core/gateway/tests
+  - vendor/typephp-skeleton-core/push/tests
+  - vendor/typephp-skeleton-core/snowflake/tests
+  - vendor/typephp-skeleton-core/sensitive/tests

@@ -49,7 +49,11 @@ final class TestController
      */
     public function admin(Request $request): Response
     {
-        $row = $this->adminRepository->random();
+        try {
+            $row = $this->adminRepository->random();
+        } catch (\PDOException $e) {
+            return Response::error('admin 表为空或不存在或数据库不可用（检查 mysql80 初始化 SQL 是否已执行）', 404);
+        }
 
         if ($row === []) {
             return Response::error('admin 表为空或不存在（检查 mysql80 初始化 SQL 是否已执行）', 404);

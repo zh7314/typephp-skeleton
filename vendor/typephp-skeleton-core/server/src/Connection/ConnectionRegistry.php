@@ -85,6 +85,12 @@ final class ConnectionRegistry
         return count($this->connections);
     }
 
+    /** @return list<string> 当前全部连接 ID（心跳巡检用） */
+    public function ids(): array
+    {
+        return array_keys($this->connections);
+    }
+
     public function bindUid(string $id, string $uid): bool
     {
         if ($uid === '' || !isset($this->connections[$id])) {

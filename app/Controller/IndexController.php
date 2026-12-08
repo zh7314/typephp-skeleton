@@ -29,6 +29,11 @@ final class IndexController
             'workers' => \Support\WorkerStatus::read(),
         ];
 
+        // 健康检查默认必须便宜；`?aot=1` 才跑语言级探针（门禁用来判定 Zend 绿、二进制是否走样）
+        if ($request->queryParam('aot', '') === '1') {
+            $payload['aot'] = \Support\AotCompat::summarize(\Support\AotCompat::run());
+        }
+
         return Response::json($payload);
     }
 }

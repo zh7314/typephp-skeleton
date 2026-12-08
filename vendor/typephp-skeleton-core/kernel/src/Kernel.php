@@ -29,6 +29,10 @@ final class Kernel
             self::doctor();
             return;
         }
+        if ($command === 'gateway') {
+            self::gateway();
+            return;
+        }
         self::printBanner();
     }
 
@@ -180,9 +184,28 @@ final class Kernel
         echo 'swoole: ' . (extension_loaded('swoole') ? 'ok' : 'missing') . "\n";
     }
 
+    /**
+     * 独立 WebSocket 网关入口：与 `serve` 是同一个二进制、不同子命令。
+     */
+    private static function gateway(): void
+    {
+        if (!extension_loaded('swoole')) {
+            echo "gateway: 缺少 Swoole 扩展，无法启动网关\n";
+            return;
+        }
+        self::printBanner();
+
+        register_shutdown_function(static function (): void {
+            \TypePhpSkeleton\Log\LoggerFactory::flushAll();
+        });
+        \TypePhpSkeleton\Config\Repository::setLogger(\TypePhpSkeleton\Log\LoggerFactory::make('config'));
+
+        \TypePhpSkeleton\Gateway\GatewayServer::run();
+    }
+
     private static function printBanner(): void
     {
         echo "TypePhpSkeleton v0.1.0 (TypePHP AOT)\n";
-        echo "commands: serve | doctor | help\n";
+        echo "commands: serve | gateway | doctor | help\n";
     }
 }

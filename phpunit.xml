@@ -66,6 +66,27 @@
         <testsuite name="captcha">
             <directory suffix="Test.php">vendor/typephp-skeleton-core/captcha/tests</directory>
         </testsuite>
+        <testsuite name="jwt">
+            <directory suffix="Test.php">vendor/typephp-skeleton-core/jwt/tests</directory>
+        </testsuite>
+        <testsuite name="socket">
+            <directory suffix="Test.php">vendor/typephp-skeleton-core/socket/tests</directory>
+        </testsuite>
+        <testsuite name="internal-api">
+            <directory suffix="Test.php">vendor/typephp-skeleton-core/internal-api/tests</directory>
+        </testsuite>
+        <testsuite name="gateway">
+            <directory suffix="Test.php">vendor/typephp-skeleton-core/gateway/tests</directory>
+        </testsuite>
+        <testsuite name="push">
+            <directory suffix="Test.php">vendor/typephp-skeleton-core/push/tests</directory>
+        </testsuite>
+        <testsuite name="snowflake">
+            <directory suffix="Test.php">vendor/typephp-skeleton-core/snowflake/tests</directory>
+        </testsuite>
+        <testsuite name="sensitive">
+            <directory suffix="Test.php">vendor/typephp-skeleton-core/sensitive/tests</directory>
+        </testsuite>
     </testsuites>
     <source>
         <include>
@@ -90,6 +111,13 @@
             <directory suffix=".php">vendor/typephp-skeleton-core/event/src</directory>
             <directory suffix=".php">vendor/typephp-skeleton-core/rate-limiter/src</directory>
             <directory suffix=".php">vendor/typephp-skeleton-core/captcha/src</directory>
+            <directory suffix=".php">vendor/typephp-skeleton-core/jwt/src</directory>
+            <directory suffix=".php">vendor/typephp-skeleton-core/socket/src</directory>
+            <directory suffix=".php">vendor/typephp-skeleton-core/internal-api/src</directory>
+            <directory suffix=".php">vendor/typephp-skeleton-core/gateway/src</directory>
+            <directory suffix=".php">vendor/typephp-skeleton-core/push/src</directory>
+            <directory suffix=".php">vendor/typephp-skeleton-core/snowflake/src</directory>
+            <directory suffix=".php">vendor/typephp-skeleton-core/sensitive/src</directory>
         </include>
     </source>
 </phpunit>

@@ -4,7 +4,7 @@
         "Read more about it at https://getcomposer.org/doc/01-basic-usage.md#installing-dependencies",
         "This file is @generated automatically"
     ],
-    "content-hash": "170608f16df715dcbd79a2176d363b6e",
+    "content-hash": "9fae3d628cffedb8b03cf6bf359d8b4d",
     "packages": [
         {
             "name": "typephp-skeleton-core/cache",
@@ -203,6 +203,42 @@
             }
         },
         {
+            "name": "typephp-skeleton-core/gateway",
+            "version": "1.0.0",
+            "dist": {
+                "type": "path",
+                "url": "vendor/typephp-skeleton-core/gateway",
+                "reference": "57ee8f487d8e17d525efa58e695c75afdadde6a3"
+            },
+            "require": {
+                "ext-json": "*",
+                "php": ">=8.4",
+                "typephp-skeleton-core/config": "^1.0",
+                "typephp-skeleton-core/contracts": "^1.0",
+                "typephp-skeleton-core/internal-api": "^1.0",
+                "typephp-skeleton-core/redis": "^1.0",
+                "typephp-skeleton-core/server": "^1.0",
+                "typephp-skeleton-core/socket": "^1.0"
+            },
+            "require-dev": {
+                "phpunit/phpunit": "^11.5"
+            },
+            "type": "library",
+            "autoload": {
+                "psr-4": {
+                    "TypePhpSkeleton\\Gateway\\": "src/"
+                }
+            },
+            "license": [
+                "GPL-3.0-or-later"
+            ],
+            "description": "TypePhpSkeleton standalone WebSocket gateway: node registry, presence, push consumer",
+            "transport-options": {
+                "symlink": false,
+                "relative": true
+            }
+        },
+        {
             "name": "typephp-skeleton-core/http",
             "version": "1.0.0",
             "dist": {
@@ -225,6 +261,71 @@
                 "GPL-3.0-or-later"
             ],
             "description": "TypePhpSkeleton HTTP layer: Swoole request adapter / response writer, MIME types, uploaded files",
+            "transport-options": {
+                "symlink": false,
+                "relative": true
+            }
+        },
+        {
+            "name": "typephp-skeleton-core/internal-api",
+            "version": "1.0.0",
+            "dist": {
+                "type": "path",
+                "url": "vendor/typephp-skeleton-core/internal-api",
+                "reference": "6df3090ef17d8f0f63fa9a1267f46c647309af76"
+            },
+            "require": {
+                "ext-curl": "*",
+                "ext-json": "*",
+                "php": ">=8.4",
+                "typephp-skeleton-core/config": "^1.0",
+                "typephp-skeleton-core/contracts": "^1.0",
+                "typephp-skeleton-core/log": "^1.0"
+            },
+            "require-dev": {
+                "phpunit/phpunit": "^11.5"
+            },
+            "type": "library",
+            "autoload": {
+                "psr-4": {
+                    "TypePhpSkeleton\\InternalApi\\": "src/"
+                }
+            },
+            "license": [
+                "GPL-3.0-or-later"
+            ],
+            "description": "TypePhpSkeleton internal HTTP client and token middleware (service-to-service calls)",
+            "transport-options": {
+                "symlink": false,
+                "relative": true
+            }
+        },
+        {
+            "name": "typephp-skeleton-core/jwt",
+            "version": "1.0.0",
+            "dist": {
+                "type": "path",
+                "url": "vendor/typephp-skeleton-core/jwt",
+                "reference": "9fbd405ce4a5463375597edf5c81c805cc3829ce"
+            },
+            "require": {
+                "ext-hash": "*",
+                "ext-json": "*",
+                "php": ">=8.4"
+            },
+            "require-dev": {
+                "phpunit/phpunit": "^11.5"
+            },
+            "type": "library",
+            "autoload": {
+                "psr-4": {
+                    "TypePhpSkeleton\\Jwt\\": "src/"
+                }
+            },
+            "license": [
+                "GPL-3.0-or-later"
+            ],
+            "description": "TypePhpSkeleton JWT (HS256): encode / verify / tryVerify / bearer",
             "transport-options": {
                 "symlink": false,
                 "relative": true
@@ -314,6 +415,40 @@
                 "GPL-3.0-or-later"
             ],
             "description": "TypePhpSkeleton ORM: parameter-bound query builder + model base",
+            "transport-options": {
+                "symlink": false,
+                "relative": true
+            }
+        },
+        {
+            "name": "typephp-skeleton-core/push",
+            "version": "1.0.0",
+            "dist": {
+                "type": "path",
+                "url": "vendor/typephp-skeleton-core/push",
+                "reference": "99661d69efe5ed549ea5b35ced2ec150cf5dc3d8"
+            },
+            "require": {
+                "ext-json": "*",
+                "php": ">=8.4",
+                "typephp-skeleton-core/config": "^1.0",
+                "typephp-skeleton-core/contracts": "^1.0",
+                "typephp-skeleton-core/redis": "^1.0",
+                "typephp-skeleton-core/socket": "^1.0"
+            },
+            "require-dev": {
+                "phpunit/phpunit": "^11.5"
+            },
+            "type": "library",
+            "autoload": {
+                "psr-4": {
+                    "TypePhpSkeleton\\Push\\": "src/"
+                }
+            },
+            "license": [
+                "GPL-3.0-or-later"
+            ],
+            "description": "TypePhpSkeleton push client: target online sockets by uid/conversation via presence, offline queue",
             "transport-options": {
                 "symlink": false,
                 "relative": true
@@ -429,6 +564,37 @@
             }
         },
         {
+            "name": "typephp-skeleton-core/sensitive",
+            "version": "1.0.0",
+            "dist": {
+                "type": "path",
+                "url": "vendor/typephp-skeleton-core/sensitive",
+                "reference": "ecb7f4ddddc8db64b5d491288df7145ab1acde3d"
+            },
+            "require": {
+                "ext-mbstring": "*",
+                "php": ">=8.4",
+                "typephp-skeleton-core/config": "^1.0"
+            },
+            "require-dev": {
+                "phpunit/phpunit": "^11.5"
+            },
+            "type": "library",
+            "autoload": {
+                "psr-4": {
+                    "TypePhpSkeleton\\Sensitive\\": "src/"
+                }
+            },
+            "license": [
+                "GPL-3.0-or-later"
+            ],
+            "description": "TypePhpSkeleton sensitive word filter: contains / mask replacement (multibyte safe)",
+            "transport-options": {
+                "symlink": false,
+                "relative": true
+            }
+        },
+        {
             "name": "typephp-skeleton-core/server",
             "version": "1.0.0",
             "dist": {
@@ -483,6 +649,70 @@
                 "GPL-3.0-or-later"
             ],
             "description": "TypePhpSkeleton session layer: Session + SessionManager with File / Redis handlers",
+            "transport-options": {
+                "symlink": false,
+                "relative": true
+            }
+        },
+        {
+            "name": "typephp-skeleton-core/snowflake",
+            "version": "1.0.0",
+            "dist": {
+                "type": "path",
+                "url": "vendor/typephp-skeleton-core/snowflake",
+                "reference": "30c49f1a3d5bde23b56e022e250007bd8d393100"
+            },
+            "require": {
+                "php": ">=8.4",
+                "typephp-skeleton-core/config": "^1.0"
+            },
+            "require-dev": {
+                "phpunit/phpunit": "^11.5"
+            },
+            "type": "library",
+            "autoload": {
+                "psr-4": {
+                    "TypePhpSkeleton\\Snowflake\\": "src/"
+                }
+            },
+            "license": [
+                "GPL-3.0-or-later"
+            ],
+            "description": "TypePhpSkeleton Snowflake ID generator (41-bit ms + 10-bit worker + 12-bit sequence)",
+            "transport-options": {
+                "symlink": false,
+                "relative": true
+            }
+        },
+        {
+            "name": "typephp-skeleton-core/socket",
+            "version": "1.0.0",
+            "dist": {
+                "type": "path",
+                "url": "vendor/typephp-skeleton-core/socket",
+                "reference": "1596ce732d78f417005828275a4e3f14cf120f7b"
+            },
+            "require": {
+                "ext-json": "*",
+                "php": ">=8.4",
+                "typephp-skeleton-core/config": "^1.0",
+                "typephp-skeleton-core/contracts": "^1.0",
+                "typephp-skeleton-core/jwt": "^1.0",
+                "typephp-skeleton-core/redis": "^1.0"
+            },
+            "require-dev": {
+                "phpunit/phpunit": "^11.5"
+            },
+            "type": "library",
+            "autoload": {
+                "psr-4": {
+                    "TypePhpSkeleton\\Socket\\": "src/"
+                }
+            },
+            "license": [
+                "GPL-3.0-or-later"
+            ],
+            "description": "TypePhpSkeleton socket protocol: JSON frame, command router, room keys, one-shot auth ticket",
             "transport-options": {
                 "symlink": false,
                 "relative": true

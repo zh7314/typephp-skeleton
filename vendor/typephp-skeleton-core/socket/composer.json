@@ -1,0 +1,23 @@
+{
+  "name": "typephp-skeleton-core/socket",
+  "version": "1.0.0",
+  "type": "library",
+  "description": "TypePhpSkeleton socket protocol: JSON frame, command router, room keys, one-shot auth ticket",
+  "license": "GPL-3.0-or-later",
+  "require": {
+    "php": ">=8.4",
+    "ext-json": "*",
+    "typephp-skeleton-core/contracts": "^1.0",
+    "typephp-skeleton-core/jwt": "^1.0",
+    "typephp-skeleton-core/redis": "^1.0",
+    "typephp-skeleton-core/config": "^1.0"
+  },
+  "autoload": {
+    "psr-4": {
+      "TypePhpSkeleton\\Socket\\": "src/"
+    }
+  },
+  "require-dev": {
+    "phpunit/phpunit": "^11.5"
+  }
+}

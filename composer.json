@@ -24,7 +24,14 @@
     "typephp-skeleton-core/schema": "^1.0",
     "typephp-skeleton-core/orm": "^1.0",
     "typephp-skeleton-core/contracts": "^1.0",
-    "typephp-skeleton-core/redis": "^1.0"
+    "typephp-skeleton-core/redis": "^1.0",
+    "typephp-skeleton-core/jwt": "^1.0",
+    "typephp-skeleton-core/socket": "^1.0",
+    "typephp-skeleton-core/internal-api": "^1.0",
+    "typephp-skeleton-core/gateway": "^1.0",
+    "typephp-skeleton-core/push": "^1.0",
+    "typephp-skeleton-core/snowflake": "^1.0",
+    "typephp-skeleton-core/sensitive": "^1.0"
   },
   "require-dev": {
     "friendsofphp/php-cs-fixer": "^3.64",
@@ -64,7 +71,14 @@
       "TypePhpSkeleton\\Validation\\Tests\\": "vendor/typephp-skeleton-core/validation/tests/",
       "TypePhpSkeleton\\Event\\Tests\\": "vendor/typephp-skeleton-core/event/tests/",
       "TypePhpSkeleton\\RateLimiter\\Tests\\": "vendor/typephp-skeleton-core/rate-limiter/tests/",
-      "TypePhpSkeleton\\Captcha\\Tests\\": "vendor/typephp-skeleton-core/captcha/tests/"
+      "TypePhpSkeleton\\Captcha\\Tests\\": "vendor/typephp-skeleton-core/captcha/tests/",
+      "TypePhpSkeleton\\Jwt\\Tests\\": "vendor/typephp-skeleton-core/jwt/tests/",
+      "TypePhpSkeleton\\Socket\\Tests\\": "vendor/typephp-skeleton-core/socket/tests/",
+      "TypePhpSkeleton\\InternalApi\\Tests\\": "vendor/typephp-skeleton-core/internal-api/tests/",
+      "TypePhpSkeleton\\Gateway\\Tests\\": "vendor/typephp-skeleton-core/gateway/tests/",
+      "TypePhpSkeleton\\Push\\Tests\\": "vendor/typephp-skeleton-core/push/tests/",
+      "TypePhpSkeleton\\Snowflake\\Tests\\": "vendor/typephp-skeleton-core/snowflake/tests/",
+      "TypePhpSkeleton\\Sensitive\\Tests\\": "vendor/typephp-skeleton-core/sensitive/tests/"
     }
   },
   "scripts": {

@@ -1,5 +1,6 @@
 # TypephpSkeleton 框架基础建设文档
 
+> 版本：3.9（2026-12-08）。3.9 修订：①新增 F 阶段 socket 长连接基础包：`jwt`（HS256）、`socket`（协议帧/命令表/一次性票据/Redis 键）、`internal-api`（服务间调用 + 内部令牌中间件）、`gateway`（独立 WS 网关）、`push`（在线定向推送 + 离线队列），见 §3.2/3.3；②contracts 新增 `SocketConnectionInterface` / `SocketSessionInterface` / `SocketHandlerInterface`；③`Config\Socket` 17 个常量全部登记进 Registry；④新增 `gateway` 子命令与 `POST /internal/socket/command`（内部令牌保护）、`POST /api/socket/ticket`（demo 票据）及 IM 最小命令 `echo/msg.send/msg.pull/conv.subscribe/conv.unsubscribe`；⑤门禁：`composer validate`、自检 24 checks、新增 5 个包 PHPUnit 用例全绿；⑥AOT 镜像构建通过，`--help` 已含 `gateway`；容器内 E2E 19 项断言全通过（取票/鉴权/echo/离线拉取/在线推送/会话广播）；⑦推送前用节点注册键做存活校验，剔除强杀节点留下的 presence 死项，避免“假投递、真丢消息”；⑧双 gateway 节点跨节点 E2E 15 项断言通过（定向推送 + 会话广播）；⑨新增 `public/socket-demo.html` 调试客户端（取票/鉴权/echo/拉离线/发消息/订阅会话）；⑩新增 `snowflake`（消息 ID）与 `sensitive`（敏感词掩码）两个基础包；⑪IM demo 打通 `msg.send` 落库 + `msg.pull` 增量历史 + `msg.read` / `msg.receipts` 已读回执；⑫`scripts/e2e.ps1 -Mode single|multi|persist` 固化三套容器内联调（单节点/双网关/持久化）；⑬`msg.send` 支持 `client_msg_id` 幂等键（`(from_uid, client_key)` 唯一索引，`client_key` 为空的生成列，重试返回原消息 ID 且不重复推送）；⑭gateway 增加单连接固定窗口限流（`socket.rate_limit` / `socket.rate_window`，默认 60 帧/10s，超限返回 42901，ping 不计）。
 > 版本：3.8（2026-12-03）。3.8 修订：①T2 副本崩溃自愈落地（§10.60）：entrypoint 从串行 `wait` 改 1s 轮询，偶发崩溃按槽位补位、窗口内超 3 次排水后 `exit 1` 交给 compose；②修「僵尸进程被 `kill -0` 当活人」的判定缺陷（改读 `/proc/<pid>/status` 的 `State: Z`）；③`/doctor` 新增 `workers`（`Support\WorkerStatus`，缺失/损坏退化为 null），SelfCheck 24 条；④实测：kill 单副本 3s 内回 4/4、补位期间 200 请求 0 失败、连杀 4 次 `RestartCount=1` 后恢复、`docker stop` 0.9s 四副本 drained；⑤门禁 584 tests / 2835 assertions 双库、AOT 200 文件。
 > 版本：3.7（2026-12-02）。3.7 修订：①D3 原生 TCP 落地（独立端口 9502、`line`/`length_prefix` 两套拆帧、`TcpHandlerInterface` 业务契约、`FrameDecoder` 半包/粘包/超限），见 §10.36；②多副本踩坑两条：TCP 端口必须透传 `SO_REUSEPORT`（否则只剩 1 个副本）、`Connection::recv` 带超时会把空闲连接当断开（改阻塞 recv）；③实测 line/length_prefix 各跑 ping→pong / hello→echo、空闲 6s 不断、`docker stop` 433ms 关连接。
 > 版本：3.6（2026-12-02）。3.6 修订：①D5.1 SSE 跨副本中继落地（Redis pub/sub + origin 去重 + 断线重连 + 停机静默退出），见 §10.35；②新增 `Redis\RedisSubscriber`（订阅端独占连接、增量 RESP 解析）与 `Redis::publish()`；③实测 4 副本 8 客户端一次推送 8/8 收到、推送响应 `sent=0/relayed=true` 也能穿透到别的副本；④`RegistryHolder::broadcast()` 统一「本副本直投 + 中继」，`/api/test/sse/push` 增加 `relayed` 字段。
@@ -103,6 +104,11 @@ contracts（值对象 + 接口，不依赖任何包）
    ├─ validation / event      ─ 仅 contracts
    ├─ captcha     ─ cache（一次性校验状态）
    ├─ rate-limiter ─ redis（计数存储）
+   ├─ jwt       ─ HS256 一次性票据（纯 PHP，无第一方依赖）
+   ├─ socket    ─ jwt + redis + config（协议帧/命令表/票据/Redis 键约定）
+   ├─ internal-api ─ config + log（服务间 HTTP 调用与内部令牌中间件）
+   ├─ push      ─ socket + redis + config（按在线状态定向推送、离线队列）
+   ├─ gateway   ─ socket + internal-api + server + redis + config（独立 WS 网关）
    ├─ server    ─ http（监听器用 http 包收发）+ config（监听/心跳配置）+ redis（SSE 跨副本中继）
    ├─ redis     ─ config（连接参数）
    ├─ cache     ─ redis（Redis 存储）+ config（默认 store / 前缀）
@@ -146,8 +152,18 @@ SSE 跨副本中继新增 `redis`），新增例外必须先登记到 3.3 的依
 | `rate-limiter` | `TypePhpSkeleton\RateLimiter` | webman/rate-limiter | 限流计数器接口、进程内实现、Redis 实现（**实现在本包**，只调用 redis 包的客户端，不在 redis 包内反向实现） | contracts, redis | C |
 | `captcha` | `TypePhpSkeleton\Captcha` | webman/captcha | SVG 图形/算术验证码（纯 PHP，不依赖 GD）；一次性校验状态经 contracts 的 Cache 接口存取 | contracts, cache | C |
 | `console` | `TypePhpSkeleton\Console` | webman/console | serve / doctor / route:list / make:* 命令 | contracts, kernel | E |
+| `jwt` | `TypePhpSkeleton\Jwt` | firebase/php-jwt（仅 HS256） | JWT 签发/校验/无校验解 claims/bearer 提取 | 无 | F |
+| `socket` | `TypePhpSkeleton\Socket` | workerman/gateway-worker 的协议层 | JSON 协议帧、命令表、Redis 键约定、一次性连接票据、socket 配置快照 | contracts, jwt, redis, config | F |
+| `internal-api` | `TypePhpSkeleton\InternalApi` | —（服务间调用） | 内部 HTTP 客户端（协程/curl 双通道、多地址、trace id）与内部令牌中间件 | contracts, config, log | F |
+| `gateway` | `TypePhpSkeleton\Gateway` | workerman/gateway-worker | 独立 WS 网关：节点注册、在线状态、心跳、推送消费、鉴权与转发 | contracts, socket, internal-api, server, redis, config | F |
+| `push` | `TypePhpSkeleton\Push` | —（推送门面） | 按 uid/会话定向推送到 gateway 节点，离线消息队列 | contracts, socket, redis, config | F |
+| `snowflake` | `TypePhpSkeleton\Snowflake` | —（ID 生成） | 41+10+12 位 snowflake ID，进程级 worker 位自动避让 | config | F |
+| `sensitive` | `TypePhpSkeleton\Sensitive` | —（内容安全） | 敏感词命中检测与等长掩码替换 | config | F |
 
-共 19 个包。其中 `server` 对标的是 workerman 而非 webman 组件：webman 的连接管理建立在 workerman 之上，本项目这部分由 Swoole 承担，需要整体重写。
+共 26 个包。其中 `server` 对标的是 workerman 而非 webman 组件：webman 的连接管理建立在 workerman 之上，本项目这部分由 Swoole 承担，需要整体重写。
+
+> F 阶段（socket 长连接）不引入 workerman：`gateway` 用 Swoole 原生 `WebSocket\Server` 重新实现
+> Gateway/Worker 的职责划分，业务命令仍留在 app worker，网关通过 `internal-api` 回调。
 
 ---
 
@@ -3150,3 +3166,118 @@ dist 里没有 pcntl；进程管理只能是 entrypoint 的事。
   这是期望行为，用窗口 + 500ms backoff 控噪。
 - 上 K8s 时更合适的做法是 `TYPEPHP_SERVER_WORKERS=1` + Deployment 副本数 + livenessProbe，
   本方案是给「单容器多副本」这个形态兜底的。
+
+### 10.61 Socket 长连接基建：gateway / 推送 / IM 示例（已完成）
+
+**目标**：把长连接从 app 进程里拆出来，形成「app 只处理业务 HTTP，gateway 只负责连接与投递」的两层结构，
+为后续 IM、推送、在线状态提供可横向扩容的基础组件。组件全部在 `vendor/typephp-skeleton-core/`，可独立拆包；
+业务示例留在 `app/`。
+
+| 包 | 职责 |
+|---|---|
+| `contracts` | `SocketConnectionInterface` / `SocketSessionInterface` / `SocketHandlerInterface` |
+| `jwt` | HS256 签名，一次性票据的签名/校验 |
+| `socket` | 协议帧、命令表、票据消费、`SocketConfig` |
+| `internal-api` | gateway → app worker 的内部 HTTP 调用与共享令牌中间件 |
+| `gateway` | WebSocket 服务、连接注册表、presence、节点注册、推送订阅、单连接限流 |
+| `push` | app 侧推送门面：按 uid/会话发到目标节点，离线入队 |
+| `snowflake` | 消息 ID：41 位毫秒 + 10 位 worker + 12 位序列 |
+| `sensitive` | 敏感词命中与等长掩码 |
+
+**链路**：
+
+```
+客户端 --WS--> gateway(worker) --内部 HTTP--> app(serve) --业务处理--> MySQL/Redis
+                    ^                                  |
+                    +---- Redis PUBLISH socket:push:{node} ----+
+```
+
+- 在线状态：Redis SET `socket:presence:{uid}` 存 `uid → gateway 节点集合`；推送前用 `socket:node:{node}` 校验节点存活，顺手剔除强杀留下的死项。
+- 推送：app 按目标节点 `PUBLISH socket:push:{node}`，该节点 `PushConsumer` 投本地连接；目标离线则写 `socket:offline:{uid}`。
+- 节点 ID：`{NODE_ID 或 hostname}#{workerId}`；同一进程多 worker、多个 gateway 容器都能精确寻址。
+- 鉴权：HTTP 取一次性票据 → WS `auth.login` → Redis `DEL` 原子消费；票据 60s 有效，重复使用直接断连。
+  发券口可用 `socket.ticket_issue_token` 加一道 `X-Ticket-Token` 校验（空值 = 本地 demo 放行）。
+- 停机排水：AOT 下 Swoole 信号回调不可靠，网关容器由入口脚本（PID 1）捕获 SIGTERM 后落
+  `runtime/drain.flag`，各 worker 每 200ms 轮询到就主动发 `server.drain` 帧、以 1012（服务重启）关闭连接，
+  再停止服务器；客户端收到后重连其它节点。
+- 指标：每个 worker 每 5s 把 `connections / commands / rate_limited / pushes / errors` 写进
+  Redis 哈希 `socket:metrics:{node}`，节点集合在 `socket:nodes`；`GET /internal/socket/metrics`（内部令牌保护）
+  汇总返回，强杀残留的节点会因节点键过期被过滤。
+
+**IM 示例命令**（`app/Socket/ImHandler.php`）：
+
+| 命令 | 说明 |
+|---|---|
+| `msg.send` | 单聊 `to` 或会话 `conversation`；落库、脱敏、snowflake ID、可选 `client_msg_id` 幂等 |
+| `msg.pull` | 带 `conversation` 按 `after_id` 增量读 MySQL 并推进已读；不带则从离线队列取 |
+| `msg.read` | 推进已读位点并广播 `msg.read` |
+| `msg.receipts` | 查询会话内所有人已读位点 |
+| `conv.subscribe` / `conv.unsubscribe` | 会话成员/订阅集合维护 |
+
+落库表：`typephp_test.im_messages`、`typephp_test.im_read_receipts`；单聊会话 ID 为 `dm:{较小uid}:{较大uid}`。
+`client_msg_id` 走 `(from_uid, client_key)` 唯一索引，`client_key` 是 `NULLIF(client_msg_id,'')` 生成列，
+空键不会互撞，重试返回原消息且不重复推送。
+
+**关键配置**（`config/Socket.php`，全部在 Registry 登记，可用 `TYPEPHP_SKELETON_SOCKET_*` 覆盖）：
+
+| 键 | 默认 | 说明 |
+|---|---|---|
+| `PORT` / `PATH` / `WORKER_NUM` | 9503 / `/socket` / 1 | 监听与 worker 数 |
+| `TICKET_SECRET` / `TICKET_TTL` | dev 值 / 60 | 一次性票据 |
+| `TICKET_ISSUE_TOKEN` | `''` | 发券接口 `X-Ticket-Token`；非空时缺头 401、错值 403 |
+| `INTERNAL_URLS` / `INTERNAL_TOKEN` / `INTERNAL_TIMEOUT` | `127.0.0.1:9501` / dev 值 / 1.0 | gateway 回调 app |
+| `PRESENCE_TTL` | 90 | 在线状态 TTL |
+| `OFFLINE_QUEUE_MAX` / `OFFLINE_QUEUE_TTL` | 100 / 7 天 | 离线队列 |
+| `RATE_LIMIT` / `RATE_WINDOW` | 60 / 10.0 | 单连接限流（不含 ping），超限返回 42901，0 关闭 |
+
+**E2E 固化**（`scripts/e2e.ps1`，自动建网络、起 Redis/MySQL/app/gateway、初始化库、执行、清理）：
+
+```powershell
+powershell -NoProfile -ExecutionPolicy Bypass -File scripts/e2e.ps1 -Mode single   # 单 gateway + 发券鉴权/离线/会话/限流/指标 + AOT 探针
+powershell -NoProfile -ExecutionPolicy Bypass -File scripts/e2e.ps1 -Mode multi    # 两个 gateway 容器跨节点
+powershell -NoProfile -ExecutionPolicy Bypass -File scripts/e2e.ps1 -Mode workers  # 单 gateway 双 worker
+powershell -NoProfile -ExecutionPolicy Bypass -File scripts/e2e.ps1 -Mode persist  # 落库/历史/回执/脱敏/幂等
+powershell -NoProfile -ExecutionPolicy Bypass -File scripts/e2e.ps1 -Mode drain    # docker stop 触发 server.drain + 关闭
+powershell -NoProfile -ExecutionPolicy Bypass -File scripts/e2e.ps1 -Mode bench    # WS 压测（默认 100 连接 / 5s）
+powershell -NoProfile -ExecutionPolicy Bypass -File scripts/e2e.ps1 -Mode all      # 串行跑完 single/multi/workers/persist/drain 并汇总
+```
+
+最近一次全量结果：`single` 30 项、`multi` 15 项、`workers` 10 项、`persist` 22 项、`drain` 2 项全部 PASS；
+`single` 内的 `/doctor?aot=1` 返回 `total=16, required_failed=0`，证明探针在 AOT 二进制里同样成立。
+
+**客户端 SDK**（`public/socket-client.js`，调试页 `public/socket-demo.html` 已接入）：
+
+| 能力 | 行为 |
+|---|---|
+| 断线重连 | 指数退避 + 50%~100% 抖动，上限 15s；`server.drain` 后照常重连其它节点 |
+| 心跳 | 每 15s 发 app 层 `ping`；两个周期无入站帧则主动断开触发重连 |
+| 重新鉴权 | 每次重连重新调用 `getTicket`（票据一次性） |
+| 去重 | 按消息 `id` 去重（默认保留最近 2000 条），历史与推送重叠不会重复上屏 |
+| 续拉 | `trackConversation()` 的会话在重连后自动 `msg.pull` + `after_id=lastId` |
+| 重试 | `msg.send` 自动带 `client_msg_id`，超时重发由服务端幂等兜底 |
+
+**压测**（`scripts/bench-socket.php`，由 `-Mode bench` 起 100 条常驻连接、关闭单连接限流）：
+
+```powershell
+powershell -NoProfile -ExecutionPolicy Bypass -File scripts/e2e.ps1 -Mode bench
+# 可用环境变量覆盖：$env:BENCH_CONNECTIONS=200; $env:BENCH_DURATION=10
+```
+
+脚本只打 `echo` 链路（握手 → 鉴权 → 网关限流 → 内部 HTTP 回调），不碰 MySQL；
+输出 QPS 与 p50/p95/p99/max，任一连接无响应即非零退出。
+
+**压测基线**：
+
+最近一次本机（Windows + Docker Desktop）压测：`BENCH connections=100 duration=5.00s total=15302 errors=0`，
+3,060 QPS，avg 33.0ms，p50 19.4ms / p95 185.9ms / p99 196.8ms / max 206.7ms。
+`echo` 每帧都会经过网关 → app 内部 HTTP 回调，所以尾延迟主要耗在内部 HTTP 与 100 连接争抢单 worker 的调度上；
+纯广播/推送吞吐另测。数据仅作基线，换机器请重跑。
+
+**已知边界**：
+
+- `POST /api/socket/ticket` 仍是 demo 发券口：`socket.ticket_issue_token` 只是最外层的共享令牌，
+  真实项目必须替换成自己的登录态/权限校验后再签发。
+- 已有 MySQL 数据卷不会自动执行新增列；需手工跑 `docker/mysql80-init/02_im.sql` 末尾注释里的 `ALTER TABLE`。
+- 客户端重连建议统一用 `msg.pull + after_id` 走历史；若无脑同时消费离线队列与会话历史，会看到重复消息
+  （SDK 已按消息 id 去重，但服务端仍建议以历史为准）。
+- 停机排水是 best-effort：进程被 `SIGKILL` 或宿主直接断电时不会有 `server.drain`，只能靠心跳/重连兜底。

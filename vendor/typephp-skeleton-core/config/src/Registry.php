@@ -72,6 +72,36 @@ final class Registry
             'tcp.protocol' => static fn (): string => \Config\Tcp::PROTOCOL,
             'tcp.max_frame' => static fn (): int => \Config\Tcp::MAX_FRAME,
 
+            // config/Socket.php
+            'socket.enabled' => static fn (): bool => \Config\Socket::ENABLED,
+            'socket.host' => static fn (): string => \Config\Socket::HOST,
+            'socket.port' => static fn (): int => \Config\Socket::PORT,
+            'socket.path' => static fn (): string => \Config\Socket::PATH,
+            'socket.worker_num' => static fn (): int => \Config\Socket::WORKER_NUM,
+            'socket.max_frame' => static fn (): int => \Config\Socket::MAX_FRAME,
+            'socket.heartbeat_seconds' => static fn (): float => \Config\Socket::HEARTBEAT_SECONDS,
+            'socket.auth_timeout' => static fn (): float => \Config\Socket::AUTH_TIMEOUT,
+            'socket.ticket_secret' => static fn (): string => \Config\Socket::TICKET_SECRET,
+            'socket.ticket_ttl' => static fn (): int => \Config\Socket::TICKET_TTL,
+            'socket.ticket_issue_token' => static fn (): string => \Config\Socket::TICKET_ISSUE_TOKEN,
+            'socket.node_id' => static fn (): string => \Config\Socket::NODE_ID,
+            'socket.internal_urls' => static fn (): array => \Config\Socket::INTERNAL_URLS,
+            'socket.internal_token' => static fn (): string => \Config\Socket::INTERNAL_TOKEN,
+            'socket.internal_timeout' => static fn (): float => \Config\Socket::INTERNAL_TIMEOUT,
+            'socket.presence_ttl' => static fn (): int => \Config\Socket::PRESENCE_TTL,
+            'socket.offline_queue_max' => static fn (): int => \Config\Socket::OFFLINE_QUEUE_MAX,
+            'socket.offline_queue_ttl' => static fn (): int => \Config\Socket::OFFLINE_QUEUE_TTL,
+            'socket.rate_limit' => static fn (): int => \Config\Socket::RATE_LIMIT,
+            'socket.rate_window' => static fn (): float => \Config\Socket::RATE_WINDOW,
+
+            // config/Snowflake.php
+            'snowflake.epoch_ms' => static fn (): int => \Config\Snowflake::EPOCH_MS,
+            'snowflake.worker_id' => static fn (): int => \Config\Snowflake::WORKER_ID,
+
+            // config/Sensitive.php
+            'sensitive.words' => static fn (): array => \Config\Sensitive::WORDS,
+            'sensitive.replacement' => static fn (): string => \Config\Sensitive::REPLACEMENT,
+
             // config/Database.php
             'database.servers' => static fn (): array => \Config\Database::SERVERS,
             'database.default_server' => static fn (): int => \Config\Database::DEFAULT_SERVER,
@@ -170,6 +200,9 @@ final class Registry
             'timer' => \Config\Timer::class,
             'sse' => \Config\Sse::class,
             'tcp' => \Config\Tcp::class,
+            'socket' => \Config\Socket::class,
+            'snowflake' => \Config\Snowflake::class,
+            'sensitive' => \Config\Sensitive::class,
         ];
     }
 }

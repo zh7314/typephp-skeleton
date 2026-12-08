@@ -351,6 +351,52 @@ final class SelfCheck
                 . ' alive=' . ($parsedStatus['alive'] ?? 'n/a')
         );
 
+        // 21. socket 长连接基础栈：JWT 往返 + 协议帧编解码 + 关键类编得进来。
+        // 网关/推送真正跑起来要 Swoole + Redis，这里只做纯函数与存在性兜底。
+        $token = \TypePhpSkeleton\Jwt\Jwt::encode(['sub' => 'u1', 'exp' => time() + 60], 'self-secret');
+        $claims = \TypePhpSkeleton\Jwt\Jwt::tryVerify($token, 'self-secret');
+        $frame = \TypePhpSkeleton\Socket\Protocol\Frame::decode(
+            (new \TypePhpSkeleton\Socket\Protocol\Frame('msg.send', 'r1', 0, ['text' => 'hi']))->encode()
+        );
+        $socketStackPresent =
+            interface_exists(\TypePhpSkeleton\Contracts\SocketConnectionInterface::class)
+            && class_exists(\TypePhpSkeleton\Socket\Auth\Ticket::class)
+            && class_exists(\TypePhpSkeleton\InternalApi\InternalClient::class)
+            && class_exists(\TypePhpSkeleton\Gateway\GatewayServer::class)
+            && class_exists(\TypePhpSkeleton\Push\PushClient::class)
+            && class_exists(\App\Socket\CommandMap::class);
+        $check(
+            'socket stack (jwt + frame codec + gateway/push classes)',
+            is_array($claims) && ($claims['sub'] ?? '') === 'u1'
+                && $frame !== null && $frame->cmd === 'msg.send' && $frame->reqId === 'r1'
+                && $socketStackPresent
+                && \App\Socket\CommandMap::router()->has('msg.send'),
+            'claims=' . (is_array($claims) ? count($claims) : 0)
+                . ' frame=' . ($frame !== null ? $frame->cmd : 'null')
+                . ' stack=' . var_export($socketStackPresent, true)
+        );
+
+        // 22. snowflake + sensitive + IM 落库/回执链路的关键纯函数。
+        $snowflake = new \TypePhpSkeleton\Snowflake\Snowflake(1704067200000, 7);
+        $idA = $snowflake->next();
+        $idB = $snowflake->next();
+        $parsedId = $snowflake->parse($idA);
+        $sensitive = new \TypePhpSkeleton\Sensitive\SensitiveFilter(['敏感词']);
+        $imPresent = class_exists(\App\Service\MessageId::class)
+            && class_exists(\App\Service\MessageRepository::class)
+            && \App\Socket\CommandMap::router()->has('msg.read')
+            && \App\Socket\CommandMap::router()->has('msg.receipts');
+        $check(
+            'snowflake + sensitive + im persistence wiring',
+            $idA > 0 && $idB > $idA && ($parsedId['worker_id'] ?? -1) === 7
+                && $sensitive->replace('这里有敏感词') === '这里有***'
+                && \App\Socket\ImHandler::directConversation('b', 'a') === 'dm:a:b'
+                && $imPresent,
+            'ids=' . $idA . ',' . $idB
+                . ' worker=' . ($parsedId['worker_id'] ?? 'n/a')
+                . ' im=' . var_export($imPresent, true)
+        );
+
         return $cases;
     }
 

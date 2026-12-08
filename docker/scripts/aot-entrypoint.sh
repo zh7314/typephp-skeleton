@@ -109,8 +109,15 @@ is_uint "$BACKOFF_MS" || BACKOFF_MS=500
 # 停机耗时由 Config\Server::MASTER_MAX_WAIT_TIME（Swoole max_wait_time）决定，
 # compose 里的 stop_grace_period 要大于它，否则 docker 会先 SIGKILL（exit 137）。
 
-# 单副本：保持老行为，PID 1 直接是二进制
-if [ "$WORKERS" -eq 1 ]; then
+# gateway 必须留在 supervisor 里：AOT 没有可靠的信号回调，SIGTERM 时由 shell
+# 落 runtime/drain.flag，网关轮询到后主动发 server.drain 再关闭连接。
+GATEWAY_CMD=0
+if [ "${#run_args[@]}" -gt 0 ] && [ "${run_args[0]}" = "gateway" ]; then
+    GATEWAY_CMD=1
+fi
+
+# 单副本：保持老行为，PID 1 直接是二进制（gateway 例外，见上）。
+if [ "$WORKERS" -eq 1 ] && [ "$GATEWAY_CMD" -eq 0 ]; then
     exec "${app_bin}" ${run_args[@]+"${run_args[@]}"}
 fi
 

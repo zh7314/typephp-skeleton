@@ -10,7 +10,7 @@ namespace App\Generated;
  * 控制器依赖在这里按拓扑序显式构造：没有容器、没有工厂表、没有反射。
  * 依赖写错（缺失或成环）会在生成阶段报错，而不是等到某个请求才 500。
  * 输入：App\Wire\Providers（provider）+ Config\Route（路由表）
- * 规模：2 个控制器，2 个 provider。
+ * 规模：4 个控制器，2 个 provider。
  */
 final class Wire
 {
@@ -24,10 +24,14 @@ final class Wire
         $indexController = new \App\Controller\IndexController();
         $adminRepository = \App\Wire\Providers::adminRepository();
         $testController = \App\Wire\Providers::testController($adminRepository);
+        $socketController = new \App\Controller\SocketController();
+        $socketInternalController = new \App\Controller\SocketInternalController();
 
         return [
             \App\Controller\IndexController::class => $indexController,
             \App\Controller\TestController::class => $testController,
+            \App\Controller\SocketController::class => $socketController,
+            \App\Controller\SocketInternalController::class => $socketInternalController,
         ];
     }
 }

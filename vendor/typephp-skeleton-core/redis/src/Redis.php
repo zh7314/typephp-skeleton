@@ -206,6 +206,14 @@ final class Redis
         return (int) self::command('llen', [self::key($key)]);
     }
 
+    /**
+     * 裁剪列表到闭区间 `[$start, $stop]`（负数从尾部计数）。
+     */
+    public static function lTrim(string $key, int $start, int $stop): bool
+    {
+        return self::command('ltrim', [self::key($key), $start, $stop]) === 'OK';
+    }
+
     // ---------------------------------------------------------------- 集合
 
     /** @param list<string|int|float> $members */

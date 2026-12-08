@@ -35,6 +35,18 @@ $allowed = @{
     'rate-limiter' = @('contracts', 'redis')
     'captcha'      = @('contracts', 'cache')
     'console'      = @('contracts', 'kernel')
+    'jwt'          = @()
+    'socket'       = @('contracts', 'jwt', 'redis', 'config')
+    'internal-api' = @('contracts', 'config', 'log')
+    'gateway'      = @('contracts', 'socket', 'internal-api', 'server', 'redis', 'config')
+    'push'         = @('contracts', 'socket', 'redis', 'config')
+    'snowflake'    = @('config')
+    'sensitive'    = @('config')
+}
+
+# 命名空间段（小写）→ 包名：多单词包的命名空间与包名不一致（InternalApi → internal-api）
+$namespaceAliases = @{
+    'internalapi' = 'internal-api'
 }
 
 # src 里 use 语句指向的包名 => composer.json 里的包名（contracts 同名，无需映射）
@@ -45,8 +57,10 @@ function Get-SrcDeps {
         $text = Get-Content $_.FullName -Raw
         foreach ($m in [regex]::Matches($text, 'use\s+TypePhpSkeleton\\(\w+)(?:\\[\w]+)*\s*;')) {
             $dep = $m.Groups[1].Value
-            if ($dep -ne $Self -and $dep -ne 'TypePhpSkeleton') {
-                [void]$deps.Add($dep.ToLowerInvariant())
+            $depLower = $dep.ToLowerInvariant()
+            $normalized = if ($namespaceAliases.ContainsKey($depLower)) { $namespaceAliases[$depLower] } else { $depLower }
+            if ($normalized -ne $Self -and $depLower -ne 'typephpskeleton') {
+                [void]$deps.Add($normalized)
             }
         }
     }
